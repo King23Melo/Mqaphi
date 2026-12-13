@@ -21,15 +21,14 @@ if (!root) {
   });
 
   server.registerTool("bridge_ping", {
-    description: "Return Bridge server health and the configured workspace name.",
-    inputSchema: z.object({})
+    description: "Return Bridge server health and the configured workspace name."
   }, async () => ({
     content: [{ type: "text", text: JSON.stringify({ ok: true, name: "The Bridge", version: "0.2.0", workspace: path.basename(root) }) }]
   }));
 
   server.registerTool("workspace_list_files", {
     description: "List files and directories directly inside a workspace-relative directory. Hidden entries and dependency/build folders are omitted.",
-    inputSchema: z.object({ directory: z.string().default(".") })
+    inputSchema: { directory: z.string().default(".") }
   }, async ({ directory }) => {
     const base = directory === "." ? root : await resolveDirectory(root, directory);
     const entries = await readdir(base, { withFileTypes: true });
@@ -41,7 +40,7 @@ if (!root) {
 
   server.registerTool("workspace_read_file", {
     description: "Read a UTF-8 text file inside the configured workspace. Files over 256 KB are rejected.",
-    inputSchema: z.object({ path: z.string() })
+    inputSchema: { path: z.string() }
   }, async ({ path: relativePath }) => {
     const absolute = await resolveWorkspacePath(root, relativePath);
     const buffer = await readFile(absolute);
@@ -51,8 +50,7 @@ if (!root) {
   });
 
   server.registerTool("git_status", {
-    description: "Read Git working-tree status for the configured workspace.",
-    inputSchema: z.object({})
+    description: "Read Git working-tree status for the configured workspace."
   }, async () => {
     const { stdout } = await execFileAsync("git", ["status", "--short", "--branch"], { cwd: root, timeout: 10_000, windowsHide: true });
     return { content: [{ type: "text", text: stdout.trim() || "Working tree clean." }] };
@@ -60,7 +58,7 @@ if (!root) {
 
   server.registerTool("run_validation", {
     description: "Run one fixed project validation script. No shell, arbitrary command, arguments, or executable paths are accepted.",
-    inputSchema: z.object({ script: z.enum(["typecheck", "test", "validate"]) })
+    inputSchema: { script: z.enum(["typecheck", "test", "validate"]) }
   }, async ({ script }) => {
     const allowed = assertAllowedValidationScript(script);
     try {
