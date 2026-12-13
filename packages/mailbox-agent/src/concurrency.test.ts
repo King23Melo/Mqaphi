@@ -50,18 +50,27 @@ test("mutation critical sections never overlap across assignments", async () => 
   assert.equal(peak, 1);
 });
 
-test("a failed assignment does not cancel another assignment's work", async () => {
+test("a failed running assignment does not cancel another running assignment", async () => {
   const slots = new AssignmentSlots(3);
   const releaseA = slots.acquire()!;
   const releaseB = slots.acquire()!;
-  const independent = Promise.allSettled([
-    Promise.reject(new Error("assignment A failed")),
-    Promise.resolve("assignment B completed")
-  ]);
-  const results = await independent;
-  releaseA(); releaseB();
-  assert.equal(results[0]?.status, "rejected");
-  assert.deepEqual(results[1], { status: "fulfilled", value: "assignment B completed" });
+  const gateB = deferred<string>();
+  let bStarted = false;
+  const assignmentA = (async () => {
+    try { throw new Error("assignment A failed"); }
+    finally { releaseA(); }
+  })();
+  const assignmentB = (async () => {
+    bStarted = true;
+    try { return await gateB.promise; }
+    finally { releaseB(); }
+  })();
+  await assert.rejects(assignmentA, /assignment A failed/);
+  assert.equal(bStarted, true, "B must continue while A fails");
+  assert.equal(slots.size, 1, "B retains its active slot after A releases");
+  gateB.resolve("assignment B completed");
+  assert.equal(await assignmentB, "assignment B completed");
+  assert.equal(slots.size, 0);
 });
 
 test("approval responses resolve only the matching concurrent request", async () => {
@@ -79,7 +88,6 @@ test("approval responses resolve only the matching concurrent request", async ()
 });
 
 test("approval timeout denies and removes only its own pending request", async () => {
-  const { ApprovalRegistry } = await import("./concurrency.js");
   const approvals = new ApprovalRegistry();
   const timedOut = approvals.request("timeout-A", 5);
   const stillPending = approvals.request("pending-B", 5_000);
