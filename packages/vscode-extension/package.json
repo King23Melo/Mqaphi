@@ -21,6 +21,7 @@
         "theBridge.mailboxRepo": { "type": "string", "default": "King23Melo/chatgpt-vscode-bridge", "description": "Private GitHub repository used as the task mailbox." },
         "theBridge.mailboxActor": { "type": "string", "default": "King23Melo", "description": "Only accept task issues authored by this GitHub login." },
         "theBridge.pollIntervalSeconds": { "type": "number", "default": 60, "minimum": 30, "maximum": 300, "description": "Mailbox polling interval in seconds." },
+        "theBridge.maxConcurrentTasks": { "type": "number", "default": 3, "minimum": 1, "maximum": 5, "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized." },
         "theBridge.allowedGitRemote": { "type": "string", "default": "", "description": "Exact origin URL permitted for approved git push operations. Empty disables pushes." }
       }
     }
