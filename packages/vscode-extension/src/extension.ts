@@ -22,7 +22,7 @@ function config() {
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
-    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3)
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 5)
   };
 }
 
