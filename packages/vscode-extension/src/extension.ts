@@ -9,6 +9,7 @@ const TOKEN_KEY = "theBridge.githubMailboxToken";
 let agentProcess: ChildProcess | undefined;
 let output: vscode.OutputChannel;
 let stdoutBuffer = "";
+let approvalQueue: Promise<void> = Promise.resolve();
 
 function workspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -19,8 +20,9 @@ function config() {
   return {
     mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/chatgpt-vscode-bridge"),
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
-    pollInterval: c.get<number>("pollIntervalSeconds", 60),
-    allowedGitRemote: c.get<string>("allowedGitRemote", "")
+    pollInterval: c.get<number>("pollIntervalSeconds", 30),
+    allowedGitRemote: c.get<string>("allowedGitRemote", ""),
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 5)
   };
 }
 
@@ -63,14 +65,15 @@ function handleAgentMessage(line: string): void {
     const message = JSON.parse(line) as { type?: string; approvalId?: string; issueNumber?: number; taskId?: string; action?: string; details?: string };
     if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
     const child = agentProcess;
-    void vscode.window.showWarningMessage(
-      `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 350)}`,
-      { modal: true },
-      "Approve",
-      "Reject"
-    ).then(choice => {
+    approvalQueue = approvalQueue.then(async () => {
+      const choice = await vscode.window.showWarningMessage(
+        `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 350)}`,
+        { modal: true },
+        "Approve",
+        "Reject"
+      );
       child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: message.approvalId, approved: choice === "Approve" }) + "\n");
-    });
+    }).catch(error => output.appendLine(`Approval prompt failed: ${error instanceof Error ? error.message : "unknown error"}`));
   } catch {
     output.appendLine("Ignored malformed local agent event.");
   }
@@ -104,7 +107,8 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     BRIDGE_MAILBOX_REPO: settings.mailboxRepo,
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
-    BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote
+    BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote,
+    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(5, Math.max(1, settings.maxConcurrentTasks)))
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
   agentProcess = spawn(process.execPath, [agentEntry], {
