@@ -80,11 +80,11 @@ async function postComment(number: number, marker: string, payload: unknown) {
 
 async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated") {
   const names = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name)
-    .filter((name: string) => name !== "bridge-task" && name !== "bridge-complete" && name !== "bridge-failed");
-  names.push(state === "complete" ? "bridge-complete" : "bridge-failed");
+    .filter((name: string) => !["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated"].includes(name));
+  const label = ({ complete: "bridge-complete", failed: "bridge-failed", running: "bridge-running", review: "bridge-review", blocked: "bridge-blocked", invalidated: "bridge-invalidated" } as const)[state];
+  names.push(label);
   await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
 }
-
 
 const STATE_MARKER = "bridge-assignment-state:v1";
 const stateCache = new Map<string, DurableAssignment>();
