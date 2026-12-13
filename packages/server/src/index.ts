@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { createHash } from "node:crypto";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { readdir, readFile } from "node:fs/promises";
@@ -46,7 +47,7 @@ if (!root) {
     const buffer = await readFile(absolute);
     if (buffer.byteLength > 256 * 1024) return { content: [{ type: "text", text: "File exceeds the 256 KB read limit." }], isError: true };
     if (buffer.includes(0)) return { content: [{ type: "text", text: "Binary files are not supported." }], isError: true };
-    return { content: [{ type: "text", text: buffer.toString("utf8") }] };
+    return { content: [{ type: "text", text: JSON.stringify({ path: relativePath, sha256: createHash("sha256").update(buffer).digest("hex"), content: buffer.toString("utf8") }) }] };
   });
 
   server.registerTool("git_status", {
