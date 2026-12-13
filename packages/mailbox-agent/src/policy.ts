@@ -92,7 +92,7 @@ export async function createWorkspaceFile(root: string, relativePath: string, co
   const parent = await realpath(path.dirname(candidate));
   const parentRel = path.relative(canonicalRoot, parent);
   if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
-  assertSafeRelativePath(parentRel);
+  if (parentRel) assertSafeRelativePath(parentRel);
   const target = path.join(parent, path.basename(candidate));
   // wx is an exclusive create: it fails if the target already exists, including a dangling symlink.
   await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
