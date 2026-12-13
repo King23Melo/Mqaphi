@@ -294,7 +294,12 @@ async function poll() {
   etag = response.headers.get("etag") ?? undefined;
   const issues = await response.json() as any[];
   for (const issue of issues) {
-    if (stopping || activeTasks.size >= maxConcurrentTasks) break;
+    if (stopping) break;
+    if (activeTasks.size >= maxConcurrentTasks) {
+      // Do not retain this response ETag: queued issues still need polling after slots free.
+      etag = undefined;
+      break;
+    }
     if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
       console.error(`Skipping issue #${issue.number}: unapproved author.`);
