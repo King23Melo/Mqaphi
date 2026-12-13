@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -23,6 +23,43 @@ test("read returns exact SHA-256 and content", async () => {
     assert.equal(result.sha256, createHash("sha256").update("sample").digest("hex"));
     assert.equal(result.path, "sample.txt");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("create writes a new file, audits it, and never overwrites an existing file", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-create-audit-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const result = await createWorkspaceFile(root, "README.md", "# Bridge test workspace\\n");
+    assert.equal(result.created, true);
+    assert.equal(result.path, "README.md");
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\\n");
+    const auditText = await readFile(path.join(audit, "TheBridge", "audit.jsonl"), "utf8");
+    assert.match(auditText, /"action":"create_file"/);
+    await assert.rejects(createWorkspaceFile(root, "README.md", "overwrite"), /already exists|EEXIST/);
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\\n");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("create rejects traversal, protected paths, symlinked parents and oversized content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-policy-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-create-outside-"));
+  try {
+    await symlink(outside, path.join(root, "escape"));
+    await assert.rejects(createWorkspaceFile(root, "../outside.txt", "x"), /traversal/);
+    await assert.rejects(createWorkspaceFile(root, ".env", "x"), /Protected/);
+    await assert.rejects(createWorkspaceFile(root, "escape/new.txt", "x"), /escapes/);
+    await assert.rejects(createWorkspaceFile(root, "large.txt", "x".repeat(256 * 1024 + 1)), /256 KB/);
+    await assert.rejects(createWorkspaceFile(root, "missing-dir/new.txt", "x"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("replace requires current hash, backs up old bytes, and blocks stale writes", async () => {
