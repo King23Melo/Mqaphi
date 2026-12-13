@@ -171,6 +171,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     case "workspace.validate": {
       const script = a.script;
       if (script !== "typecheck" && script !== "test" && script !== "validate") throw new Error("Only typecheck, test, and validate are allowed.");
+      const approved = await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
+      if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
         const { stdout, stderr } = await execFileAsync("npm", ["run", script], { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
         return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
