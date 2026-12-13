@@ -2,28 +2,76 @@
   "name": "the-bridge-vscode",
   "displayName": "The Bridge",
   "description": "Secure local VS Code companion for the ChatGPT GitHub task mailbox.",
-  "version": "0.8.0",
+  "version": "0.9.0-rc.1",
   "publisher": "the-bridge-project",
-  "engines": { "vscode": "^1.95.0" },
-  "categories": ["Other"],
-  "activationEvents": ["onStartupFinished"],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      { "command": "theBridge.connectMailbox", "title": "The Bridge: Connect GitHub Mailbox" },
-      { "command": "theBridge.startMailbox", "title": "The Bridge: Start Mailbox Agent" },
-      { "command": "theBridge.stopMailbox", "title": "The Bridge: Stop Mailbox Agent" },
-      { "command": "theBridge.showStatus", "title": "The Bridge: Show Status" }
+      {
+        "command": "theBridge.connectMailbox",
+        "title": "The Bridge: Connect GitHub Mailbox"
+      },
+      {
+        "command": "theBridge.startMailbox",
+        "title": "The Bridge: Start Mailbox Agent"
+      },
+      {
+        "command": "theBridge.stopMailbox",
+        "title": "The Bridge: Stop Mailbox Agent"
+      },
+      {
+        "command": "theBridge.showStatus",
+        "title": "The Bridge: Show Status"
+      }
     ],
     "configuration": {
       "title": "The Bridge",
       "properties": {
-        "theBridge.mailboxRepo": { "type": "string", "default": "King23Melo/chatgpt-vscode-bridge", "description": "Private GitHub repository used as the task mailbox." },
-        "theBridge.mailboxActor": { "type": "string", "default": "King23Melo", "description": "Only accept task issues authored by this GitHub login." },
-        "theBridge.pollIntervalSeconds": { "type": "number", "default": 30, "minimum": 30, "maximum": 300, "description": "Mailbox polling interval in seconds." },
-        "theBridge.maxConcurrentTasks": { "type": "number", "default": 5, "minimum": 1, "maximum": 5, "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized." },
-        "theBridge.maxConcurrentAssignments": { "type": "number", "default": 3, "minimum": 1, "maximum": 3, "description": "Maximum number of guided parent assignments executing concurrently. Each assignment remains sequential; all mutations share one exclusive lock." },
-        "theBridge.allowedGitRemote": { "type": "string", "default": "", "description": "Exact origin URL permitted for approved git push operations. Empty disables pushes." }
+        "theBridge.mailboxRepo": {
+          "type": "string",
+          "default": "King23Melo/chatgpt-vscode-bridge",
+          "description": "Private GitHub repository used as the task mailbox."
+        },
+        "theBridge.mailboxActor": {
+          "type": "string",
+          "default": "King23Melo",
+          "description": "Only accept task issues authored by this GitHub login."
+        },
+        "theBridge.pollIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 30,
+          "maximum": 300,
+          "description": "Mailbox polling interval in seconds."
+        },
+        "theBridge.maxConcurrentTasks": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 5,
+          "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
+        },
+        "theBridge.maxConcurrentAssignments": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Maximum number of guided parent assignments executing concurrently. Each assignment remains sequential; all mutations share one exclusive lock."
+        },
+        "theBridge.allowedGitRemote": {
+          "type": "string",
+          "default": "",
+          "description": "Exact origin URL permitted for approved git push operations. Empty disables pushes."
+        }
       }
     }
   },
