@@ -53,3 +53,13 @@ export class ApprovalRegistry {
   }
   get size(): number { return this.pending.size; }
 }
+
+export async function runSequentially<T>(
+  items: readonly T[],
+  execute: (item: T, index: number) => Promise<boolean>
+): Promise<number> {
+  for (let index = 0; index < items.length; index++) {
+    if (!await execute(items[index]!, index)) return index;
+  }
+  return -1;
+}
