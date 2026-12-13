@@ -35,6 +35,15 @@
 - File reads and diffs are bounded; diffs exclude protected paths.
 - Workspace search skips hidden, dependency and protected directories.
 
+## Supervised assignment boundaries
+- A bulk assignment must contain a bounded objective, explicit lead-engineer guidelines and 1–20 explicit ordered atomic steps.
+- The agent is an executor, not a planner: it cannot generate, reorder, parallelise or expand steps.
+- Nested assignments are prohibited.
+- Each step is checked against the same operation allowlist and retains its existing approval gate.
+- A failed or denied step stops the assignment; later steps are not attempted.
+- Assignment progress, per-step results and final status are recorded in GitHub comments.
+- Assignment execution holds the exclusive lane for its full duration to prevent interleaving with other mutations or validations.
+
 ## Approval gates
 - Project validation scripts require a VS Code modal approval because npm scripts execute project-controlled code.
 - File replacement requires approval, exact current SHA-256, a backup and metadata-only audit entry.
