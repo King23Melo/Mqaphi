@@ -43,27 +43,17 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
     vscode.window.showErrorMessage("Mailbox repository must use owner/repository format.");
     return;
   }
-  let token: string | undefined;
-  let source = "VS Code GitHub sign-in";
-  try {
-    const session = await vscode.authentication.getSession("github", ["repo"], { createIfNone: true });
-    token = session.accessToken;
-  } catch {
-    source = "fine-grained personal access token";
-  }
-  if (!token) {
-    token = await vscode.window.showInputBox({
-      title: "The Bridge — GitHub mailbox access",
-      prompt: "Enter a fine-grained GitHub token stored only in VS Code SecretStorage. Grant this private repository Issues: Read and write.",
-      password: true,
-      ignoreFocusOut: true
-    });
-  }
+  const token = await vscode.window.showInputBox({
+    title: "The Bridge — GitHub mailbox access",
+    prompt: "Enter a fine-grained token stored only in VS Code SecretStorage. Select only the Bridge mailbox repository; grant Issues: Read and write and Metadata: Read-only. No Actions or Contents permission is needed.",
+    password: true,
+    ignoreFocusOut: true
+  });
   if (!token?.trim()) return;
   try {
     const login = await validateToken(token.trim(), settings.mailboxRepo);
     await context.secrets.store(TOKEN_KEY, token.trim());
-    vscode.window.showInformationMessage(`GitHub mailbox connected as ${login} using ${source}.`);
+    vscode.window.showInformationMessage(`GitHub mailbox connected as ${login}. The token is stored in VS Code SecretStorage.`);
   } catch (error) {
     vscode.window.showErrorMessage(error instanceof Error ? error.message : "GitHub mailbox validation failed.");
   }
