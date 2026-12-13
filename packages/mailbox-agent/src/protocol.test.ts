@@ -62,3 +62,9 @@ test("accepts valid dependency declarations and rejects malformed or self depend
   assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "assignment-self", operation: "assignment.execute", args: { ...base, assignmentId: "task-A", dependsOn: ["task-A"] } })), /cannot depend on itself/);
   assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "assignment-bad-deps", operation: "assignment.execute", args: { ...base, dependsOn: ["bad id"] } })), /dependencies must be a unique list/);
 });
+
+
+test("accepts workspace.restore only with the explicit backup ID argument envelope", () => {
+  const body = envelope({ schemaVersion: 1, taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
+  assert.deepEqual(parseTask(body), { taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
+});
