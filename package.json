@@ -6,7 +6,7 @@
   "engines": { "node": ">=22", "npm": ">=10" },
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "node --import tsx --test packages/server/src/policy.test.ts",
+    "test": "node --import tsx --test packages/server/src/policy.test.ts packages/server/src/write.test.ts",
     "validate": "npm run typecheck && npm test"
   },
   "devDependencies": {

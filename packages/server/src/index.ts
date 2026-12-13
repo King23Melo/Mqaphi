@@ -32,7 +32,7 @@ if (!root) {
   }, async ({ directory }) => {
     const base = directory === "." ? root : await resolveDirectory(root, directory);
     const entries = await readdir(base, { withFileTypes: true });
-    const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next"]);
+    const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
     const visible = entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name))
       .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" }));
     return { content: [{ type: "text", text: JSON.stringify(visible) }] };

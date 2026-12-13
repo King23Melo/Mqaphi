@@ -20,7 +20,7 @@ function assertSafePath(relativePath: string): void {
 }
 
 export async function resolveWorkspacePath(root: string, requested: string): Promise<string> {
-  if (!requested || requested.includes("\\0")) throw new PolicyError("A valid relative path is required.");
+  if (!requested || requested.includes(String.fromCharCode(0))) throw new PolicyError("A valid relative path is required.");
   if (path.isAbsolute(requested)) throw new PolicyError("Absolute paths are not permitted.");
   assertSafePath(requested);
   const canonicalRoot = await realpath(root);
