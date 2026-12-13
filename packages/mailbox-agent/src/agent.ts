@@ -392,11 +392,16 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       } as ReturnType<typeof parseTask>;
       let result: unknown;
       if (isMutating(childTask.operation)) {
+        const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
+          ? (await inspectWorkspaceBackup(workspace!, childTask.args.backupId)).metadata : undefined;
+        const detail = restoreSnapshot
+          ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
+          : await approvalDetails(childTask);
         const approved = await approval(issue.number, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
+          `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         await assertAssignmentNotInvalidated(issue, task);
-        result = await withMutationLock(() => execute(issue.number, childTask, true));
+        result = await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
       } else {
         result = await execute(issue.number, childTask);
       }
@@ -458,6 +463,11 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.write":
       return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+    case "workspace.restore": {
+      if (typeof a.backupId !== "string") throw new Error("backupId is required.");
+      const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
+      return `Restore ${inspected.metadata.relativePath} from backup ${a.backupId}; recorded SHA-256 ${inspected.metadata.sha256}. The current file will first be preserved as a new safety backup.`;
+    }
     case "git.create_branch":
       return `Create local Git branch ${String(a.name)}.`;
     case "git.commit":
