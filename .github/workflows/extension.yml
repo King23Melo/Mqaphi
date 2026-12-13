@@ -24,3 +24,4 @@ jobs:
           node-version: 24
       - run: npm install --no-audit --no-fund
       - run: npm run build --workspace=the-bridge-vscode
+      - run: npm run package --workspace=the-bridge-vscode
