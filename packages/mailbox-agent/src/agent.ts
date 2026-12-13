@@ -113,7 +113,7 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
   });
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
-    record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted" ? "review" :
+    record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" ? "complete" :
     record.state === "invalidated-dependency-review" ? "invalidated" :
     record.state === "blocked" ? "blocked" : record.state === "cancelled" ? "complete" : "queued";
   await updateLabels(issue, label === "queued" ? "blocked" : label);
@@ -481,7 +481,7 @@ async function processIssue(issue: any): Promise<void> {
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
     });
-    await updateLabels(issue, assignmentFailed ? "failed" : "complete");
+    if (task.operation !== "assignment.execute") await updateLabels(issue, assignmentFailed ? "failed" : "complete");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
     if (task?.operation === "assignment.execute" && durable) {
