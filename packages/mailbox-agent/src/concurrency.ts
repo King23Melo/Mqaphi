@@ -28,3 +28,28 @@ export class MutationLock {
     finally { release(); }
   }
 }
+
+export class ApprovalRegistry {
+  private readonly pending = new Map<string, (approved: boolean) => void>();
+  request(id: string, timeoutMs: number): Promise<boolean> {
+    if (this.pending.has(id)) throw new Error("Approval ID is already pending.");
+    return new Promise<boolean>(resolve => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        resolve(false);
+      }, timeoutMs);
+      this.pending.set(id, approved => {
+        clearTimeout(timeout);
+        resolve(approved);
+      });
+    });
+  }
+  resolve(id: string, approved: boolean): boolean {
+    const complete = this.pending.get(id);
+    if (!complete) return false;
+    this.pending.delete(id);
+    complete(approved);
+    return true;
+  }
+  get size(): number { return this.pending.size; }
+}
