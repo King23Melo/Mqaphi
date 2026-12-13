@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readdir } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath } from "./policy.js";
 
@@ -71,7 +71,7 @@ async function ensureLabel(name: string, color: string) {
 
 async function postComment(number: number, marker: string, payload: unknown) {
   const json = JSON.stringify(payload);
-  const safe = json.length > maxResultChars ? json.slice(0, maxResultChars) + '…[truncated]' : json;
+  const safe = json.length > maxResultChars ? JSON.stringify({ truncated: true, preview: json.slice(0, maxResultChars - 200), note: "Result exceeded the mailbox comment limit. Request a smaller range." }) : json;
   await github(`/repos/${repo}/issues/${number}/comments`, {
     method: "POST",
     body: JSON.stringify({ body: `<!-- ${marker} -->\nThe Bridge result:\n\n${safe}` })
@@ -126,9 +126,11 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     case "workspace.list": {
       const requested = typeof a.directory === "string" ? a.directory : ".";
       if (requested !== ".") assertSafeRelativePath(requested);
-      const absolute = path.resolve(workspace!, requested);
-      const relative = path.relative(path.resolve(workspace!), absolute);
-      if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Directory escapes the workspace.");
+      const canonicalRoot = await realpath(workspace!);
+      const absolute = await realpath(path.resolve(canonicalRoot, requested));
+      const relative = path.relative(canonicalRoot, absolute);
+      if ((relative && relative.startsWith("..")) || path.isAbsolute(relative) || !(await stat(absolute)).isDirectory()) throw new Error("Directory escapes the workspace or is not a directory.");
+      if (relative) assertSafeRelativePath(relative);
       const entries = await readdir(absolute, { withFileTypes: true });
       const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
       return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name))
@@ -136,7 +138,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     }
     case "workspace.read": {
       if (typeof a.path !== "string") throw new Error("path is required.");
-      return await readWorkspaceFile(workspace!, a.path);
+      const file = await readWorkspaceFile(workspace!, a.path);
+      const lines = file.content.split(/\r?\n/);
+      const startLine = Math.max(1, Number.isInteger(a.startLine) ? Number(a.startLine) : 1);
+      const maxLines = Math.min(500, Math.max(1, Number.isInteger(a.maxLines) ? Number(a.maxLines) : 300));
+      const selected = lines.slice(startLine - 1, startLine - 1 + maxLines).join("\n");
+      return { path: file.path, sha256: file.sha256, totalLines: lines.length, startLine, nextStartLine: startLine - 1 + maxLines < lines.length ? startLine + maxLines : null, content: selected.slice(0, 30_000), truncated: selected.length > 30_000 || startLine - 1 + maxLines < lines.length };
     }
     case "workspace.search": {
       if (typeof a.query !== "string" || !a.query.trim()) throw new Error("query is required.");
