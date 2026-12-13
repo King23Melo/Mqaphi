@@ -1,14 +1,6 @@
 name: VS Code Extension
 on:
-  push:
-    branches: ['wp4/**']
-  pull_request:
-    paths:
-      - 'packages/vscode-extension/**'
-      - 'packages/mailbox-agent/**'
-      - 'package.json'
-      - 'tsconfig.base.json'
-      - '.github/workflows/extension.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
