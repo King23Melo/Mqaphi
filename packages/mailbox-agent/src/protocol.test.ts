@@ -2,30 +2,48 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 
+const envelope = (task: Record<string, unknown>) => "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify(task);
+
 test("parses a valid structured task envelope", () => {
-  const body = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
-    schemaVersion: 1, taskId: "status-001", operation: "workspace.status", args: {}
-  });
+  const body = envelope({ schemaVersion: 1, taskId: "status-001", operation: "workspace.status", args: {} });
   assert.deepEqual(parseTask(body), { taskId: "status-001", operation: "workspace.status", args: {} });
 });
 
+test("accepts an explicit guided assignment with ordered atomic steps", () => {
+  const args = {
+    objective: "Inspect and validate the application",
+    guidelines: ["Do not modify files.", "Stop if a step fails."],
+    steps: [
+      { id: "inspect", instruction: "Read the root manifest.", operation: "workspace.read", args: { path: "package.json" } },
+      { id: "status", instruction: "Report repository status.", operation: "workspace.status", args: {} }
+    ]
+  };
+  assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "assignment-001", operation: "assignment.execute", args })).operation, "assignment.execute");
+});
+
+test("rejects assignments without explicit steps or with nested assignments", () => {
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "assignment-002", operation: "assignment.execute",
+    args: { objective: "Do work", guidelines: ["Stay in scope"], steps: [] }
+  })), /1–20 explicit sequential steps/);
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "assignment-003", operation: "assignment.execute",
+    args: { objective: "Do work", guidelines: ["Stay in scope"], steps: [
+      { id: "nested", instruction: "Delegate again", operation: "assignment.execute", args: {} }
+    ] }
+  })), /nested assignments are prohibited/);
+});
+
 test("rejects unknown operations and unsafe task identifiers", () => {
-  const unknown = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
-    schemaVersion: 1, taskId: "t1", operation: "shell.exec", args: { command: "whoami" }
-  });
-  const unsafeId = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
-    schemaVersion: 1, taskId: "t1-->fake", operation: "workspace.status", args: {}
-  });
-  assert.throws(() => parseTask(unknown), /Invalid or unsupported/);
-  assert.throws(() => parseTask(unsafeId), /Invalid or unsupported/);
+  assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "t1", operation: "shell.exec", args: { command: "whoami" } })), /Invalid or unsupported/);
+  assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "t1-->fake", operation: "workspace.status", args: {} })), /Invalid or unsupported/);
 });
 
 test("rejects malformed envelopes and oversized arguments", () => {
   assert.throws(() => parseTask("not a task"), /Missing task envelope/);
-  const oversized = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
+  assert.throws(() => parseTask(envelope({
     schemaVersion: 1, taskId: "t2", operation: "workspace.write", args: { content: "x".repeat(51_000) }
-  });
-  assert.throws(() => parseTask(oversized), /50 KB limit/);
+  })), /50 KB limit/);
 });
 
 test("only the configured mailbox actor is accepted", () => {
