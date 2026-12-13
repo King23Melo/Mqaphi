@@ -67,12 +67,12 @@ function handleAgentMessage(line: string): void {
     const child = agentProcess;
     approvalQueue = approvalQueue.then(async () => {
       const choice = await vscode.window.showWarningMessage(
-        `The Bridge task requests approval: ${message.action ?? "change"}\\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\\n${(message.details ?? "").slice(0, 350)}`,
+        `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 350)}`,
         { modal: true },
         "Approve",
         "Reject"
       );
-      child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: message.approvalId, approved: choice === "Approve" }) + "\\n");
+      child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: message.approvalId, approved: choice === "Approve" }) + "\n");
     }).catch(error => output.appendLine(`Approval prompt failed: ${error instanceof Error ? error.message : "unknown error"}`));
   } catch {
     output.appendLine("Ignored malformed local agent event.");
