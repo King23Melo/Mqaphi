@@ -63,3 +63,29 @@ test("a failed assignment does not cancel another assignment's work", async () =
   assert.equal(results[0]?.status, "rejected");
   assert.deepEqual(results[1], { status: "fulfilled", value: "assignment B completed" });
 });
+
+test("approval responses resolve only the matching concurrent request", async () => {
+  const { ApprovalRegistry } = await import("./concurrency.js");
+  const approvals = new ApprovalRegistry();
+  const first = approvals.request("approval-A", 5_000);
+  const second = approvals.request("approval-B", 5_000);
+  assert.equal(approvals.size, 2);
+  assert.equal(approvals.resolve("approval-B", false), true);
+  assert.equal(await second, false, "B receives B's rejection");
+  assert.equal(approvals.size, 1);
+  assert.equal(approvals.resolve("approval-A", true), true);
+  assert.equal(await first, true, "A receives A's approval");
+  assert.equal(approvals.size, 0);
+  assert.equal(approvals.resolve("approval-A", false), false, "completed IDs cannot resolve twice");
+});
+
+test("approval timeout denies and removes only its own pending request", async () => {
+  const { ApprovalRegistry } = await import("./concurrency.js");
+  const approvals = new ApprovalRegistry();
+  const timedOut = approvals.request("timeout-A", 5);
+  const stillPending = approvals.request("pending-B", 5_000);
+  assert.equal(await timedOut, false);
+  assert.equal(approvals.size, 1);
+  assert.equal(approvals.resolve("pending-B", true), true);
+  assert.equal(await stillPending, true);
+});
