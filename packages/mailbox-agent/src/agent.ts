@@ -480,7 +480,7 @@ async function processIssue(issue: any): Promise<void> {
       await updateLabels(issue, "complete");
       return;
     }
-    if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && durable?.state === "reopened-ready-to-resume")) {
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && isResuming)) {
       await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, taskId: task.taskId, error: "Previous execution was interrupted. Check workspace state and submit a new task if needed." });
       await updateLabels(issue, "failed");
       return;
