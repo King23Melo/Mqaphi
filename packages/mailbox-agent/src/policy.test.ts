@@ -25,6 +25,31 @@ test("read returns exact SHA-256 and content", async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("workspace reads and replacement reject invalid UTF-8", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-invalid-utf8-"));
+  try {
+    const file = path.join(root, "invalid.txt");
+    await writeFile(file, Buffer.from([0xc3, 0x28]));
+    await assert.rejects(readWorkspaceFile(root, "invalid.txt"), /not valid UTF-8 text/);
+    const hash = createHash("sha256").update(Buffer.from([0xc3, 0x28])).digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "invalid.txt", "replacement", hash), /not valid UTF-8 text/);
+    assert.deepEqual(await readFile(file), Buffer.from([0xc3, 0x28]));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("workspace reads enforce the byte limit with bounded reads", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-bounded-read-"));
+  const old = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
+    await writeFile(path.join(root, "large.txt"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    await assert.rejects(readWorkspaceFile(root, "large.txt"), /text-file limit/);
+  } finally {
+    if (old === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = old;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("create writes a new file, audits it, and never overwrites an existing file", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-"));
   const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-create-audit-"));
