@@ -107,7 +107,7 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (stdout + (stderr ? "\n" + stderr : "")).slice(0, maxResultChars);
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) {
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false) {
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -178,7 +178,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (!packageJson.scripts || typeof packageJson.scripts[script] !== "string") {
         throw new Error(`The selected workspace package.json does not define the ${script} script.`);
       }
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
@@ -192,7 +192,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     }
     case "workspace.write": {
       if (typeof a.path !== "string" || typeof a.content !== "string" || typeof a.expectedSha256 !== "string") throw new Error("path, content and expectedSha256 are required.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
       if (!approved) throw new Error("Local user denied or did not approve the file change.");
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
     }
@@ -211,7 +211,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     case "git.create_branch": {
       const name = a.name;
       if (typeof name !== "string" || !/^[A-Za-z0-9._/-]{1,100}$/.test(name) || name.startsWith("-") || name.includes("..") || name.endsWith("/")) throw new Error("Invalid branch name.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Create local Git branch ${name}.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Create local Git branch ${name}.`);
       if (!approved) throw new Error("Local user denied or did not approve branch creation.");
       return { output: await runGit(["switch", "-c", name]) };
     }
@@ -221,7 +221,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 50 || !paths.every(p => typeof p === "string") ||
           typeof message !== "string" || !message.trim() || message.length > 200) throw new Error("A bounded path list and commit message are required.");
       for (const p of paths as string[]) { assertSafeRelativePath(p); await resolveWorkspaceFile(workspace!, p); }
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
       if (!approved) throw new Error("Local user denied or did not approve the commit.");
       await runGit(["add", "--", ...(paths as string[])]);
       return { output: await runGit(["commit", "-m", message]) };
@@ -233,7 +233,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
       const branch = (await runGit(["branch", "--show-current"])).trim();
       if (!branch || branch === "main" || branch === "master" || branch === "production") throw new Error("Push from protected branch is blocked.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
       return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
     }
@@ -265,9 +265,17 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      const result = isMutating(childTask.operation)
-        ? await withMutationLock(() => execute(issueNumber, childTask))
-        : await execute(issueNumber, childTask);
+      let result: unknown;
+      if (isMutating(childTask.operation)) {
+        // Obtain human approval before entering the shared mutation lane. This lets
+        // other assignments request approval or continue read-only work independently.
+        const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
+          `Assignment step ${step.id} requests permission to perform ${childTask.operation}. Review the step instruction before approving.`);
+        if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        result = await withMutationLock(() => execute(issueNumber, childTask, true));
+      } else {
+        result = await execute(issueNumber, childTask);
+      }
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
