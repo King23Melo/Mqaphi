@@ -7,6 +7,7 @@ import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolv
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
+import { makeDurableAssignment, transitionAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -77,13 +78,101 @@ async function postComment(number: number, marker: string, payload: unknown) {
   });
 }
 
-async function updateLabels(issue: any, state: "complete" | "failed") {
+async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated") {
   const names = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name)
     .filter((name: string) => name !== "bridge-task" && name !== "bridge-complete" && name !== "bridge-failed");
   names.push(state === "complete" ? "bridge-complete" : "bridge-failed");
   await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
 }
 
+
+const STATE_MARKER = "bridge-assignment-state:v1";
+const stateCache = new Map<string, DurableAssignment>();
+const handledLeadCommands = new Set<number>();
+
+async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
+  const comments = await github<any[]>(`/repos/${repo}/issues/${issueNumber}/comments?per_page=100`);
+  let latest: DurableAssignment | undefined;
+  for (const comment of comments) {
+    const body = String(comment.body ?? "");
+    const marker = body.match(/<!-- bridge-assignment-state:v1 -->\\s*([\\s\\S]+)/);
+    if (!marker) continue;
+    try {
+      const parsed = JSON.parse(marker[1]!) as DurableAssignment;
+      if (parsed.assignmentId === String(task.args.assignmentId ?? task.taskId) && (!latest || parsed.revision > latest.revision)) latest = parsed;
+    } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
+  }
+  return latest;
+}
+
+async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
+  stateCache.set(record.assignmentId, record);
+  await github(`/repos/${repo}/issues/${issue.number}/comments`, {
+    method: "POST",
+    body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(record)}` })
+  });
+  const label = record.state === "running" ? "running" :
+    record.state === "failed-awaiting-resolution" ? "failed" :
+    record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted" ? "review" :
+    record.state === "invalidated-dependency-review" ? "invalidated" :
+    record.state === "blocked" ? "blocked" : record.state === "cancelled" ? "complete" : "queued";
+  await updateLabels(issue, label === "queued" ? "blocked" : label);
+}
+
+async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
+  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  let record = await readAssignmentState(issue.number, task);
+  if (!record) {
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId,
+      dependsOn: Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [] });
+    await persistAssignmentState(issue, record);
+  }
+  stateCache.set(assignmentId, record);
+  return record;
+}
+
+async function applyLeadEngineerCommands(issues: any[], records: DurableAssignment[]): Promise<DurableAssignment[]> {
+  const byId = new Map(records.map(record => [record.assignmentId, record]));
+  for (const issue of issues) {
+    const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments?per_page=100`);
+    for (const comment of comments) {
+      if (handledLeadCommands.has(comment.id) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
+      let command;
+      try { command = parseLeadEngineerCommand(String(comment.body ?? "")); }
+      catch (error) { console.error(`Invalid Lead Engineer command on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); handledLeadCommands.add(comment.id); continue; }
+      if (!command) continue;
+      const target = byId.get(command.assignmentId);
+      if (!target) continue;
+      if (target.issueNumber !== issue.number) {
+        console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
+        handledLeadCommands.add(comment.id); continue;
+      }
+      try {
+        let updated = applyLeadEngineerCommand(target, command, comment.user.login);
+        if (command.action === "reject") {
+          const affected = invalidateDurableDependents(records, command.assignmentId);
+          for (const item of affected) {
+            const original = byId.get(item.assignmentId);
+            if (original && item.revision > original.revision) {
+              const issueForItem = issues.find(x => x.number === item.issueNumber);
+              if (issueForItem) await persistAssignmentState(issueForItem, item);
+              byId.set(item.assignmentId, item);
+            }
+          }
+          updated = byId.get(command.assignmentId)!;
+        } else {
+          await persistAssignmentState(issue, updated);
+          byId.set(command.assignmentId, updated);
+        }
+        handledLeadCommands.add(comment.id);
+      } catch (error) {
+        console.error(`Lead Engineer command rejected on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid transition"}`);
+        handledLeadCommands.add(comment.id);
+      }
+    }
+  }
+  return [...byId.values()];
+}
 
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
@@ -336,8 +425,16 @@ async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return 
 
 async function processIssue(issue: any): Promise<void> {
   let task: ReturnType<typeof parseTask> | undefined;
+  let durable: DurableAssignment | undefined;
   try {
     task = parseTask(issue.body);
+    if (task.operation === "assignment.execute") {
+      durable = await ensureAssignmentState(issue, task);
+      if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
+          durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
+      durable = transitionAssignment(durable, { state: "running", startedAt: durable.startedAt ?? new Date().toISOString() });
+      await persistAssignmentState(issue, durable);
+    }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
     if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
       await updateLabels(issue, "complete");
@@ -362,12 +459,22 @@ async function processIssue(issue: any): Promise<void> {
     };
     const result: unknown = await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
+    if (task.operation === "assignment.execute" && durable) {
+      durable = transitionAssignment(durable, assignmentFailed
+        ? { state: "failed-awaiting-resolution", error: JSON.stringify(result).slice(0, 3000) }
+        : { state: "agent-succeeded-awaiting-review", nextStepIndex: (task.args.steps as unknown[]).length });
+      await persistAssignmentState(issue, durable);
+    }
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
     });
     await updateLabels(issue, assignmentFailed ? "failed" : "complete");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
+    if (task?.operation === "assignment.execute" && durable) {
+      try { durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", error: message.slice(0, 3000) }); await persistAssignmentState(issue, durable); }
+      catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
+    }
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
       await updateLabels(issue, "failed");
@@ -388,13 +495,36 @@ async function poll() {
   if (!response.ok) throw new Error(`Mailbox poll failed: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
   etag = response.headers.get("etag") ?? undefined;
   const issues = await response.json() as any[];
+  const assignmentIssues = issues.filter(issue => !issue.pull_request);
+  const durableRecords: DurableAssignment[] = [];
+  for (const issue of assignmentIssues) {
+    try {
+      const parsed = parseTask(issue.body);
+      if (parsed.operation !== "assignment.execute") continue;
+      let state = await ensureAssignmentState(issue, parsed);
+      // A process restart cannot safely replay uncertain side effects. Convert interrupted work to a held failure.
+      if (state.state === "running" && !activeTasks.has(issue.number)) {
+        state = transitionAssignment(state, { state: "failed-awaiting-resolution", error: "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel." });
+        await persistAssignmentState(issue, state);
+      }
+      durableRecords.push(state);
+    } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
+  }
+  validateAssignmentCollection(durableRecords);
+  let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
+  const occupied = countOccupiedSlots(currentRecords);
+  const available = Math.max(0, maxConcurrentAssignments - occupied);
+  const eligible = new Set<string>();
+  const graph = currentRecords.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any }));
+  const { selectEligibleAssignments } = await import("./assignment-scheduler.js");
+  for (const selected of selectEligibleAssignments(graph, Math.min(3, available))) eligible.add(selected.id);
   for (const issue of issues) {
     if (stopping) break;
     if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && assignmentSlots.size >= maxConcurrentAssignments)) {
+    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId)))) {
       // Do not retain this response ETag: queued issues still need polling after slots free.
       etag = undefined;
       continue;
@@ -408,10 +538,19 @@ async function poll() {
     if (isAssignment && !releaseAssignment) { etag = undefined; continue; }
     processed.add(issue.number);
     if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
-    const taskPromise = processIssue(issue).finally(() => {
+    const taskPromise = processIssue(issue).finally(async () => {
       activeTasks.delete(issue.number);
-      assignmentReleases.get(issue.number)?.();
-      assignmentReleases.delete(issue.number);
+      const parsed = (() => { try { return parseTask(issue.body); } catch { return undefined; } })();
+      if (parsed?.operation === "assignment.execute") {
+        const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
+        if (state?.state === "failed-awaiting-resolution" || state?.state === "invalidated-dependency-review") {
+          // Keep the logical slot occupied across polls and process restarts.
+          assignmentReleases.delete(issue.number);
+        } else {
+          assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
+        }
+      } else { assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number); }
+      etag = undefined;
     });
     activeTasks.set(issue.number, taskPromise);
   }
@@ -421,6 +560,10 @@ async function main() {
   await ensureLabel("bridge-task", "0e8a16");
   await ensureLabel("bridge-complete", "1d76db");
   await ensureLabel("bridge-failed", "d73a4a");
+  await ensureLabel("bridge-running", "fbca04");
+  await ensureLabel("bridge-review", "0e8a16");
+  await ensureLabel("bridge-blocked", "cfd3d7");
+  await ensureLabel("bridge-invalidated", "b60205");
   console.error(`The Bridge mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
   while (!stopping) {
     try { await poll(); }
