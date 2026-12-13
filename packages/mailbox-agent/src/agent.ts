@@ -6,7 +6,7 @@ import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
-import { parseGitNameOnlyOutput } from "./git-output.js";
+import { parseGitNameOnlyResult } from "./git-output.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -191,8 +191,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
     }
     case "git.diff": {
-      const nameResult = await runGitResult(["diff", "--name-only", "--"]);
-      const names = parseGitNameOnlyOutput(nameResult.stdout);
+      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
+      const names = nameResult.files;
       const safeNames = names.filter(name => {
         try { assertSafeRelativePath(name); return true; } catch { return false; }
       });
@@ -201,7 +201,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         chunks.push(await runGit(["diff", "--no-ext-diff", "--", name]));
         if (chunks.join("\n").length > maxResultChars) break;
       }
-      return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.stderr || undefined };
+      return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.diagnostics };
     }
     case "git.create_branch": {
       const name = a.name;
