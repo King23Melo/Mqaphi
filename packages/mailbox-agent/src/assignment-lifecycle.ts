@@ -12,6 +12,7 @@ export interface DurableAssignment {
   startedAt?: string;
   completedStepIds: string[];
   nextStepIndex: number;
+  slotHeld?: boolean;
   failedStepId?: string;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
@@ -77,12 +78,12 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
   const graph = records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as AssignmentState }));
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
   return records.map(record => invalidated.has(record.assignmentId)
-    ? transitionAssignment(record, { state: "invalidated-dependency-review", error: `Dependency ${rejectedId} was rejected; Lead Engineer review required.` })
+    ? transitionAssignment(record, { state: "invalidated-dependency-review", slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true, error: `Dependency ${rejectedId} was rejected; Lead Engineer review required.` })
     : record);
 }
 
 export function countOccupiedSlots(records: readonly DurableAssignment[]): number {
-  return records.filter(r => r.state === "running" || r.state === "failed-awaiting-resolution" || r.state === "invalidated-dependency-review").length;
+  return records.filter(r => r.state === "running" || r.state === "failed-awaiting-resolution" || (r.state === "invalidated-dependency-review" && r.slotHeld === true)).length;
 }
 
 export function validateAssignmentCollection(records: readonly DurableAssignment[]): void {
