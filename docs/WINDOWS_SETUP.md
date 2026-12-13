@@ -3,10 +3,12 @@
 ## Prerequisites
 - Windows 10/11, VS Code, Git, Node.js 22 or later, npm 10 or later.
 - The Bridge repository cloned to a local folder.
+- The official OpenAI tunnel-client installed and available on PATH (or its full executable path).
+- A Secure MCP Tunnel ID and runtime key created with the required Platform permissions.
 - A separate folder for the project workspace to expose.
 
 ## Install and build
-Run in PowerShell from the repository root:
+Run in PowerShell from the Bridge repository root:
 
 ```powershell
 npm install
@@ -16,34 +18,36 @@ npm run build --workspace=the-bridge-vscode
 
 ## Configure VS Code
 1. Open the Bridge repository in VS Code.
-2. Press F5 only after the extension has been built, or package/install a VSIX after release approval.
-3. Run **The Bridge: Set Installation Path** and select the repository root.
+2. Build and launch the extension only after the required review/approval.
+3. Run **The Bridge: Set Installation Path** and select the Bridge repository root.
 4. Open the project folder that ChatGPT may inspect.
-5. Run **The Bridge: Start Local MCP Server**.
+5. Run **The Bridge: Configure Secure MCP Tunnel**.
+6. Enter the tunnel ID and runtime key in the local VS Code prompts. The key is stored in VS Code SecretStorage, not settings or source control.
+7. Run **The Bridge: Start Secure MCP Tunnel (Read Only)**.
 
-The initial extension/server implementation is read-only. It exposes bounded file reads, workspace listing, Git status, and a fixed validation-script allowlist.
+The extension sets BRIDGE_WORKSPACE_ROOT to the currently opened project and uses the official tunnel-client profile flow:
+- init with sample_mcp_stdio_local
+- doctor --profile bridge-local --explain
+- run --profile bridge-local
 
-## Secure MCP Tunnel
-Use only the official OpenAI tunnel-client release and current OpenAI documentation:
-- https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
-- https://github.com/openai/tunnel-client
-- https://platform.openai.com/settings/organization/tunnels
+The tunnel-client launches the MCP server as a stdio child process. Do not start a second standalone server process.
 
-Create or select a tunnel in the intended Platform organisation and ChatGPT workspace. The person configuring the tunnel needs the documented Tunnels permissions. Enter CONTROL_PLANE_API_KEY locally in the PowerShell session or the supported credential store; never commit it, put it in a repository file, or paste it into ChatGPT.
+## ChatGPT connection
+1. In ChatGPT on the web, open Plugins and choose Add custom MCP server.
+2. Select Connection: Tunnel and choose/paste the same tunnel ID.
+3. Confirm the app is being created in the intended ChatGPT workspace.
+4. Configure the connection and approval settings; always require approval for the workspace_replace_file tool.
+5. Make a safe bridge_ping call, followed by a harmless workspace listing/read.
+6. Confirm a path traversal attempt is denied.
+7. Keep the Windows host and tunnel-client running while using the ChatGPT app.
 
-The tunnel profile must launch the local MCP server with BRIDGE_WORKSPACE_ROOT set to the chosen project directory. Follow the current `tunnel-client help quickstart`, `init`, `doctor`, and `run` commands. Do not guess CLI flags or pin an old binary download URL.
+The intended account/workspace must support custom MCP apps and the required tunnel permissions. A Go subscription alone is not proof of eligibility; verify the actual account before treating Stage 0 as complete.
 
-## Verification
-1. Run tunnel-client doctor with explanation.
-2. Start the tunnel-client and verify healthy/ready state.
-3. Add the custom MCP server in ChatGPT Plugins using Connection: Tunnel.
-4. Confirm the server is associated with the intended ChatGPT workspace.
-5. Call bridge_ping, workspace_list_files, and workspace_read_file on a harmless test file.
-6. Confirm a denied path traversal request fails.
-7. Keep the Windows host and tunnel-client running during ChatGPT tool use.
+## Write access
+Read-only mode is the default. If file edits are required, run **The Bridge: Start Secure MCP Tunnel (Enable Writes)** and confirm the local warning. ChatGPT must still ask for approval on every file replacement. Writes require the current file SHA-256, reject protected paths, create a local backup, and append a metadata-only audit record. No delete, arbitrary shell or Git push/merge tool exists.
 
 ## Recovery
-- Stop the VS Code server command and tunnel-client.
+- Run **The Bridge: Stop Secure MCP Tunnel**.
 - Check the The Bridge output channel and tunnel-client doctor output.
-- Restart the server, then the tunnel-client.
+- Reconfigure or restart the tunnel-client if necessary.
 - Revoke the runtime key in Platform settings if it is suspected compromised.

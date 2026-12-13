@@ -1,41 +1,43 @@
 # The Bridge — verified programme status
 
-Checkpoint: 13 December 2026. Status is based on the live private GitHub repository and observed workflow runs.
+Checkpoint: 13 December 2026. Based on live repository and workflow evidence.
 
 ## Repository
-- Repository: King23Melo/chatgpt-vscode-bridge (private).
-- Default branch: main.
-- Foundation branch: foundation/monorepo-ci.
+- King23Melo/chatgpt-vscode-bridge, private; default branch main.
 - Foundation PR #1 remains draft and unmerged.
-- Parallel work is isolated by branch and stacked pull requests; no work has been merged to main.
+- No PR has been merged to main.
+- Work is split across isolated branches; WP5 is stacked on WP2.
 
 ## Work packages
 
-| Work package | Scope | Current evidence | Status |
+| WP | Scope | Verified evidence | Status |
 |---|---|---|---|
-| Foundation | TypeScript monorepo and Windows/Linux CI | PR #1; CI runs 49088175237 and 49088217657 passed on both OS runners | Implemented; review/merge pending |
-| WP2 | MCP server, scoped read tools, Git status, fixed validation allowlist, path tests | PR #2; latest Ubuntu run 49093306748 passed; Windows job was still running at checkpoint | In progress |
-| WP3 | VS Code commands to configure installation path and start/stop server; session write toggle | PR #3; run 49093272455 passed on Windows and Ubuntu | Implemented; extension-host acceptance pending |
-| WP5 | Guarded file replacement with expected SHA-256, protected-path checks, backup and audit record | PR #5; CI run 49093323987 queued/in progress at checkpoint | In progress |
-| WP6 | Threat model, Windows setup/runbook, CI workflow correction | PR #4; run 49093086151 passed on Ubuntu and Windows | Implemented; security review pending |
-| Secure tunnel | Official tunnel-client configuration and ChatGPT connector | No account-specific tunnel or ChatGPT ping performed | Not started |
-| Installation/acceptance | VSIX packaging, installation, end-to-end ChatGPT call | No local installation or live connector call | Not started |
+| Foundation / PR #1 | TypeScript monorepo and CI | Runs 49088175237 and 49088217657 passed Windows and Ubuntu | Draft; merge pending |
+| WP2 / PR #2 | MCP server, bounded workspace reads, Git status, fixed validation commands, path policy | Run 49093426903 passed npm install and npm run validate on Windows and Ubuntu; 3 policy tests passed | CI passed; review/protocol tests pending |
+| WP3 / PR #3 | VS Code extension and Secure MCP Tunnel lifecycle | Run 49093272455 passed typecheck on Windows and Ubuntu; latest head adds SecretStorage tunnel setup and separate extension build workflow | Latest build validation pending |
+| WP5 / PR #5 | Guarded file replacement, SHA-256 precondition, protected paths, backup and audit | Earlier stacked run 49093442325 passed; latest head 7b2efedf2b164b2dc86d64d5ea060c44a6ec81ff is under validation | In progress |
+| WP6 / PR #4 | Threat model, Windows runbook, CI workflow and project status docs | Runs 49093392340 and 49093396388 passed | CI passed; security review pending |
+| Stage 4 | Secure tunnel and actual ChatGPT connector | No account-specific tunnel or ChatGPT ping yet | Not complete |
+| Stage 7 | Installation and end-to-end acceptance | No local installation or ChatGPT tool call yet | Not started |
 
-## CI failure and correction
-The first MCP server CI runs failed because the direct Zod dependency was pinned to 4.1.12 while MCP SDK v2.5.0 requires Zod ^4.2.0. The server dependency was corrected to Zod 4.6.7. The subsequent Ubuntu validation run passed; Windows validation was still in progress at the checkpoint. Earlier failed runs remain in history and are not counted as successful validation.
+## Defects found and corrected
+1. MCP SDK v2.5.0 expects Zod 4.2 or later. Direct Zod dependency was raised from 4.1.12 to 4.6.7.
+2. Windows canonical paths use a long path form while test setup may use an 8.3 alias. The test now compares against realpath's canonical result.
 
-## Outstanding gates
-1. Confirm Windows validation for the latest WP2 head and all WP5 tests.
-2. Reconcile package dependencies, audit findings and produce a reproducible lockfile.
-3. Review and integrate the stacked PRs in dependency order; no merge is implied by CI success.
-4. Run MCP Inspector protocol tests and VS Code extension-host tests.
-5. Install the official tunnel-client locally, configure a tunnel using locally entered credentials, and verify tunnel-client doctor.
-6. Confirm the intended ChatGPT workspace can add a custom MCP server using the tunnel and make a harmless bridge_ping call.
-7. Test read-only and write-enabled modes, approval prompts, path traversal, symlink escapes, backups, audit records, restart and connection-loss recovery.
+Failed CI runs are retained as history and are not counted as successful validation.
 
-## Constraints
-- Do not put API keys, tunnel IDs tied to secrets, .env files, personal paths or machine state in Git.
-- Do not use arbitrary shell execution or expose a public inbound listener.
-- Do not merge PRs, publish a VSIX, or install system-wide without user approval.
-- Do not mark the Bridge operational until a tool call succeeds from the intended ChatGPT conversation.
-- Never modify Arvelo as part of Bridge development.
+## Remaining acceptance gates
+1. Complete latest Windows/Linux CI for WP3 and WP5.
+2. Generate and commit a reproducible package lockfile; investigate the npm audit warning reported during install.
+3. Run MCP Inspector protocol tests and VS Code extension-host tests.
+4. Review and integrate the PR stack in dependency order. No merge is implied by passing CI.
+5. Verify account/workspace eligibility, tunnel provisioning permissions and any applicable billing before entering a runtime key.
+6. Start tunnel-client locally, confirm readiness, add the custom MCP server in ChatGPT, and prove a harmless bridge_ping from the intended conversation.
+7. Test read-only and write-enabled flows, per-call approval, path traversal, symlink escape, backup restore, audit, process restart and tunnel disconnect.
+
+## Non-negotiable controls
+- No secrets, machine-specific paths or production data in Git.
+- No public inbound MCP listener.
+- No arbitrary shell execution, file deletion, or Git mutation tools.
+- No merge, release, installation or system-wide changes without user approval.
+- Never modify Arvelo as part of The Bridge.
