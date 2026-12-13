@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -81,6 +81,39 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
   if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("File exceeds the 256 KB limit.");
   if (buffer.includes(0)) throw new Error("Binary files are not supported.");
   return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
+}
+
+export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
+  assertSafeRelativePath(relativePath);
+  const bytes = Buffer.from(content, "utf8");
+  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
+  const canonicalRoot = await realpath(root);
+  const candidate = path.resolve(canonicalRoot, relativePath);
+  const parent = await realpath(path.dirname(candidate));
+  const parentRel = path.relative(canonicalRoot, parent);
+  if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
+  if (!parentRel) throw new Error("A file must be created inside a workspace subdirectory or root.");
+  assertSafeRelativePath(parentRel);
+  const target = path.join(parent, path.basename(candidate));
+  // wx is an exclusive create: it fails if the target already exists, including a dangling symlink.
+  await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
+  const newSha256 = sha256(bytes);
+  try {
+    const created = await readFile(target);
+    if (sha256(created) !== newSha256) throw new Error("Created file failed post-write integrity verification.");
+    await mkdir(storageRoot(), { recursive: true });
+    await writeFile(path.join(storageRoot(), "audit.jsonl"),
+      JSON.stringify({ at: new Date().toISOString(), action: "create_file", path: relativePath, newSha256 }) + "\n",
+      { flag: "a", mode: 0o600 });
+  } catch (failure) {
+    // Remove only the exact bytes this operation created; never remove a subsequently changed file.
+    try {
+      const current = await readFile(target);
+      if (sha256(current) === newSha256) await unlink(target);
+    } catch { /* Preserve the original failure and any file whose state is uncertain. */ }
+    throw failure;
+  }
+  return { path: relativePath, newSha256, created: true };
 }
 
 export async function replaceWorkspaceFile(root: string, relativePath: string, content: string, expectedSha256: string) {
