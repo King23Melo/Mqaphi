@@ -105,8 +105,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
+      const workspacePath = await realpath(workspace!);
       const status = await runGit(["status", "--short", "--branch"]);
-      return { status };
+      return { workspacePath, status };
     }
     case "workspace.list": {
       const requested = typeof a.directory === "string" ? a.directory : ".";
