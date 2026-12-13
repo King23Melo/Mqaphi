@@ -438,17 +438,19 @@ async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return 
 async function processIssue(issue: any): Promise<void> {
   let task: ReturnType<typeof parseTask> | undefined;
   let durable: DurableAssignment | undefined;
+  let isResuming = false;
   try {
     task = parseTask(issue.body);
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
+      isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
       durable = transitionAssignment(durable, { state: "running", startedAt: durable.startedAt ?? new Date().toISOString() });
       await persistAssignmentState(issue, durable);
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
-    if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && durable?.state === "reopened-ready-to-resume")) {
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && isResuming)) {
       await updateLabels(issue, "complete");
       return;
     }
