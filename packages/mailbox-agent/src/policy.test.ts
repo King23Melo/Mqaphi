@@ -31,14 +31,14 @@ test("create writes a new file, audits it, and never overwrites an existing file
   const old = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = audit;
   try {
-    const result = await createWorkspaceFile(root, "README.md", "# Bridge test workspace\\n");
+    const result = await createWorkspaceFile(root, "README.md", "# Bridge test workspace\n");
     assert.equal(result.created, true);
     assert.equal(result.path, "README.md");
-    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\\n");
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\n");
     const auditText = await readFile(path.join(audit, "TheBridge", "audit.jsonl"), "utf8");
     assert.match(auditText, /"action":"create_file"/);
     await assert.rejects(createWorkspaceFile(root, "README.md", "overwrite"), /already exists|EEXIST/);
-    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\\n");
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\n");
   } finally {
     if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
     await rm(root, { recursive: true, force: true });
