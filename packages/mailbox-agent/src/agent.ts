@@ -95,10 +95,12 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
   let latest: DurableAssignment | undefined;
   for (const comment of comments) {
     const body = String(comment.body ?? "");
-    const marker = body.match(/<!-- bridge-assignment-state:v1 -->\s*([\s\S]+)/)/);
-    if (!marker) continue;
+    const markerText = "<!-- bridge-assignment-state:v1 -->";
+    const markerIndex = body.indexOf(markerText);
+    if (markerIndex < 0) continue;
+    const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = JSON.parse(marker[1]!) as DurableAssignment;
+      const parsed = JSON.parse(stateJson) as DurableAssignment;
       if (parsed.assignmentId === String(task.args.assignmentId ?? task.taskId) && (!latest || parsed.revision > latest.revision)) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
