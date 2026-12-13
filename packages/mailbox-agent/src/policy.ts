@@ -110,7 +110,10 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   try { metadata = JSON.parse(await readFile(metaPath, "utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
   if (metadata.schemaVersion !== 1 || metadata.backupId !== backupId) throw new Error("Backup metadata is invalid.");
-  const createdMs = Date.parse(metadata.createdAt);\n  const expiresMs = Date.parse(metadata.expiresAt);\n  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs) || expiresMs <= createdMs || expiresMs - createdMs > BACKUP_TTL_MS) throw new Error("Backup metadata contains an invalid retention window.");\n  if (Date.now() > expiresMs) throw new Error("Backup has expired; backups are retained for 30 days and are not automatically deleted.");
+  const createdMs = Date.parse(metadata.createdAt);
+  const expiresMs = Date.parse(metadata.expiresAt);
+  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs) || expiresMs <= createdMs || expiresMs - createdMs > BACKUP_TTL_MS) throw new Error("Backup metadata contains an invalid retention window.");
+  if (Date.now() > expiresMs) throw new Error("Backup has expired; backups are retained for 30 days and are not automatically deleted.");
   if (metadata.workspacePath !== canonicalRoot) throw new Error("Backup belongs to a different workspace.");
   assertSafeRelativePath(metadata.relativePath);
   const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
