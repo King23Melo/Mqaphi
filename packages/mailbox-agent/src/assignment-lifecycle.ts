@@ -33,7 +33,7 @@ export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | un
   }
   const resolution = match[3]?.toLowerCase();
   if (resolution !== "resume" && resolution !== "cancel") throw new Error("Resolve requires either resume or cancel.");
-  return { action, assignmentId, resolution, ...(reason ? { reason } : {}) };
+  return { action: "resolve", assignmentId, resolution, ...(reason ? { reason } : {}) };
 }
 
 export function validateDurableAssignment(value: unknown): DurableAssignment {
