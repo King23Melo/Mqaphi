@@ -174,7 +174,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       const approved = await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
-        const { stdout, stderr } = await execFileAsync("npm", ["run", script], { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
+        const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", `npm.cmd run ${script}`] : ["run", script];
+        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
         return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
         const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
@@ -233,6 +235,54 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
   }
 }
 
+const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
+const activeTasks = new Map<number, Promise<void>>();
+let mutationQueue: Promise<void> = Promise.resolve();
+
+function isMutating(operation: string): boolean {
+  return operation === "workspace.write" || operation.startsWith("git.");
+}
+
+async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
+  const previous = mutationQueue;
+  let release!: () => void;
+  mutationQueue = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  try { return await work(); }
+  finally { release(); }
+}
+
+async function processIssue(issue: any): Promise<void> {
+  let task: ReturnType<typeof parseTask> | undefined;
+  try {
+    task = parseTask(issue.body);
+    const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
+      await updateLabels(issue, "complete");
+      return;
+    }
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`))) {
+      await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, taskId: task.taskId, error: "Previous execution was interrupted. Check workspace state and submit a new task if needed." });
+      await updateLabels(issue, "failed");
+      return;
+    }
+    await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
+    const executeTask = () => execute(issue.number, task!);
+    const result = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: true, taskId: task.taskId, operation: task.operation, result });
+    await updateLabels(issue, "complete");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown task failure.";
+    try {
+      await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
+      await updateLabels(issue, "failed");
+    } catch (reportError) {
+      console.error(`Could not report issue #${issue.number}: ${reportError instanceof Error ? reportError.message : "unknown reporting error"}`);
+      processed.delete(issue.number);
+    }
+  }
+}
+
 async function poll() {
   const headers: Record<string, string> = {};
   if (etag) headers["If-None-Match"] = etag;
@@ -244,37 +294,16 @@ async function poll() {
   etag = response.headers.get("etag") ?? undefined;
   const issues = await response.json() as any[];
   for (const issue of issues) {
-    if (stopping) return;
-    if (issue.pull_request || processed.has(issue.number)) continue;
+    if (stopping || activeTasks.size >= maxConcurrentTasks) break;
+    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
       console.error(`Skipping issue #${issue.number}: unapproved author.`);
+      processed.add(issue.number);
       continue;
     }
     processed.add(issue.number);
-    let task: ReturnType<typeof parseTask> | undefined;
-    try {
-      task = parseTask(issue.body);
-      const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
-      if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) { await updateLabels(issue, "complete"); continue; }
-      if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`))) {
-        await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, error: "Previous execution was interrupted. Submit a new task after checking workspace state." });
-        await updateLabels(issue, "failed");
-        continue;
-      }
-      await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
-      const result = await execute(issue.number, task);
-      await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: true, taskId: task.taskId, operation: task.operation, result });
-      await updateLabels(issue, "complete");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown task failure.";
-      try {
-        await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
-        await updateLabels(issue, "failed");
-      } catch (reportError) {
-        processed.delete(issue.number);
-        throw reportError;
-      }
-    }
+    const taskPromise = processIssue(issue).finally(() => activeTasks.delete(issue.number));
+    activeTasks.set(issue.number, taskPromise);
   }
 }
 
