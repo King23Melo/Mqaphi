@@ -52,3 +52,13 @@ test("only the configured mailbox actor is accepted", () => {
   assert.equal(isAuthorizedActor("another-user", "King23Melo"), false);
   assert.equal(isAuthorizedActor(undefined, "King23Melo"), false);
 });
+
+
+test("accepts valid dependency declarations and rejects malformed or self dependencies", () => {
+  const base = { objective: "Build dependency-aware work", guidelines: ["Respect prerequisites"], steps: [
+    { id: "inspect", instruction: "Inspect source.", operation: "workspace.status", args: {} }
+  ] };
+  assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "assignment-deps", operation: "assignment.execute", args: { ...base, assignmentId: "task-B", dependsOn: ["task-A"] } })).operation, "assignment.execute");
+  assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "assignment-self", operation: "assignment.execute", args: { ...base, assignmentId: "task-A", dependsOn: ["task-A"] } })), /cannot depend on itself/);
+  assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "assignment-bad-deps", operation: "assignment.execute", args: { ...base, dependsOn: ["bad id"] } })), /dependencies must be a unique list/);
+});
