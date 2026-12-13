@@ -394,7 +394,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
       completed.push({ id: step.id, operation: step.operation, result });
-      durable = transitionAssignment(durable, { state: "running", nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
+      durable = transitionAssignment(durable, { state: "running", slotHeld: true, nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
       await persistAssignmentState(issue, durable);
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
@@ -406,7 +406,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       const latest = await readAssignmentState(issue.number, task);
       if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
       else {
-        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", failedStepId: step.id, error: failureMessage.slice(0, 3000) });
+        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, failedStepId: step.id, error: failureMessage.slice(0, 3000) });
         await persistAssignmentState(issue, durable);
       }
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
@@ -472,7 +472,7 @@ async function processIssue(issue: any): Promise<void> {
       isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
-      durable = transitionAssignment(durable, { state: "running", startedAt: durable.startedAt ?? new Date().toISOString() });
+      durable = transitionAssignment(durable, { state: "running", slotHeld: true, startedAt: durable.startedAt ?? new Date().toISOString() });
       await persistAssignmentState(issue, durable);
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
@@ -503,8 +503,8 @@ async function processIssue(issue: any): Promise<void> {
       durable = await readAssignmentState(issue.number, task) ?? durable;
       if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
         durable = transitionAssignment(durable, assignmentFailed
-          ? { state: "failed-awaiting-resolution", error: JSON.stringify(result).slice(0, 3000) }
-          : { state: "agent-succeeded-awaiting-review", nextStepIndex: (task.args.steps as unknown[]).length });
+          ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
+          : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task.args.steps as unknown[]).length });
         await persistAssignmentState(issue, durable);
       }
     }
@@ -518,7 +518,7 @@ async function processIssue(issue: any): Promise<void> {
       try {
         durable = await readAssignmentState(issue.number, task) ?? durable;
         if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
-          durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", error: message.slice(0, 3000) });
+          durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, error: message.slice(0, 3000) });
           await persistAssignmentState(issue, durable);
         }
       }
