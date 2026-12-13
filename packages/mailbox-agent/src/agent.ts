@@ -270,7 +270,7 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
         // Obtain human approval before entering the shared mutation lane. This lets
         // other assignments request approval or continue read-only work independently.
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id} requests permission to perform ${childTask.operation}. Review the step instruction before approving.`);
+          `Assignment step ${step.id}: ${step.instruction} Operation: ${childTask.operation}.`);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         result = await withMutationLock(() => execute(issueNumber, childTask, true));
       } else {
