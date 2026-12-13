@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
+import { readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
@@ -190,6 +190,15 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
       if (!approved) throw new Error("Local user denied or did not approve the file change.");
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
+    }
+
+    case "workspace.restore": {
+      if (typeof a.backupId !== "string") throw new Error("backupId is required; arbitrary backup paths are not accepted.");
+      const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
+      const details = `Restore ${inspected.metadata.relativePath} from backup ${a.backupId}; recorded SHA-256 ${inspected.metadata.sha256}. The current file will first be preserved as a new safety backup.`;
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, details);
+      if (!approved) throw new Error("Local user denied or did not approve backup restoration.");
+      return await restoreWorkspaceBackup(workspace!, a.backupId);
     }
     case "git.diff": {
       const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
