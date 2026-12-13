@@ -47,7 +47,20 @@ Example:
 
 The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Up to three parent assignments may be active concurrently (configurable from 1–3), subject to the overall mailbox task limit of five. Each assignment executes its own steps sequentially. Read-only operations may overlap; validation, file writes and Git mutations acquire one global exclusive mutation lock individually, so mutations from separate assignments never overlap. Approval requests are correlated independently by approval ID. If a step fails or is denied, execution stops and that parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments.
 
-The lead engineer reviews the report and may issue a corrected assignment revision as a new mailbox task that references the same engineering objective. Version 1 does not resume an interrupted or completed parent issue in place. The local agent does not decide its own engineering scope or permission level.
+Each assignment has a durable, revisioned state record stored as a machine-readable GitHub issue comment. The record includes assignment ID, issue/task IDs, dependencies, lifecycle state, completed step IDs, next step index, failure details and Lead Engineer decision metadata. On startup, the agent reconstructs these records. If it finds an assignment left in `running`, it does not replay uncertain work: it marks the assignment `failed-awaiting-resolution`, retains its logical slot and waits for an explicit Lead Engineer decision.
+
+Agent success is recorded as `agent-succeeded-awaiting-review`; it is not the same as Lead Engineer acceptance. Dependencies unlock on agent success, while the review state remains visible. A failed assignment retains one of the maximum three logical assignment slots until it is explicitly resolved. Independent eligible assignments can use remaining slots; blocked dependencies are skipped rather than consuming an execution slot. Completion or resolution is followed by another mailbox poll to refill available slots.
+
+The configured Lead Engineer account (the `BRIDGE_MAILBOX_ACTOR`, default `King23Melo`) can post one of these commands as a comment on the relevant assignment issue:
+
+- `/bridge accept <assignmentId>` — accept an agent-succeeded assignment.
+- `/bridge reject <assignmentId> -- <reason>` — reject a completed assignment and transitively invalidate its dependent assignments for review.
+- `/bridge resolve <assignmentId> resume` — resume a failed/invalidated assignment from its last persisted completed-step checkpoint.
+- `/bridge resolve <assignmentId> cancel` — cancel a failed/invalidated assignment and release its retained slot.
+
+Commands from other GitHub accounts are ignored. A resume continues from the persisted next-step index; it does not intentionally replay already checkpointed steps. However, if the process stops during a side effect before the following checkpoint is persisted, the outcome may be uncertain. The agent therefore requires inspection and an explicit resolution before retrying. Rejection does not roll back workspace changes already made by dependent assignments; it prevents queued dependent work from continuing and marks the chain for review.
+
+The local agent does not decide its own engineering scope or permission level.
 
 ## Supported operations
 
@@ -73,7 +86,7 @@ The agent comments with markers:
 - bridge-started:task-id
 - bridge-result:task-id
 
-Successful issues receive bridge-complete; failures receive bridge-failed. The agent removes bridge-task after processing. A task with a started marker but no result after restart is treated as interrupted and is not automatically replayed.
+Successful issues receive bridge-complete; failures receive bridge-failed. The agent retains the bridge-task label so durable state can be reconstructed on later polls. Assignment lifecycle labels include bridge-running, bridge-review, bridge-failed, bridge-blocked, bridge-invalidated and bridge-complete. Non-assignment tasks retain the started/result interruption behaviour. Assignment state is reconstructed from the latest valid revisioned state comment; malformed state causes the issue to be skipped rather than replayed.
 
 ## Security boundaries
 - The agent only accepts issues authored by the configured actor.
