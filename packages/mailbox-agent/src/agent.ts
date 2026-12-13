@@ -330,6 +330,11 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.write":
       return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+    case "workspace.restore": {
+      if (typeof a.backupId !== "string") throw new Error("backupId is required.");
+      const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
+      return `Restore ${inspected.metadata.relativePath} from backup ${a.backupId}; recorded SHA-256 ${inspected.metadata.sha256}. The current file will first be preserved as a new safety backup.`;
+    }
     case "git.create_branch":
       return `Create local Git branch ${String(a.name)}.`;
     case "git.commit":
@@ -363,7 +368,7 @@ async function processIssue(issue: any): Promise<void> {
       if (isMutating(task!.operation)) {
         // Never hold the global mutation lane while waiting for human approval.
         const approved = await approval(issue.number, task!.taskId, task!.operation,
-          await approvalDetails(task!));
+          await await approvalDetails(task!));
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         return await withMutationLock(() => execute(issue.number, task!, true));
       }
