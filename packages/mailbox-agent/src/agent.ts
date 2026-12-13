@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath } from "./policy.js";
+import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -142,8 +142,13 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       const lines = file.content.split(/\r?\n/);
       const startLine = Math.max(1, Number.isInteger(a.startLine) ? Number(a.startLine) : 1);
       const maxLines = Math.min(500, Math.max(1, Number.isInteger(a.maxLines) ? Number(a.maxLines) : 300));
-      const selected = lines.slice(startLine - 1, startLine - 1 + maxLines).join("\n");
-      return { path: file.path, sha256: file.sha256, totalLines: lines.length, startLine, nextStartLine: startLine - 1 + maxLines < lines.length ? startLine + maxLines : null, content: selected.slice(0, 30_000), truncated: selected.length > 30_000 || startLine - 1 + maxLines < lines.length };
+      const selectedLines = lines.slice(startLine - 1, startLine - 1 + maxLines);
+      let selected = selectedLines.join("\n");
+      const wasCharTruncated = selected.length > 30_000;
+      if (wasCharTruncated) selected = selected.slice(0, 30_000);
+      const consumedLines = selected.split("\n").length;
+      const nextStartLine = startLine - 1 + consumedLines < lines.length ? startLine + consumedLines : null;
+      return { path: file.path, sha256: file.sha256, totalLines: lines.length, startLine, nextStartLine, content: selected, truncated: wasCharTruncated || nextStartLine !== null };
     }
     case "workspace.search": {
       if (typeof a.query !== "string" || !a.query.trim()) throw new Error("query is required.");
@@ -204,7 +209,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       const message = a.message;
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 50 || !paths.every(p => typeof p === "string") ||
           typeof message !== "string" || !message.trim() || message.length > 200) throw new Error("A bounded path list and commit message are required.");
-      for (const p of paths as string[]) assertSafeRelativePath(p);
+      for (const p of paths as string[]) { assertSafeRelativePath(p); await resolveWorkspaceFile(workspace!, p); }
       const approved = await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
       if (!approved) throw new Error("Local user denied or did not approve the commit.");
       await runGit(["add", "--", ...(paths as string[])]);
@@ -248,7 +253,7 @@ async function poll() {
     try {
       task = parseTask(issue.body);
       const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
-      if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) continue;
+      if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) { await updateLabels(issue, "complete"); continue; }
       if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`))) {
         await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, error: "Previous execution was interrupted. Submit a new task after checking workspace state." });
         await updateLabels(issue, "failed");
@@ -260,8 +265,13 @@ async function poll() {
       await updateLabels(issue, "complete");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown task failure.";
-      await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
-      await updateLabels(issue, "failed");
+      try {
+        await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
+        await updateLabels(issue, "failed");
+      } catch (reportError) {
+        processed.delete(issue.number);
+        throw reportError;
+      }
     }
   }
 }
