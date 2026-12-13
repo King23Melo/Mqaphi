@@ -1,7 +1,13 @@
 /**
- * Parse only Git's --name-only stdout. Warnings and diagnostics belong to stderr
- * and must never be interpreted as repository paths.
+ * Parse Git's --name-only result without confusing stderr diagnostics for paths.
+ * Path strings are preserved verbatim; whitespace can be part of a valid filename.
  */
-export function parseGitNameOnlyOutput(stdout: string): string[] {
-  return stdout.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+export function parseGitNameOnlyResult(result: { stdout: string; stderr: string }): {
+  files: string[];
+  diagnostics?: string;
+} {
+  return {
+    files: result.stdout.split(/\r?\n/).filter(name => name.length > 0),
+    diagnostics: result.stderr || undefined
+  };
 }
