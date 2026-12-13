@@ -5,7 +5,7 @@ export interface BridgeTask {
 }
 
 const ALLOWED_OPERATIONS = new Set([
-  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.write", "workspace.restore",
+  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.create", "workspace.write", "workspace.restore",
   "git.diff", "git.create_branch", "git.commit", "git.push", "assignment.execute"
 ]);
 const ASSIGNMENT_STEP_OPERATIONS = new Set([...ALLOWED_OPERATIONS].filter(operation => operation !== "assignment.execute"));
