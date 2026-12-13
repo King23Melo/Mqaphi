@@ -72,7 +72,7 @@ function handleAgentMessage(line: string): void {
       "Reject"
     ).then(choice => {
       child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: message.approvalId, approved: choice === "Approve" }) + "\n");
-    }).catch(error => output.appendLine(`Approval prompt failed: ${error instanceof Error ? error.message : "unknown error"}`));
+    }, error => output.appendLine(`Approval prompt failed: ${error instanceof Error ? error.message : "unknown error"}`));
   } catch {
     output.appendLine("Ignored malformed local agent event.");
   }
