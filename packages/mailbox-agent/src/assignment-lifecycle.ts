@@ -74,11 +74,11 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
   return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
-export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string): DurableAssignment[] {
+export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string, actor?: string, reason?: string): DurableAssignment[] {
   const graph = records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as AssignmentState }));
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
   return records.map(record => invalidated.has(record.assignmentId)
-    ? transitionAssignment(record, { state: "invalidated-dependency-review", slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true, error: `Dependency ${rejectedId} was rejected; Lead Engineer review required.` })
+    ? transitionAssignment(record, { state: "invalidated-dependency-review", slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true, error: reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`, ...(record.assignmentId === rejectedId && actor ? { leadEngineer: { decision: "rejected" as const, actor, reason, at: new Date().toISOString() } } : {}) })
     : record);
 }
 
