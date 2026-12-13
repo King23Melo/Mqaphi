@@ -46,17 +46,20 @@ test("create writes a new file, audits it, and never overwrites an existing file
   }
 });
 
-test("create rejects traversal, protected paths, symlinked parents and oversized content", async () => {
+test("create rejects traversal, protected paths, symlinked parents and content above the configured limit", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-policy-"));
   const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-create-outside-"));
+  const oldLimit = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
   try {
     await symlink(outside, path.join(root, "escape"));
     await assert.rejects(createWorkspaceFile(root, "../outside.txt", "x"), /traversal/);
     await assert.rejects(createWorkspaceFile(root, ".env", "x"), /Protected/);
     await assert.rejects(createWorkspaceFile(root, "escape/new.txt", "x"), /escapes/);
-    await assert.rejects(createWorkspaceFile(root, "large.txt", "x".repeat(256 * 1024 + 1)), /256 KB/);
+    await assert.rejects(createWorkspaceFile(root, "large.txt", "x".repeat(1024 * 1024 + 1)), /configured text-file limit/);
     await assert.rejects(createWorkspaceFile(root, "missing-dir/new.txt", "x"));
   } finally {
+    if (oldLimit === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = oldLimit;
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
