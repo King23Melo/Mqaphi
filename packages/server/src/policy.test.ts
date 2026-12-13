@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, symlink, rm, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { assertAllowedValidationScript, PolicyError, resolveWorkspacePath } from "./policy.js";
@@ -14,7 +14,7 @@ test("workspace path resolver rejects absolute and traversal paths", async () =>
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-policy-"));
   try {
     await writeFile(path.join(root, "safe.txt"), "safe");
-    assert.equal(await resolveWorkspacePath(root, "safe.txt"), path.join(root, "safe.txt"));
+    assert.equal(await resolveWorkspacePath(root, "safe.txt"), await realpath(path.join(root, "safe.txt")));
     await assert.rejects(resolveWorkspacePath(root, "../outside.txt"), PolicyError);
     await assert.rejects(resolveWorkspacePath(root, path.join(root, "safe.txt")), PolicyError);
   } finally { await rm(root, { recursive: true, force: true }); }
