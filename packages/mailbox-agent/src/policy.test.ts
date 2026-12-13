@@ -185,3 +185,33 @@ test("restore rolls back atomically when audit persistence fails after replaceme
     await rm(audit, { recursive: true, force: true });
   }
 });
+
+
+test("restore rejects backup metadata changed after the approval snapshot was prepared", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-approval-binding-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-approval-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const first = path.join(root, "first.txt");
+    const second = path.join(root, "second.txt");
+    await writeFile(first, "first-original");
+    await writeFile(second, "second-current");
+    const hash = createHash("sha256").update("first-original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "first.txt", "first-current", hash);
+    const approved = await inspectWorkspaceBackup(root, created.backupId);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.relativePath = "second.txt";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(
+      restoreWorkspaceBackup(root, created.backupId, approved.metadata),
+      /metadata changed after approval/
+    );
+    assert.equal(await readFile(first, "utf8"), "first-current");
+    assert.equal(await readFile(second, "utf8"), "second-current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
