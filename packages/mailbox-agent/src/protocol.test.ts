@@ -64,6 +64,11 @@ test("accepts valid dependency declarations and rejects malformed or self depend
 });
 
 
+test("accepts workspace.create with path and content", () => {
+  const body = envelope({ schemaVersion: 1, taskId: "create-001", operation: "workspace.create", args: { path: "README.md", content: "# Bridge\\n" } });
+  assert.deepEqual(parseTask(body), { taskId: "create-001", operation: "workspace.create", args: { path: "README.md", content: "# Bridge\\n" } });
+});
+
 test("accepts workspace.restore only with the explicit backup ID argument envelope", () => {
   const body = envelope({ schemaVersion: 1, taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
   assert.deepEqual(parseTask(body), { taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
