@@ -328,10 +328,11 @@ async function processIssue(issue: any): Promise<void> {
       return;
     }
     await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
-    const executeTask = () => task!.operation === "assignment.execute"
-      ? runAssignment(issue.number, task!)
-      : execute(issue.number, task!);
-    const result = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    const executeTask: () => Promise<unknown> = async () => {
+      if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
+      return await execute(issue.number, task!);
+    };
+    const result: unknown = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
