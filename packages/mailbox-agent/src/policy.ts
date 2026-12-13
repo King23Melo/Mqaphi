@@ -8,7 +8,7 @@ const BLOCKED_FILES = new Set([".npmrc", ".pypirc", ".netrc", ".git-credentials"
 const MAX_FILE_BYTES = 256 * 1024;
 const BACKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-type BackupMetadata = {
+export type BackupMetadata = {
   schemaVersion: 1; backupId: string; workspacePath: string; relativePath: string;
   sha256: string; createdAt: string; expiresAt: string;
 };
@@ -128,8 +128,19 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   return { metadata, target, backupBytes };
 }
 
-export async function restoreWorkspaceBackup(root: string, backupId: string) {
+export async function restoreWorkspaceBackup(root: string, backupId: string, approvedSnapshot?: BackupMetadata) {
   const { metadata, target, backupBytes } = await inspectWorkspaceBackup(root, backupId);
+  if (approvedSnapshot && (
+    approvedSnapshot.schemaVersion !== metadata.schemaVersion ||
+    approvedSnapshot.backupId !== metadata.backupId ||
+    approvedSnapshot.workspacePath !== metadata.workspacePath ||
+    approvedSnapshot.relativePath !== metadata.relativePath ||
+    approvedSnapshot.sha256.toLowerCase() !== metadata.sha256.toLowerCase() ||
+    approvedSnapshot.createdAt !== metadata.createdAt ||
+    approvedSnapshot.expiresAt !== metadata.expiresAt
+  )) {
+    throw new Error("Backup metadata changed after approval; restoration was rejected and no target-file changes were made.");
+  }
   const current = await readFile(target);
   if (current.byteLength > MAX_FILE_BYTES) throw new Error("Current file exceeds the 256 KB safety-backup limit.");
   const preRestoreSha256 = sha256(current);
