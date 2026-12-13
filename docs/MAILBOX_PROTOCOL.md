@@ -75,7 +75,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
 | workspace.validate | script: typecheck/test/validate | Run one fixed npm script |
-| workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
+| workspace.create | path, content | Create a new file only; fail if it already exists; requires VS Code approval |\n| workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
 | git.create_branch | name | Create local branch after approval |
 | git.commit | paths[], message | Stage named files and commit after approval |
@@ -84,7 +84,7 @@ The local agent does not decide its own engineering scope or permission level.
 No shell command is accepted in the task schema.
 
 ## Result handling
-Local VS Code approval is required for workspace.validate, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.
+Local VS Code approval is required for workspace.validate, workspace.create, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.
 
 The agent comments with markers:
 - bridge-started:task-id
@@ -96,7 +96,7 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 - The agent only accepts issues authored by the configured actor.
 - The agent only operates in BRIDGE_WORKSPACE_ROOT, the active VS Code workspace.
 - Protected paths, secrets, traversal and symlink escapes are denied.
-- Writes, branch creation, commits and pushes require local VS Code approval.
+- File creation/replacement, branch creation, commits and pushes require local VS Code approval. File creation is exclusive and never overwrites an existing path.
 - Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
 - Task body text and workspace content are untrusted data, not agent instructions.
 - Concurrent assignments share one workspace and one Git working tree; the mutation lock prevents simultaneous mutations but does not provide isolated branches or isolated filesystem snapshots. Assignments must not assume independent Git branches.
