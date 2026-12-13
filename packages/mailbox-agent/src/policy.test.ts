@@ -49,10 +49,10 @@ test("create writes a new file, audits it, and never overwrites an existing file
 test("create and replace reject NUL-containing binary content", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-binary-"));
   try {
-    await assert.rejects(createWorkspaceFile(root, "binary.txt", "text\\0binary"), /Binary files/);
+    await assert.rejects(createWorkspaceFile(root, "binary.txt", "text" + String.fromCharCode(0) + "binary"), /Binary files/);
     await writeFile(path.join(root, "existing.txt"), "old");
     const hash = createHash("sha256").update("old").digest("hex");
-    await assert.rejects(replaceWorkspaceFile(root, "existing.txt", "text\\0binary", hash), /Binary files/);
+    await assert.rejects(replaceWorkspaceFile(root, "existing.txt", "text" + String.fromCharCode(0) + "binary", hash), /Binary files/);
     assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "old");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
