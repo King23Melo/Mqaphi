@@ -163,7 +163,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
       try {
         let updated = applyLeadEngineerCommand(target, command, comment.user.login);
         if (command.action === "reject") {
-          const affected = invalidateDurableDependents(records, command.assignmentId);
+          const affected = invalidateDurableDependents(records, command.assignmentId, comment.user.login, command.reason);
           for (const item of affected) {
             const original = byId.get(item.assignmentId);
             if (original && item.revision > original.revision) {
