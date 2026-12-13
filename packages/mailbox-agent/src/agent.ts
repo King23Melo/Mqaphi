@@ -163,6 +163,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         } else {
           await persistAssignmentState(issue, updated);
           byId.set(command.assignmentId, updated);
+          if (command.action === "resolve") {
+            assignmentReleases.get(issue.number)?.();
+            assignmentReleases.delete(issue.number);
+            processed.delete(issue.number);
+          }
         }
         handledLeadCommands.add(comment.id);
       } catch (error) {
@@ -443,11 +448,11 @@ async function processIssue(issue: any): Promise<void> {
       await persistAssignmentState(issue, durable);
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
-    if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && durable?.state === "reopened-ready-to-resume")) {
       await updateLabels(issue, "complete");
       return;
     }
-    if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`))) {
+    if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && durable?.state === "reopened-ready-to-resume")) {
       await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, taskId: task.taskId, error: "Previous execution was interrupted. Check workspace state and submit a new task if needed." });
       await updateLabels(issue, "failed");
       return;
@@ -553,7 +558,7 @@ async function poll() {
         const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
         if (state?.state === "failed-awaiting-resolution" || state?.state === "invalidated-dependency-review") {
           // Keep the logical slot occupied across polls and process restarts.
-          assignmentReleases.delete(issue.number);
+          // Keep the release callback so an authorized Lead Engineer resolution can free this slot.
         } else {
           assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
         }
