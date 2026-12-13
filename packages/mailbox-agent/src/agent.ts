@@ -467,6 +467,8 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
   switch (task.operation) {
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
+    case "workspace.create":
+      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten.`;
     case "workspace.write":
       return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
     case "workspace.restore": {
