@@ -327,21 +327,24 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   }
 }
 
-async function runAssignment(issueNumber: number, task: ReturnType<typeof parseTask>) {
+async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, durable: DurableAssignment) {
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
+  const startIndex = durable.nextStepIndex;
+  const pendingSteps = steps.slice(startIndex);
 
-  await postComment(issueNumber, `bridge-assignment-started:${task.taskId}`, {
+  await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
     status: "started", objective, guidelines, totalSteps: steps.length,
     executionModel: "sequential; explicit instructions only; no autonomous step generation"
   });
 
   let failedStep: string | undefined;
   let failureMessage: string | undefined;
-  const failedIndex = await runSequentially(steps, async (step, index) => {
-    await postComment(issueNumber, `bridge-step-started:${task.taskId}:${step.id}`, {
+  const failedIndex = await runSequentially(pendingSteps, async (step, offset) => {
+    const index = startIndex + offset;
+    await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
       status: "started", step: index + 1, totalSteps: steps.length,
       instruction: step.instruction, operation: step.operation
     });
@@ -356,21 +359,25 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        result = await withMutationLock(() => execute(issueNumber, childTask, true));
+        result = await withMutationLock(() => execute(issue.number, childTask, true));
       } else {
-        result = await execute(issueNumber, childTask);
+        result = await execute(issue.number, childTask);
       }
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
       completed.push({ id: step.id, operation: step.operation, result });
-      await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
+      durable = transitionAssignment(durable, { state: "running", nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
+      await persistAssignmentState(issue, durable);
+      await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
       return true;
     } catch (error) {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
+      durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", failedStepId: step.id, error: failureMessage.slice(0, 3000) });
+      await persistAssignmentState(issue, durable);
       await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
@@ -379,7 +386,7 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
   });
   if (failedIndex >= 0) {
     return {
-      status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
+      status: "failed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
       failedStep, error: failureMessage, completed
     };
   }
@@ -447,7 +454,7 @@ async function processIssue(issue: any): Promise<void> {
     }
     await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
     const executeTask: () => Promise<unknown> = async () => {
-      if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
+      if (task!.operation === "assignment.execute") return await runAssignment(issue, task!, durable!);
       if (isMutating(task!.operation)) {
         // Never hold the global mutation lane while waiting for human approval.
         const approved = await approval(issue.number, task!.taskId, task!.operation,
@@ -460,6 +467,7 @@ async function processIssue(issue: any): Promise<void> {
     const result: unknown = await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
+      durable = await readAssignmentState(issue.number, task) ?? durable;
       durable = transitionAssignment(durable, assignmentFailed
         ? { state: "failed-awaiting-resolution", error: JSON.stringify(result).slice(0, 3000) }
         : { state: "agent-succeeded-awaiting-review", nextStepIndex: (task.args.steps as unknown[]).length });
