@@ -8,6 +8,24 @@
   "categories": ["Other"],
   "activationEvents": ["onStartupFinished"],
   "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "theBridge.setInstallationPath", "title": "The Bridge: Set Installation Path" },
+      { "command": "theBridge.startServer", "title": "The Bridge: Start Local MCP Server" },
+      { "command": "theBridge.stopServer", "title": "The Bridge: Stop Local MCP Server" },
+      { "command": "theBridge.showStatus", "title": "The Bridge: Show Status" }
+    ],
+    "configuration": {
+      "title": "The Bridge",
+      "properties": {
+        "theBridge.installationPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the local The Bridge repository."
+        }
+      }
+    }
+  },
   "scripts": { "typecheck": "tsc -p tsconfig.json", "build": "tsc -p tsconfig.json" },
   "devDependencies": { "@types/vscode": "1.95.0", "typescript": "7.0.2" }
 }
