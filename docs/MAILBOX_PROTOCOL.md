@@ -47,7 +47,7 @@ Example:
 
 The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Each atomic operation retains its own permission checks. If a step fails or is denied, execution stops and the parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments. The whole assignment occupies the exclusive execution lane so its steps cannot interleave with another validation, write or Git mutation.
 
-The lead engineer reviews the report and may issue a corrected assignment revision. The local agent does not decide its own engineering scope or permission level.
+The lead engineer reviews the report and may issue a corrected assignment revision as a new mailbox task that references the same engineering objective. Version 1 does not resume an interrupted or completed parent issue in place. The local agent does not decide its own engineering scope or permission level.
 
 ## Supported operations
 
