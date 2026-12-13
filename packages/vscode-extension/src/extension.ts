@@ -20,7 +20,7 @@ function config() {
   return {
     mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/chatgpt-vscode-bridge"),
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
-    pollInterval: c.get<number>("pollIntervalSeconds", 60),
+    pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
     maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3)
   };
