@@ -8,7 +8,7 @@ export class PolicyError extends Error {
 const BLOCKED_DIRECTORIES = new Set([".git", "node_modules", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
 const BLOCKED_FILES = new Set([".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa"]);
 
-function assertSafePath(relativePath: string): void {
+export function assertSafePath(relativePath: string): void {
   const segments = relativePath.replaceAll("\\", "/").split("/").filter(Boolean);
   for (const segment of segments) {
     const name = segment.toLowerCase();

@@ -6,7 +6,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { assertAllowedValidationScript, resolveWorkspacePath } from "./policy.js";
+import { assertAllowedValidationScript, assertSafePath, resolveWorkspacePath } from "./policy.js";
 
 const execFileAsync = promisify(execFile);
 const root = process.env.BRIDGE_WORKSPACE_ROOT;
@@ -78,6 +78,7 @@ if (!root) {
 }
 
 async function resolveDirectory(workspace: string, requested: string): Promise<string> {
+  assertSafePath(requested);
   const absolute = path.resolve(workspace, requested);
   const relative = path.relative(path.resolve(workspace), absolute);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Directory must be inside workspace.");
