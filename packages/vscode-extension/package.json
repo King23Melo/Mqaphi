@@ -2,7 +2,7 @@
   "name": "the-bridge-vscode",
   "displayName": "The Bridge",
   "description": "Secure local VS Code companion for ChatGPT MCP workflows.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "publisher": "the-bridge-project",
   "engines": { "vscode": "^1.95.0" },
@@ -12,19 +12,18 @@
   "contributes": {
     "commands": [
       { "command": "theBridge.setInstallationPath", "title": "The Bridge: Set Installation Path" },
-      { "command": "theBridge.startServer", "title": "The Bridge: Start Local MCP Server (Read Only)" },
-      { "command": "theBridge.startServerWithWrites", "title": "The Bridge: Start Local MCP Server (Enable Writes)" },
-      { "command": "theBridge.stopServer", "title": "The Bridge: Stop Local MCP Server" },
+      { "command": "theBridge.configureTunnel", "title": "The Bridge: Configure Secure MCP Tunnel" },
+      { "command": "theBridge.startTunnel", "title": "The Bridge: Start Secure MCP Tunnel (Read Only)" },
+      { "command": "theBridge.startTunnelWithWrites", "title": "The Bridge: Start Secure MCP Tunnel (Enable Writes)" },
+      { "command": "theBridge.stopTunnel", "title": "The Bridge: Stop Secure MCP Tunnel" },
       { "command": "theBridge.showStatus", "title": "The Bridge: Show Status" }
     ],
     "configuration": {
       "title": "The Bridge",
       "properties": {
-        "theBridge.installationPath": {
-          "type": "string",
-          "default": "",
-          "description": "Absolute path to the local The Bridge repository."
-        }
+        "theBridge.installationPath": { "type": "string", "default": "", "description": "Absolute path to the local The Bridge repository." },
+        "theBridge.tunnelClientPath": { "type": "string", "default": "tunnel-client", "description": "tunnel-client executable or full path." },
+        "theBridge.tunnelId": { "type": "string", "default": "", "description": "OpenAI Secure MCP Tunnel ID. Runtime key is stored separately in SecretStorage." }
       }
     }
   },
