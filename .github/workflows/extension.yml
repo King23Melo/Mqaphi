@@ -25,3 +25,10 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run build --workspace=the-bridge-vscode
       - run: npm run package --workspace=the-bridge-vscode
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: the-bridge-vscode-windows
+          path: packages/vscode-extension/*.vsix
+          if-no-files-found: error
+          retention-days: 7
