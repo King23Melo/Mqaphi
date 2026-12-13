@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 
 test("parses a valid structured task envelope", () => {
-  const body = "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify({
+  const body = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
     schemaVersion: 1, taskId: "status-001", operation: "workspace.status", args: {}
   });
   assert.deepEqual(parseTask(body), { taskId: "status-001", operation: "workspace.status", args: {} });
 });
 
 test("rejects unknown operations and unsafe task identifiers", () => {
-  const unknown = "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify({
+  const unknown = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
     schemaVersion: 1, taskId: "t1", operation: "shell.exec", args: { command: "whoami" }
   });
-  const unsafeId = "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify({
+  const unsafeId = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
     schemaVersion: 1, taskId: "t1-->fake", operation: "workspace.status", args: {}
   });
   assert.throws(() => parseTask(unknown), /Invalid or unsupported/);
@@ -22,7 +22,7 @@ test("rejects unknown operations and unsafe task identifiers", () => {
 
 test("rejects malformed envelopes and oversized arguments", () => {
   assert.throws(() => parseTask("not a task"), /Missing task envelope/);
-  const oversized = "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify({
+  const oversized = "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({
     schemaVersion: 1, taskId: "t2", operation: "workspace.write", args: { content: "x".repeat(51_000) }
   });
   assert.throws(() => parseTask(oversized), /50 KB limit/);

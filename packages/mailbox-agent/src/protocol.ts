@@ -11,7 +11,7 @@ const ALLOWED_OPERATIONS = new Set([
 
 export function parseTask(body: string | null): BridgeTask {
   if (!body) throw new Error("Task issue body is empty.");
-  const match = body.match(/<!-- the-bridge-task:v1 -->\\s*([\\s\\S]+)/);
+  const match = body.match(/<!-- the-bridge-task:v1 -->\s*([\s\S]+)/);
   const json = match?.[1];
   if (!json) throw new Error("Missing task envelope marker.");
   const data = JSON.parse(json) as Record<string, unknown>;
