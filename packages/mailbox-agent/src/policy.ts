@@ -95,15 +95,22 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
 
 export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
   assertSafeRelativePath(relativePath);
+  if (content.includes(String.fromCharCode(0))) throw new Error("Binary files are not supported.");
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   const canonicalRoot = await realpath(root);
   const candidate = path.resolve(canonicalRoot, relativePath);
-  const parent = await realpath(path.dirname(candidate));
+  const parentPath = path.dirname(candidate);
+  const parent = await realpath(parentPath);
   const parentRel = path.relative(canonicalRoot, parent);
   if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
   if (parentRel) assertSafeRelativePath(parentRel);
   const target = path.join(parent, path.basename(candidate));
+  // Revalidate immediately before the path-based create to narrow (but not eliminate)
+  // the parent-directory TOCTOU window. Node does not expose portable openat-style
+  // directory-relative creation on all supported Windows/macOS/Linux platforms.
+  const parentAgain = await realpath(parentPath);
+  if (parentAgain !== parent) throw new Error("Parent directory changed during file-creation validation; creation was rejected.");
   // wx is an exclusive create: it fails if the target already exists, including a dangling symlink.
   await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
   const newSha256 = sha256(bytes);
@@ -127,11 +134,14 @@ export async function createWorkspaceFile(root: string, relativePath: string, co
 
 export async function replaceWorkspaceFile(root: string, relativePath: string, content: string, expectedSha256: string) {
   assertSafeRelativePath(relativePath);
+  if (content.includes(String.fromCharCode(0))) throw new Error("Binary files are not supported.");
   const bytes = Buffer.from(content, "utf8");
   if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) throw new Error("A valid expected SHA-256 is required.");
   const absolute = await resolveWorkspaceFile(root, relativePath);
   const previous = await readFile(absolute);
+  if (previous.byteLength > maxTextFileBytes()) throw new Error("Existing file exceeds the configured text-file limit; replacement and backup were rejected.");
+  if (previous.includes(0)) throw new Error("Binary files are not supported.");
   const previousSha256 = sha256(previous);
   if (previousSha256.toLowerCase() !== expectedSha256.toLowerCase()) throw new Error("File changed since it was read. Re-read and prepare a new change.");
   const backup = await createBackup(root, relativePath, previous);
@@ -166,6 +176,8 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   assertSafeRelativePath(metadata.relativePath);
   const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
   const backupBytes = await readFile(path.join(backupRoot(), backupId + ".bak"));
+  if (backupBytes.byteLength > maxTextFileBytes()) throw new Error("Backup exceeds the configured text-file limit; restoration was rejected.");
+  if (backupBytes.includes(0)) throw new Error("Binary backups are not supported.");
   if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
   return { metadata, target, backupBytes };
 }
@@ -185,6 +197,7 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
   }
   const current = await readFile(target);
   if (current.byteLength > maxTextFileBytes()) throw new Error("Current file exceeds the configured text-file limit for safety backup.");
+  if (current.includes(0)) throw new Error("Binary files are not supported.");
   const preRestoreSha256 = sha256(current);
   const safetyBackup = await createBackup(root, metadata.relativePath, current);
   // Re-check immediately before replacement so a concurrent external edit is not silently overwritten.
