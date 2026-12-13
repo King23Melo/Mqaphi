@@ -1,0 +1,96 @@
+import { invalidateDependents, validateDependencyGraph, type AssignmentState } from "./assignment-scheduler.js";
+
+export interface DurableAssignment {
+  schemaVersion: 1;
+  assignmentId: string;
+  issueNumber: number;
+  taskId: string;
+  dependsOn: string[];
+  state: AssignmentState | "cancelled";
+  revision: number;
+  updatedAt: string;
+  startedAt?: string;
+  completedStepIds: string[];
+  nextStepIndex: number;
+  failedStepId?: string;
+  error?: string;
+  leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
+}
+export type LeadEngineerCommand =
+  | { action: "accept"; assignmentId: string }
+  | { action: "reject"; assignmentId: string; reason: string }
+  | { action: "resolve"; assignmentId: string; resolution: "resume" | "cancel"; reason?: string };
+
+export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | undefined {
+  const match = body.trim().match(/^\/bridge\s+(accept|reject|resolve)\s+([A-Za-z0-9._-]{1,80})(?:\s+(resume|cancel))?(?:\s+--\s+([\s\S]{1,500}))?\s*$/i);
+  if (!match) return undefined;
+  const action = match[1]!.toLowerCase(), assignmentId = match[2]!;
+  const reason = match[4]?.trim();
+  if (action === "accept") return { action, assignmentId };
+  if (action === "reject") {
+    if (!reason) throw new Error("Reject requires a reason after --.");
+    return { action, assignmentId, reason };
+  }
+  const resolution = match[3]?.toLowerCase();
+  if (resolution !== "resume" && resolution !== "cancel") throw new Error("Resolve requires either resume or cancel.");
+  return { action, assignmentId, resolution, ...(reason ? { reason } : {}) };
+}
+
+export function validateDurableAssignment(value: unknown): DurableAssignment {
+  if (!value || typeof value !== "object") throw new Error("Invalid durable assignment record.");
+  const record = value as DurableAssignment;
+  if (record.schemaVersion !== 1 || !/^[A-Za-z0-9._-]{1,80}$/.test(record.assignmentId) ||
+      !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
+      !/^[A-Za-z0-9._-]{1,80}$/.test(record.taskId) || !Array.isArray(record.dependsOn) ||
+      !Array.isArray(record.completedStepIds) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      !Number.isInteger(record.revision) || record.revision < 1 ||
+      !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
+      Number.isNaN(Date.parse(record.updatedAt))) throw new Error("Durable assignment record failed schema validation.");
+  return record;
+}
+
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[] }): DurableAssignment {
+  return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
+}
+
+export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+  const next = validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
+  return next;
+}
+
+export function applyLeadEngineerCommand(record: DurableAssignment, command: LeadEngineerCommand, actor: string): DurableAssignment {
+  if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
+  if (command.action === "accept") {
+    if (record.state !== "agent-succeeded-awaiting-review") throw new Error("Only agent-succeeded assignments can be accepted.");
+    return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
+  }
+  if (command.action === "reject") {
+    if (record.state !== "agent-succeeded-awaiting-review" && record.state !== "lead-engineer-accepted") throw new Error("Only completed assignments can be rejected.");
+    return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
+  }
+  if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review") throw new Error("Resolve applies only to failed or invalidated assignments.");
+  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", leadEngineer: { decision: "cancelled", actor, reason: command.reason, at: new Date().toISOString() } });
+  return transitionAssignment(record, { state: "reopened-ready-to-resume", leadEngineer: { decision: "resumed", actor, reason: command.reason, at: new Date().toISOString() } });
+}
+
+export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string): DurableAssignment[] {
+  const graph = records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as AssignmentState }));
+  const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
+  return records.map(record => invalidated.has(record.assignmentId)
+    ? transitionAssignment(record, { state: "invalidated-dependency-review", error: `Dependency ${rejectedId} was rejected; Lead Engineer review required.` })
+    : record);
+}
+
+export function countOccupiedSlots(records: readonly DurableAssignment[]): number {
+  return records.filter(r => r.state === "running" || r.state === "failed-awaiting-resolution" || r.state === "invalidated-dependency-review").length;
+}
+
+export function validateAssignmentCollection(records: readonly DurableAssignment[]): void {
+  const ids = new Set<string>();
+  for (const record of records) {
+    validateDurableAssignment(record);
+    if (ids.has(record.assignmentId)) throw new Error(`Duplicate durable assignment ${record.assignmentId}.`);
+    ids.add(record.assignmentId);
+  }
+  validateDependencyGraph(records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "queued" : r.state as AssignmentState })));
+}
