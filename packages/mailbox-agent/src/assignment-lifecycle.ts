@@ -29,7 +29,7 @@ export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | un
   if (action === "accept") return { action, assignmentId };
   if (action === "reject") {
     if (!reason) throw new Error("Reject requires a reason after --.");
-    return { action, assignmentId, reason };
+    return { action: "reject", assignmentId, reason };
   }
   const resolution = match[3]?.toLowerCase();
   if (resolution !== "resume" && resolution !== "cancel") throw new Error("Resolve requires either resume or cancel.");
@@ -69,8 +69,8 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review") throw new Error("Resolve applies only to failed or invalidated assignments.");
-  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", leadEngineer: { decision: "cancelled", actor, reason: command.reason, at: new Date().toISOString() } });
-  return transitionAssignment(record, { state: "reopened-ready-to-resume", leadEngineer: { decision: "resumed", actor, reason: command.reason, at: new Date().toISOString() } });
+  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  return transitionAssignment(record, { state: "reopened-ready-to-resume", leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string): DurableAssignment[] {
