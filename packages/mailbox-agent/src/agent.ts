@@ -345,6 +345,13 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   }
 }
 
+async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  const latest = await readAssignmentState(issue.number, task);
+  if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") {
+    throw new Error("Assignment was invalidated by Lead Engineer review; execution stopped at a safe step boundary.");
+  }
+}
+
 async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, durable: DurableAssignment) {
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
@@ -362,6 +369,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   let failureMessage: string | undefined;
   const failedIndex = await runSequentially(pendingSteps, async (step, offset) => {
     const index = startIndex + offset;
+    await assertAssignmentNotInvalidated(issue, task);
     await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
       status: "started", step: index + 1, totalSteps: steps.length,
       instruction: step.instruction, operation: step.operation
@@ -377,6 +385,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         const approved = await approval(issue.number, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        await assertAssignmentNotInvalidated(issue, task);
         result = await withMutationLock(() => execute(issue.number, childTask, true));
       } else {
         result = await execute(issue.number, childTask);
@@ -394,8 +403,12 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     } catch (error) {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
-      durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", failedStepId: step.id, error: failureMessage.slice(0, 3000) });
-      await persistAssignmentState(issue, durable);
+      const latest = await readAssignmentState(issue.number, task);
+      if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
+      else {
+        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", failedStepId: step.id, error: failureMessage.slice(0, 3000) });
+        await persistAssignmentState(issue, durable);
+      }
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
@@ -488,10 +501,12 @@ async function processIssue(issue: any): Promise<void> {
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
       durable = await readAssignmentState(issue.number, task) ?? durable;
-      durable = transitionAssignment(durable, assignmentFailed
-        ? { state: "failed-awaiting-resolution", error: JSON.stringify(result).slice(0, 3000) }
-        : { state: "agent-succeeded-awaiting-review", nextStepIndex: (task.args.steps as unknown[]).length });
-      await persistAssignmentState(issue, durable);
+      if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
+        durable = transitionAssignment(durable, assignmentFailed
+          ? { state: "failed-awaiting-resolution", error: JSON.stringify(result).slice(0, 3000) }
+          : { state: "agent-succeeded-awaiting-review", nextStepIndex: (task.args.steps as unknown[]).length });
+        await persistAssignmentState(issue, durable);
+      }
     }
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
@@ -500,7 +515,13 @@ async function processIssue(issue: any): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
     if (task?.operation === "assignment.execute" && durable) {
-      try { durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", error: message.slice(0, 3000) }); await persistAssignmentState(issue, durable); }
+      try {
+        durable = await readAssignmentState(issue.number, task) ?? durable;
+        if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
+          durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", error: message.slice(0, 3000) });
+          await persistAssignmentState(issue, durable);
+        }
+      }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
     try {
