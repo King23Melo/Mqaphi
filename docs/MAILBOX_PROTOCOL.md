@@ -106,7 +106,8 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 - Read, create, replace and restore operations share one configurable UTF-8 text-file limit.
 - Default: 5 MB. Configure `theBridge.maxTextFileSizeMb` from 1 MB to 50 MB; values outside that range fall back to the 5 MB default in the agent.
 - Binary files remain unsupported. The size setting does not enable binary asset creation or editing.
-- Restore safety backups are subject to the same configured limit.
+- Existing files are checked against the same limit before replacement backups are created; restored backup bytes are also checked before use.
+- Creation revalidates the canonical parent immediately before the exclusive create. This narrows, but cannot eliminate, a parent-path race on platforms without portable directory-relative file creation; concurrent local filesystem manipulation remains outside the Bridge's complete protection.
 
 ## Limits
 - Polling defaults to 60 seconds (minimum 30 seconds).
