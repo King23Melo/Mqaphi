@@ -89,7 +89,7 @@ function parseTask(body: string | null): { taskId: string; operation: string; ar
   if (!body) throw new Error("Task issue body is empty.");
   const match = body.match(/<!-- the-bridge-task:v1 -->\s*([\s\S]+)/);
   if (!match) throw new Error("Missing task envelope marker.");
-  const data = JSON.parse(match[1]) as Record<string, unknown>;
+  const data = JSON.parse(match[1] ?? "") as Record<string, unknown>;
   if (data.schemaVersion !== 1 || typeof data.taskId !== "string" || typeof data.operation !== "string" ||
       !data.args || typeof data.args !== "object" || Array.isArray(data.args)) throw new Error("Invalid task envelope.");
   if (data.taskId.length > 80) throw new Error("Task ID is too long.");
@@ -167,7 +167,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
               const file = await readWorkspaceFile(workspace!, childRel);
               const lines = file.content.split(/\r?\n/);
               for (let i = 0; i < lines.length && results.length < 100; i++) {
-                if (lines[i].toLowerCase().includes(query)) results.push({ path: childRel, line: i + 1, text: lines[i].slice(0, 300) });
+                const line = lines[i] ?? "";
+                if (line.toLowerCase().includes(query)) results.push({ path: childRel, line: i + 1, text: line.slice(0, 300) });
               }
             } catch { /* Ignore binary, protected and oversized files. */ }
           }
