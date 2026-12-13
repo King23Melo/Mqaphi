@@ -34,7 +34,7 @@ Task IDs should be unique and no longer than 80 characters.
 No shell command is accepted in the task schema.
 
 ## Result handling
-The agent comments with markers:
+Local VS Code approval is required for workspace.validate, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.\n\nThe agent comments with markers:
 - bridge-started:task-id
 - bridge-result:task-id
 
