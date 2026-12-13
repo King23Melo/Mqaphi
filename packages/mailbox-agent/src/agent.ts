@@ -5,6 +5,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
+import { AssignmentSlots, MutationLock } from "./concurrency.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -306,21 +307,15 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
 const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
 const activeTasks = new Map<number, Promise<void>>();
-const activeAssignments = new Set<number>();
-let mutationQueue: Promise<void> = Promise.resolve();
+const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
+const assignmentReleases = new Map<number, () => void>();
+const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
   return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
 }
 
-async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
-  const previous = mutationQueue;
-  let release!: () => void;
-  mutationQueue = new Promise<void>(resolve => { release = resolve; });
-  await previous;
-  try { return await work(); }
-  finally { release(); }
-}
+async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return mutationLock.run(work); }
 
 async function processIssue(issue: any): Promise<void> {
   let task: ReturnType<typeof parseTask> | undefined;
@@ -377,7 +372,7 @@ async function poll() {
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && activeAssignments.size >= maxConcurrentAssignments)) {
+    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && assignmentSlots.size >= maxConcurrentAssignments)) {
       // Do not retain this response ETag: queued issues still need polling after slots free.
       etag = undefined;
       continue;
@@ -387,11 +382,14 @@ async function poll() {
       processed.add(issue.number);
       continue;
     }
+    const releaseAssignment = isAssignment ? assignmentSlots.acquire() : undefined;
+    if (isAssignment && !releaseAssignment) { etag = undefined; continue; }
     processed.add(issue.number);
-    if (isAssignment) activeAssignments.add(issue.number);
+    if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
     const taskPromise = processIssue(issue).finally(() => {
       activeTasks.delete(issue.number);
-      activeAssignments.delete(issue.number);
+      assignmentReleases.get(issue.number)?.();
+      assignmentReleases.delete(issue.number);
     });
     activeTasks.set(issue.number, taskPromise);
   }
