@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
+import { mkdir, open, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import path from "node:path";
 import os from "node:os";
@@ -144,7 +144,8 @@ export async function createWorkspaceFile(root: string, relativePath: string, co
   await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
   const newSha256 = sha256(bytes);
   try {
-    const created = await readFile(target);
+    const created = await readBoundedFile(target, maxTextFileBytes(), "Created file");
+    assertUtf8Text(created, "Created file");
     if (sha256(created) !== newSha256) throw new Error("Created file failed post-write integrity verification.");
     await mkdir(storageRoot(), { recursive: true });
     await writeFile(path.join(storageRoot(), "audit.jsonl"),
@@ -153,7 +154,7 @@ export async function createWorkspaceFile(root: string, relativePath: string, co
   } catch (failure) {
     // Remove only the exact bytes this operation created; never remove a subsequently changed file.
     try {
-      const current = await readFile(target);
+      const current = await readBoundedFile(target, maxTextFileBytes(), "Created file during cleanup");
       if (sha256(current) === newSha256) await unlink(target);
     } catch { /* Preserve the original failure and any file whose state is uncertain. */ }
     throw failure;
@@ -234,7 +235,9 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
   await atomicWrite(target, backupBytes);
   let restoredSha256: string;
   try {
-    restoredSha256 = sha256(await readFile(target));
+    const restored = await readBoundedFile(target, maxTextFileBytes(), "Restored file");
+    assertUtf8Text(restored, "Restored file");
+    restoredSha256 = sha256(restored);
     if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
     await mkdir(storageRoot(), { recursive: true });
     await writeFile(path.join(storageRoot(), "audit.jsonl"),
@@ -245,7 +248,9 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
     // Roll back to the exact pre-restore bytes preserved in the safety backup.
     try {
       await atomicWrite(target, current);
-      const rollbackSha256 = sha256(await readFile(target));
+      const rolledBack = await readBoundedFile(target, maxTextFileBytes(), "Rolled-back file");
+      assertUtf8Text(rolledBack, "Rolled-back file");
+      const rollbackSha256 = sha256(rolledBack);
       if (rollbackSha256 !== preRestoreSha256) throw new Error("Rollback hash verification failed.");
       throw new Error(
         `Restore did not commit because verification/audit failed; the original target was atomically restored and verified (SHA-256 ${rollbackSha256}). Safety backup retained: ${safetyBackup.backupId}. Cause: ${failure instanceof Error ? failure.message : "unknown failure"}`
