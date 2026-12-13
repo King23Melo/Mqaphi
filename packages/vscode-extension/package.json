@@ -2,7 +2,7 @@
   "name": "the-bridge-vscode",
   "displayName": "The Bridge",
   "description": "Secure local VS Code companion for the ChatGPT GitHub task mailbox.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "publisher": "the-bridge-project",
   "engines": { "vscode": "^1.95.0" },
@@ -11,7 +11,6 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      { "command": "theBridge.setInstallationPath", "title": "The Bridge: Set Installation Path" },
       { "command": "theBridge.connectMailbox", "title": "The Bridge: Connect GitHub Mailbox" },
       { "command": "theBridge.startMailbox", "title": "The Bridge: Start Mailbox Agent" },
       { "command": "theBridge.stopMailbox", "title": "The Bridge: Stop Mailbox Agent" },
@@ -20,7 +19,6 @@
     "configuration": {
       "title": "The Bridge",
       "properties": {
-        "theBridge.installationPath": { "type": "string", "default": "", "description": "Absolute path to the local The Bridge repository." },
         "theBridge.mailboxRepo": { "type": "string", "default": "King23Melo/chatgpt-vscode-bridge", "description": "Private GitHub repository used as the task mailbox." },
         "theBridge.mailboxActor": { "type": "string", "default": "King23Melo", "description": "Only accept task issues authored by this GitHub login." },
         "theBridge.pollIntervalSeconds": { "type": "number", "default": 60, "minimum": 30, "maximum": 300, "description": "Mailbox polling interval in seconds." },
@@ -30,8 +28,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "build": "tsc -p tsconfig.json",
-    "package": "vsce package --no-dependencies"
+    "build": "tsc -p tsconfig.json && npm run build --workspace=@the-bridge/mailbox-agent && node scripts/copy-agent.mjs",
+    "package": "npm run build && vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/vscode": "1.95.0",

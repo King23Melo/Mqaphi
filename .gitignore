@@ -7,3 +7,5 @@ coverage/
 .env.*
 !.env.example
 .vscode-test/
+
+packages/vscode-extension/agent/

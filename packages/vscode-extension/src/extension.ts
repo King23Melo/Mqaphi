@@ -17,7 +17,6 @@ function workspaceRoot(): string | undefined {
 function config() {
   const c = vscode.workspace.getConfiguration("theBridge");
   return {
-    installationPath: c.get<string>("installationPath", ""),
     mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/chatgpt-vscode-bridge"),
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 60),
@@ -89,25 +88,13 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     vscode.window.showWarningMessage("Open the project folder that ChatGPT should work in.");
     return;
   }
-  if (!settings.installationPath || !fs.existsSync(path.join(settings.installationPath, "package.json"))) {
-    vscode.window.showErrorMessage("Run The Bridge: Set Installation Path and select the Bridge repository.");
+  const agentEntry = path.join(context.extensionPath, "agent", "agent.js");
+  if (!fs.existsSync(agentEntry)) {
+    vscode.window.showErrorMessage("The bundled mailbox agent is missing. Reinstall the latest Bridge VSIX.");
     return;
   }
   if (!token) {
     vscode.window.showWarningMessage("Connect the GitHub mailbox first.");
-    return;
-  }
-  const buildEnv = { ...process.env };
-  delete buildEnv.GITHUB_TOKEN;
-  try {
-    await execFileAsync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build", "--workspace=@the-bridge/mailbox-agent"], {
-      cwd: settings.installationPath, env: buildEnv, windowsHide: true, timeout: 60_000
-    });
-  } catch (error) {
-    const e = error as { message?: string; stdout?: string; stderr?: string };
-    output.appendLine(e.stdout ?? "");
-    output.appendLine(e.stderr ?? "");
-    vscode.window.showErrorMessage("Mailbox agent build failed. See The Bridge output channel.");
     return;
   }
   const env: NodeJS.ProcessEnv = {
@@ -120,8 +107,8 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
-  agentProcess = spawn(process.execPath, [path.join(settings.installationPath, "packages", "mailbox-agent", "dist", "agent.js")], {
-    cwd: settings.installationPath,
+  agentProcess = spawn(process.execPath, [agentEntry], {
+    cwd: context.extensionPath,
     env,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"]
@@ -162,13 +149,6 @@ export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("The Bridge");
   context.subscriptions.push(output);
   context.subscriptions.push(
-    vscode.commands.registerCommand("theBridge.setInstallationPath", async () => {
-      const folder = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: "Select The Bridge repository folder" });
-      if (folder?.[0]) {
-        await vscode.workspace.getConfiguration("theBridge").update("installationPath", folder[0].fsPath, vscode.ConfigurationTarget.Global);
-        vscode.window.showInformationMessage("The Bridge installation path has been saved.");
-      }
-    }),
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
     vscode.commands.registerCommand("theBridge.startMailbox", () => startMailbox(context)),
     vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
