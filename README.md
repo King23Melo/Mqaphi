@@ -8,11 +8,11 @@ The Bridge is a private GitHub task mailbox and local Windows agent that lets Ch
 3. The agent polls GitHub Issues at a controlled interval and accepts only task issues from the configured GitHub actor.
 4. It runs a fixed set of workspace operations inside the selected local folder.
 5. Results and test logs are posted as issue comments for ChatGPT to read.
-6. File writes, Git commits, branch creation and pushes require a local VS Code approval prompt.
+6. Project scripts, file writes, Git commits, branch creation and pushes require a local VS Code approval prompt.
 
 ## Operations
 - workspace.status, workspace.list, workspace.read, workspace.search
-- workspace.validate (typecheck, test, validate only)
+- workspace.validate (typecheck, test, validate only; local approval required)
 - workspace.write (existing files only, exact SHA-256 required, backup and audit)
 - git.diff, git.create_branch, git.commit, git.push (local approval required; push disabled until exact origin URL is configured)
 
@@ -28,7 +28,7 @@ No arbitrary shell, file deletion, force push, merge, secret-file access or prod
 
 The mailbox agent is bundled inside the VSIX. A separate Bridge source checkout, Node installation or copy/paste of source code is not required to install the extension. Git and Node/npm are still needed for local Git and project test commands.
 
-See docs/WINDOWS_SETUP.md and docs/MAILBOX_PROTOCOL.md.
+See docs/WINDOWS_SETUP.md, docs/MAILBOX_PROTOCOL.md, and docs/THREAT_MODEL.md.
 
 ## Developer build
 Requirements: Node.js 22+, npm 10+.

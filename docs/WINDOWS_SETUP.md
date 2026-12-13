@@ -38,6 +38,7 @@ The default poll interval is 60 seconds. Tasks wait safely while the computer is
 
 ## Local approvals
 A VS Code modal approval is required for:
+- Running project validation scripts (npm scripts execute project-controlled code).
 - Replacing a workspace file.
 - Creating a Git branch.
 - Creating a Git commit.
