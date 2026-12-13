@@ -3,7 +3,6 @@
   "displayName": "The Bridge",
   "description": "Secure local VS Code companion for the ChatGPT GitHub task mailbox.",
   "version": "0.6.0",
-  "private": true,
   "publisher": "the-bridge-project",
   "engines": { "vscode": "^1.95.0" },
   "categories": ["Other"],

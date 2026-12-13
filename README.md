@@ -2,12 +2,9 @@
 
 The Bridge is a private GitHub task mailbox and local Windows agent that lets ChatGPT work with a selected VS Code workspace without requiring the user to copy code between ChatGPT and the editor.
 
-## Why the mailbox route
-ChatGPT custom MCP server connections are restricted to supported Business and Enterprise/Edu workspaces. The GitHub mailbox route works through the already-authorized GitHub app connection and does not require a custom MCP subscription or public server endpoint.
-
 ## Architecture
-1. ChatGPT creates a structured task issue in this private repository using its existing GitHub connection.
-2. The local VS Code extension starts the mailbox agent on the user's computer.
+1. ChatGPT creates a structured task issue in this private repository using its existing authorised GitHub connection.
+2. The local VS Code extension starts the bundled mailbox agent on the user's computer.
 3. The agent polls GitHub Issues at a controlled interval and accepts only task issues from the configured GitHub actor.
 4. It runs a fixed set of workspace operations inside the selected local folder.
 5. Results and test logs are posted as issue comments for ChatGPT to read.
@@ -21,19 +18,28 @@ ChatGPT custom MCP server connections are restricted to supported Business and E
 
 No arbitrary shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed.
 
-## Local setup
-Requirements: Windows 10/11, VS Code, Git, Node.js 22+, npm 10+.
+## Install for normal use
+1. Download the Windows VSIX artifact from the latest successful Bridge extension build.
+2. In VS Code, open Extensions → ... → Install from VSIX.
+3. Open the project workspace ChatGPT should work in.
+4. Run The Bridge: Connect GitHub Mailbox.
+5. Create a fine-grained GitHub token restricted to this repository only, with Issues read/write and Metadata read-only. Enter it in the local password prompt; it is stored in VS Code SecretStorage.
+6. Run The Bridge: Start Mailbox Agent.
 
-1. Clone this repository locally.
-2. Run npm install, npm run validate, npm run build --workspace=the-bridge-vscode, and npm run package --workspace=the-bridge-vscode.
-3. Install the generated VSIX from packages/vscode-extension.
-4. Open the project workspace ChatGPT should work in.
-5. Run The Bridge: Set Installation Path and select this Bridge repository.
-6. Create a fine-grained GitHub token restricted to this repository only, with Issues read/write and Metadata read-only. No Contents or Actions permission is needed.
-7. Run The Bridge: Connect GitHub Mailbox and enter the token in the local password prompt. It is stored in VS Code SecretStorage.
-8. Run The Bridge: Start Mailbox Agent.
+The mailbox agent is bundled inside the VSIX. A separate Bridge source checkout, Node installation or copy/paste of source code is not required to install the extension. Git and Node/npm are still needed for local Git and project test commands.
 
 See docs/WINDOWS_SETUP.md and docs/MAILBOX_PROTOCOL.md.
+
+## Developer build
+Requirements: Node.js 22+, npm 10+.
+
+From the repository root run:
+- npm install
+- npm run validate
+- npm run build --workspace=the-bridge-vscode
+- npm run package --workspace=the-bridge-vscode
+
+The build compiles the mailbox agent and bundles it inside the VSIX.
 
 ## Limits and cost
 - Routine tests run on the local computer and do not consume GitHub Actions minutes.
