@@ -19,6 +19,8 @@ Task IDs should be unique and no longer than 80 characters.
 ## Supervised bulk assignments
 
 Use `assignment.execute` when one engineering assignment contains multiple guided operations. The task envelope's `args` must contain:
+- `assignmentId` (optional): stable identifier (1–80 safe characters); if omitted, `taskId` is used as the assignment ID.
+- `dependsOn` (optional): up to 50 unique assignment IDs that must reach agent success before this assignment is eligible.
 - `objective`: one bounded objective (1–500 characters).
 - `guidelines`: 1–20 explicit instructions supplied by the lead engineer (each at most 1000 characters).
 - `steps`: 1–20 ordered steps, each with a unique safe `id`, an explicit `instruction`, one supported atomic `operation`, and its `args`.
@@ -31,6 +33,8 @@ Example:
   "taskId": "assignment-profile-review-01",
   "operation": "assignment.execute",
   "args": {
+    "assignmentId": "contractor-profile-review",
+    "dependsOn": [],
     "objective": "Inspect contractor profile implementation",
     "guidelines": [
       "Read existing implementation before proposing changes.",
