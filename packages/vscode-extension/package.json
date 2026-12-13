@@ -1,0 +1,14 @@
+{
+  "name": "the-bridge-vscode",
+  "displayName": "The Bridge",
+  "description": "Secure local VS Code companion.",
+  "version": "0.1.0",
+  "publisher": "the-bridge-project",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js"
+}
