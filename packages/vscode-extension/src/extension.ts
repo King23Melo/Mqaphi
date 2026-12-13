@@ -107,6 +107,19 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     vscode.window.showWarningMessage("Connect the GitHub mailbox first.");
     return;
   }
+  const buildEnv = { ...process.env };
+  delete buildEnv.GITHUB_TOKEN;
+  try {
+    await execFileAsync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build", "--workspace=@the-bridge/mailbox-agent"], {
+      cwd: settings.installationPath, env: buildEnv, windowsHide: true, timeout: 60_000
+    });
+  } catch (error) {
+    const e = error as { message?: string; stdout?: string; stderr?: string };
+    output.appendLine(e.stdout ?? "");
+    output.appendLine(e.stderr ?? "");
+    vscode.window.showErrorMessage("Mailbox agent build failed. See The Bridge output channel.");
+    return;
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GITHUB_TOKEN: token,
@@ -117,7 +130,7 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
-  agentProcess = spawn(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "start", "--workspace=@the-bridge/mailbox-agent"], {
+  agentProcess = spawn(process.execPath, [path.join(settings.installationPath, "packages", "mailbox-agent", "dist", "agent.js")], {
     cwd: settings.installationPath,
     env,
     windowsHide: true,
