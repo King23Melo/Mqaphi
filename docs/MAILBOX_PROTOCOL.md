@@ -16,6 +16,39 @@ Create a GitHub issue in the configured private mailbox repository:
 
 Task IDs should be unique and no longer than 80 characters.
 
+## Supervised bulk assignments
+
+Use `assignment.execute` when one engineering assignment contains multiple guided operations. The task envelope's `args` must contain:
+- `objective`: one bounded objective (1–500 characters).
+- `guidelines`: 1–20 explicit instructions supplied by the lead engineer (each at most 1000 characters).
+- `steps`: 1–20 ordered steps, each with a unique safe `id`, an explicit `instruction`, one supported atomic `operation`, and its `args`.
+
+Example:
+
+```json
+{
+  "schemaVersion": 1,
+  "taskId": "assignment-profile-review-01",
+  "operation": "assignment.execute",
+  "args": {
+    "objective": "Inspect contractor profile implementation",
+    "guidelines": [
+      "Read existing implementation before proposing changes.",
+      "Do not modify files or database schemas.",
+      "Stop and report if a required fact is unavailable."
+    ],
+    "steps": [
+      { "id": "read-manifest", "instruction": "Inspect project scripts.", "operation": "workspace.read", "args": { "path": "package.json", "startLine": 1, "maxLines": 100 } },
+      { "id": "git-status", "instruction": "Report the current working tree.", "operation": "workspace.status", "args": {} }
+    ]
+  }
+}
+```
+
+The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Each atomic operation retains its own permission checks. If a step fails or is denied, execution stops and the parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments. The whole assignment occupies the exclusive execution lane so its steps cannot interleave with another validation, write or Git mutation.
+
+The lead engineer reviews the report and may issue a corrected assignment revision. The local agent does not decide its own engineering scope or permission level.
+
 ## Supported operations
 
 | Operation | Arguments | Effect |
