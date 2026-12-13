@@ -298,7 +298,10 @@ const activeTasks = new Map<number, Promise<void>>();
 let mutationQueue: Promise<void> = Promise.resolve();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
+  // Hold the exclusive lane for the entire parent assignment so its steps cannot interleave
+  // with other writes, validations or Git mutations.
+  return operation === "assignment.execute" || operation === "workspace.validate" ||
+    operation === "workspace.write" || operation.startsWith("git.");
 }
 
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
