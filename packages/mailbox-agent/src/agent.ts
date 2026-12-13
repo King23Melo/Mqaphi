@@ -537,7 +537,7 @@ async function processIssue(issue: any): Promise<void> {
 async function poll() {
   const headers: Record<string, string> = {};
   if (etag) headers["If-None-Match"] = etag;
-  const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=50`, {
+  const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100`, {
     headers: apiHeaders(headers), signal: AbortSignal.timeout(20_000)
   });
   if (response.status === 304) return;
@@ -573,8 +573,17 @@ async function poll() {
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId)))) {
-      // Do not retain this response ETag: queued issues still need polling after slots free.
+    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId))) {
+      const assignmentId = String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId);
+      const record = currentRecords.find(item => item.assignmentId === assignmentId);
+      if (record?.state === "queued" && record.dependsOn.length > 0 &&
+          !issue.labels?.some((label: any) => (typeof label === "string" ? label : label.name) === "bridge-blocked")) {
+        await updateLabels(issue, "blocked");
+      }
+      etag = undefined;
+      continue;
+    }
+    if (activeTasks.size >= maxConcurrentTasks) {
       etag = undefined;
       continue;
     }
