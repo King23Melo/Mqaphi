@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, 'foundation/**', 'wp2/**', 'wp3/**', 'wp6/**']
+    branches: [main, 'foundation/**', 'wp2/**', 'wp3/**', 'wp5/**', 'wp6/**']
   pull_request:
   workflow_dispatch:
 permissions:
