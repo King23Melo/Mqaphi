@@ -363,7 +363,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       } as ReturnType<typeof parseTask>;
       let result: unknown;
       if (isMutating(childTask.operation)) {
-        const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
+        const approved = await approval(issue.number, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         result = await withMutationLock(() => execute(issue.number, childTask, true));
@@ -385,7 +385,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       failedStep = step.id;
       durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", failedStepId: step.id, error: failureMessage.slice(0, 3000) });
       await persistAssignmentState(issue, durable);
-      await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
+      await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
       return false;
@@ -399,10 +399,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   }
 
   const report = {
-    status: "completed", objective, totalSteps: steps.length, completedSteps: completed.length,
+    status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
     guidelinesApplied: guidelines, completed
   };
-  await postComment(issueNumber, `bridge-assignment-report:${task.taskId}`, report);
+  await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
   return report;
 }
 
