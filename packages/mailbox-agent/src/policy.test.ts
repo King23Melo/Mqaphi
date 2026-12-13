@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, symlink, rm, realpath, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
