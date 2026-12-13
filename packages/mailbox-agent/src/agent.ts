@@ -257,7 +257,7 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       let result: unknown;
       if (isMutating(childTask.operation)) {
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id}: ${step.instruction} Operation: ${childTask.operation}.`);
+          `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         result = await withMutationLock(() => execute(issueNumber, childTask, true));
       } else {
@@ -306,6 +306,24 @@ function isMutating(operation: string): boolean {
   return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
 }
 
+function approvalDetails(task: ReturnType<typeof parseTask>): string {
+  const a = task.args;
+  switch (task.operation) {
+    case "workspace.validate":
+      return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
+    case "workspace.write":
+      return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+    case "git.create_branch":
+      return `Create local Git branch ${String(a.name)}.`;
+    case "git.commit":
+      return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
+    case "git.push":
+      return `Push the current branch to configured origin ${process.env.BRIDGE_ALLOWED_GIT_REMOTE || "(no allowed remote configured)"}.`;
+    default:
+      return `Approve mailbox operation ${task.operation}.`;
+  }
+}
+
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return mutationLock.run(work); }
 
 async function processIssue(issue: any): Promise<void> {
@@ -328,7 +346,7 @@ async function processIssue(issue: any): Promise<void> {
       if (isMutating(task!.operation)) {
         // Never hold the global mutation lane while waiting for human approval.
         const approved = await approval(issue.number, task!.taskId, task!.operation,
-          `Approve mailbox operation ${task!.operation} before it enters the shared mutation lane.`);
+          approvalDetails(task!));
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         return await withMutationLock(() => execute(issue.number, task!, true));
       }
