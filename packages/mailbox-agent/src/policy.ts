@@ -140,11 +140,30 @@ export async function restoreWorkspaceBackup(root: string, backupId: string) {
     throw new Error("Target changed during restore preparation; no restoration was applied. The safety backup was retained.");
   }
   await atomicWrite(target, backupBytes);
-  const restoredSha256 = sha256(await readFile(target));
-  if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
-  await mkdir(storageRoot(), { recursive: true });
-  await writeFile(path.join(storageRoot(), "audit.jsonl"),
-    JSON.stringify({ at: new Date().toISOString(), action: "restore_file", path: metadata.relativePath, backupId, preRestoreSha256, restoredSha256, safetyBackupId: safetyBackup.backupId }) + "\n",
-    { flag: "a", mode: 0o600 });
+  let restoredSha256: string;
+  try {
+    restoredSha256 = sha256(await readFile(target));
+    if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
+    await mkdir(storageRoot(), { recursive: true });
+    await writeFile(path.join(storageRoot(), "audit.jsonl"),
+      JSON.stringify({ at: new Date().toISOString(), action: "restore_file", path: metadata.relativePath, backupId, preRestoreSha256, restoredSha256, safetyBackupId: safetyBackup.backupId }) + "\n",
+      { flag: "a", mode: 0o600 });
+  } catch (failure) {
+    // The restore is not committed until both verification and audit persistence succeed.
+    // Roll back to the exact pre-restore bytes preserved in the safety backup.
+    try {
+      await atomicWrite(target, current);
+      const rollbackSha256 = sha256(await readFile(target));
+      if (rollbackSha256 !== preRestoreSha256) throw new Error("Rollback hash verification failed.");
+      throw new Error(
+        `Restore did not commit because verification/audit failed; the original target was atomically restored and verified (SHA-256 ${rollbackSha256}). Safety backup retained: ${safetyBackup.backupId}. Cause: ${failure instanceof Error ? failure.message : "unknown failure"}`
+      );
+    } catch (rollbackFailure) {
+      if (rollbackFailure instanceof Error && rollbackFailure.message.startsWith("Restore did not commit")) throw rollbackFailure;
+      throw new Error(
+        `CRITICAL: restore verification/audit failed and rollback could not be verified. Target may require manual recovery. Safety backup ID: ${safetyBackup.backupId}. Original SHA-256: ${preRestoreSha256}. Restore error: ${failure instanceof Error ? failure.message : "unknown"}; rollback error: ${rollbackFailure instanceof Error ? rollbackFailure.message : "unknown"}`
+      );
+    }
+  }
   return { path: metadata.relativePath, backupId, preRestoreSha256, restoredSha256, safetyBackupId: safetyBackup.backupId };
 }
