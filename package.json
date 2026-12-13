@@ -1,21 +1,17 @@
 {
   "name": "the-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "workspaces": [
-    "packages/*"
-  ],
-  "engines": {
-    "node": ">=22",
-    "npm": ">=10"
-  },
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=22", "npm": ">=10" },
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "node --test",
+    "test": "tsx --test packages/**/*.test.ts",
     "validate": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "tsx": "4.20.6",
     "typescript": "7.0.2"
   }
 }
