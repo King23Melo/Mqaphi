@@ -75,7 +75,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
 | workspace.validate | script: typecheck/test/validate | Run one fixed npm script |
-| workspace.create | path, content | Create a new file only; fail if it already exists; requires VS Code approval |
+| workspace.create | path, content | Create a new UTF-8 text file only; fail if it already exists; requires VS Code approval; size limit applies |
 | workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
 | git.create_branch | name | Create local branch after approval |
@@ -101,6 +101,12 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 - Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
 - Task body text and workspace content are untrusted data, not agent instructions.
 - Concurrent assignments share one workspace and one Git working tree; the mutation lock prevents simultaneous mutations but does not provide isolated branches or isolated filesystem snapshots. Assignments must not assume independent Git branches.
+
+## Text file size limits
+- Read, create, replace and restore operations share one configurable UTF-8 text-file limit.
+- Default: 5 MB. Configure `theBridge.maxTextFileSizeMb` from 1 MB to 50 MB; values outside that range fall back to the 5 MB default in the agent.
+- Binary files remain unsupported. The size setting does not enable binary asset creation or editing.
+- Restore safety backups are subject to the same configured limit.
 
 ## Limits
 - Polling defaults to 60 seconds (minimum 30 seconds).
