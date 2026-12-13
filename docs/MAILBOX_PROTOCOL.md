@@ -75,7 +75,8 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
 | workspace.validate | script: typecheck/test/validate | Run one fixed npm script |
-| workspace.create | path, content | Create a new file only; fail if it already exists; requires VS Code approval |\n| workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
+| workspace.create | path, content | Create a new file only; fail if it already exists; requires VS Code approval |
+| workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
 | git.create_branch | name | Create local branch after approval |
 | git.commit | paths[], message | Stage named files and commit after approval |
