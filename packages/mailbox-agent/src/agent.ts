@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
+import { readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
@@ -101,7 +101,7 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false) {
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata) {
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -194,11 +194,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
 
     case "workspace.restore": {
       if (typeof a.backupId !== "string") throw new Error("backupId is required; arbitrary backup paths are not accepted.");
-      const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
-      const details = `Restore ${inspected.metadata.relativePath} from backup ${a.backupId}; recorded SHA-256 ${inspected.metadata.sha256}. The current file will first be preserved as a new safety backup.`;
+      const inspected = approvedBackupSnapshot ? undefined : await inspectWorkspaceBackup(workspace!, a.backupId);
+      const snapshot = approvedBackupSnapshot ?? inspected!.metadata;
+      const details = `Restore ${snapshot.relativePath} from backup ${a.backupId}; recorded SHA-256 ${snapshot.sha256}. The current file will first be preserved as a new safety backup.`;
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, details);
       if (!approved) throw new Error("Local user denied or did not approve backup restoration.");
-      return await restoreWorkspaceBackup(workspace!, a.backupId);
+      return await restoreWorkspaceBackup(workspace!, a.backupId, snapshot);
     }
     case "git.diff": {
       const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
@@ -273,10 +274,15 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       } as ReturnType<typeof parseTask>;
       let result: unknown;
       if (isMutating(childTask.operation)) {
+        const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
+          ? (await inspectWorkspaceBackup(workspace!, childTask.args.backupId)).metadata : undefined;
+        const detail = childTask.operation === "workspace.restore" && restoreSnapshot
+          ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
+          : await approvalDetails(childTask);
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id}: ${step.instruction} ${await approvalDetails(childTask)} `);
+          `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        result = await withMutationLock(() => execute(issueNumber, childTask, true));
+        result = await withMutationLock(() => execute(issueNumber, childTask, true, restoreSnapshot));
       } else {
         result = await execute(issueNumber, childTask);
       }
@@ -367,10 +373,14 @@ async function processIssue(issue: any): Promise<void> {
       if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
       if (isMutating(task!.operation)) {
         // Never hold the global mutation lane while waiting for human approval.
-        const approved = await approval(issue.number, task!.taskId, task!.operation,
-          await await approvalDetails(task!));
+        const restoreSnapshot = task!.operation === "workspace.restore" && typeof task!.args.backupId === "string"
+          ? (await inspectWorkspaceBackup(workspace!, task!.args.backupId)).metadata : undefined;
+        const details = restoreSnapshot
+          ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
+          : await approvalDetails(task!);
+        const approved = await approval(issue.number, task!.taskId, task!.operation, details);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        return await withMutationLock(() => execute(issue.number, task!, true));
+        return await withMutationLock(() => execute(issue.number, task!, true, restoreSnapshot));
       }
       return await execute(issue.number, task!);
     };
