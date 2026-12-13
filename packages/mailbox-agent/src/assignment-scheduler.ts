@@ -1,0 +1,62 @@
+export type AssignmentState = "queued" | "blocked" | "running" | "agent-succeeded-awaiting-review" | "lead-engineer-accepted" | "failed-awaiting-resolution" | "reopened-ready-to-resume" | "invalidated-dependency-review";
+export interface AssignmentRecord { id: string; dependsOn: string[]; state: AssignmentState; }
+export interface AssignmentDecision { id: string; eligible: boolean; reason: string; blockedBy: string[]; }
+const SUCCESS = new Set<AssignmentState>(["agent-succeeded-awaiting-review", "lead-engineer-accepted"]);
+
+export function validateDependencyGraph(records: readonly AssignmentRecord[]): void {
+  const byId = new Map<string, AssignmentRecord>();
+  for (const record of records) {
+    if (!/^[A-Za-z0-9._-]{1,80}$/.test(record.id)) throw new Error(`Invalid assignment ID: ${record.id}`);
+    if (byId.has(record.id)) throw new Error(`Duplicate assignment ID: ${record.id}`);
+    byId.set(record.id, record);
+  }
+  for (const record of records) {
+    const seen = new Set<string>();
+    for (const dependency of record.dependsOn) {
+      if (dependency === record.id) throw new Error(`Assignment ${record.id} cannot depend on itself.`);
+      if (!byId.has(dependency)) throw new Error(`Assignment ${record.id} has unknown dependency ${dependency}.`);
+      if (seen.has(dependency)) throw new Error(`Assignment ${record.id} repeats dependency ${dependency}.`);
+      seen.add(dependency);
+    }
+  }
+  const visiting = new Set<string>(), visited = new Set<string>();
+  const visit = (id: string): void => {
+    if (visiting.has(id)) throw new Error(`Dependency cycle detected at assignment ${id}.`);
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const dependency of byId.get(id)!.dependsOn) visit(dependency);
+    visiting.delete(id); visited.add(id);
+  };
+  for (const id of byId.keys()) visit(id);
+}
+export function evaluateAssignment(record: AssignmentRecord, all: readonly AssignmentRecord[]): AssignmentDecision {
+  const byId = new Map(all.map(item => [item.id, item]));
+  if (record.state === "failed-awaiting-resolution") return { id: record.id, eligible: false, reason: "Assignment failure requires Lead Engineer resolution; its slot remains blocked.", blockedBy: [] };
+  if (record.state === "invalidated-dependency-review") return { id: record.id, eligible: false, reason: "Lead Engineer dependency review is required before this assignment can resume.", blockedBy: [] };
+  if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") return { id: record.id, eligible: false, reason: `Assignment is in state ${record.state}.`, blockedBy: [] };
+  const blockedBy = record.dependsOn.filter(id => !SUCCESS.has(byId.get(id)!.state));
+  return blockedBy.length
+    ? { id: record.id, eligible: false, reason: "One or more prerequisites have not passed.", blockedBy }
+    : { id: record.id, eligible: true, reason: "All prerequisites have passed.", blockedBy: [] };
+}
+export function selectEligibleAssignments(records: readonly AssignmentRecord[], availableSlots: number): AssignmentRecord[] {
+  if (!Number.isInteger(availableSlots) || availableSlots < 0 || availableSlots > 3) throw new Error("Available assignment slots must be an integer from 0 to 3.");
+  validateDependencyGraph(records);
+  const selected: AssignmentRecord[] = [];
+  for (const record of records) {
+    if (selected.length >= availableSlots) break;
+    if (evaluateAssignment(record, records).eligible) selected.push(record);
+  }
+  return selected;
+}
+export function invalidateDependents(records: readonly AssignmentRecord[], rejectedId: string): AssignmentRecord[] {
+  validateDependencyGraph(records);
+  if (!records.some(record => record.id === rejectedId)) throw new Error(`Unknown rejected assignment ${rejectedId}.`);
+  const invalidated = new Set([rejectedId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const record of records) if (!invalidated.has(record.id) && record.dependsOn.some(id => invalidated.has(id))) { invalidated.add(record.id); changed = true; }
+  }
+  return records.map(record => invalidated.has(record.id) ? { ...record, state: "invalidated-dependency-review" } : { ...record });
+}

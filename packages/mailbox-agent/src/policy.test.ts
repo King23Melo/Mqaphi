@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, symlink, rm, realpath } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -55,5 +55,163 @@ test("symlinks cannot escape the workspace", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
+  }
+});
+
+
+test("valid restore verifies backup hash, preserves current bytes, and returns a safety backup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const originalHash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", originalHash);
+    const result = await restoreWorkspaceBackup(root, created.backupId);
+    assert.equal(await readFile(file, "utf8"), "original");
+    assert.equal(result.restoredSha256, originalHash);
+    assert.equal(result.preRestoreSha256, createHash("sha256").update("current").digest("hex"));
+    assert.ok(result.safetyBackupId);
+    const safety = await inspectWorkspaceBackup(root, result.safetyBackupId);
+    assert.equal(safety.backupBytes.toString("utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("corrupted, unknown, expired, and workspace-mismatched backups are rejected without target changes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-"));
+  const other = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-other-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt"); await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupPath = path.join(audit, "TheBridge", "backups", created.backupId + ".bak");
+    await writeFile(backupPath, "tampered");
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /integrity check failed/);
+    assert.equal(await readFile(file, "utf8"), "current");
+    await assert.rejects(restoreWorkspaceBackup(root, "00000000-0000-4000-8000-000000000000"), /Unknown backup ID/);
+    await assert.rejects(restoreWorkspaceBackup(other, created.backupId), /different workspace/);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.createdAt = "1999-12-10T00:00:00.000Z";
+    metadata.expiresAt = "2000-01-01T00:00:00.000Z";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /expired/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+
+test("restore rejects traversal and symlink escapes recorded in backup metadata", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-path-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-outside-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.relativePath = "../outside.txt";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /Path traversal/);
+
+    metadata.relativePath = "sample.txt";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await rm(file);
+    const outsideFile = path.join(outside, "outside.txt");
+    await writeFile(outsideFile, "do not overwrite");
+    await symlink(outsideFile, file);
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /Symlink target escapes/);
+    assert.equal(await readFile(outsideFile, "utf8"), "do not overwrite");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("restore rejects malformed metadata fields and invalid SHA-256 before touching the target", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-meta-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.sha256 = "not-a-sha";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /metadata is invalid/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+
+test("restore rolls back atomically when audit persistence fails after replacement", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-failure-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-root-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const originalHash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", originalHash);
+    await rm(path.join(audit, "TheBridge", "audit.jsonl"));
+    await mkdir(path.join(audit, "TheBridge", "audit.jsonl"));
+    await assert.rejects(
+      restoreWorkspaceBackup(root, created.backupId),
+      /did not commit.*atomically restored and verified/
+    );
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
+
+
+test("restore rejects backup metadata changed after the approval snapshot was prepared", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-approval-binding-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-approval-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const first = path.join(root, "first.txt");
+    const second = path.join(root, "second.txt");
+    await writeFile(first, "first-original");
+    await writeFile(second, "second-current");
+    const hash = createHash("sha256").update("first-original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "first.txt", "first-current", hash);
+    const approved = await inspectWorkspaceBackup(root, created.backupId);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.relativePath = "second.txt";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(
+      restoreWorkspaceBackup(root, created.backupId, approved.metadata),
+      /metadata changed after approval/
+    );
+    assert.equal(await readFile(first, "utf8"), "first-current");
+    assert.equal(await readFile(second, "utf8"), "second-current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
   }
 });
