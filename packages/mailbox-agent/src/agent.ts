@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
+import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
@@ -292,6 +292,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         return { script, exitCode: e.code ?? 1, stdout: (e.stdout ?? "").slice(0, maxResultChars), stderr: (e.stderr ?? e.message ?? "").slice(0, 10_000) };
       }
     }
+    case "workspace.create": {
+      if (typeof a.path !== "string" || typeof a.content !== "string") throw new Error("path and content are required.");
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Create new workspace file ${a.path}; existing files will never be overwritten.`);
+      if (!approved) throw new Error("Local user denied or did not approve the file creation.");
+      return await createWorkspaceFile(workspace!, a.path, a.content);
+    }
     case "workspace.write": {
       if (typeof a.path !== "string" || typeof a.content !== "string" || typeof a.expectedSha256 !== "string") throw new Error("path, content and expectedSha256 are required.");
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
@@ -453,7 +459,7 @@ const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
 }
 
 async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
