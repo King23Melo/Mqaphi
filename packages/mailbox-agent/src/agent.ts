@@ -274,7 +274,7 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       let result: unknown;
       if (isMutating(childTask.operation)) {
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
+          `Assignment step ${step.id}: ${step.instruction} ${await approvalDetails(childTask)} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         result = await withMutationLock(() => execute(issueNumber, childTask, true));
       } else {
@@ -320,10 +320,10 @@ const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
 }
 
-function approvalDetails(task: ReturnType<typeof parseTask>): string {
+async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
   const a = task.args;
   switch (task.operation) {
     case "workspace.validate":
@@ -363,7 +363,7 @@ async function processIssue(issue: any): Promise<void> {
       if (isMutating(task!.operation)) {
         // Never hold the global mutation lane while waiting for human approval.
         const approved = await approval(issue.number, task!.taskId, task!.operation,
-          approvalDetails(task!));
+          await approvalDetails(task!));
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         return await withMutationLock(() => execute(issue.number, task!, true));
       }
