@@ -12,7 +12,8 @@ The Bridge is a private GitHub task mailbox and local Windows agent that lets Ch
 
 ## Operations
 - workspace.status, workspace.list, workspace.read, workspace.search
-- workspace.validate (typecheck, test, validate only; local approval required)
+- workspace.validate (typecheck, test, validate, lint only when defined in the selected workspace package.json; local approval required)
+- assignment.execute (one supervised parent assignment containing 1–20 explicit sequential steps; no autonomous step generation or nested assignments)
 - workspace.write (existing files only, exact SHA-256 required, backup and audit)
 - git.diff, git.create_branch, git.commit, git.push (local approval required; push disabled until exact origin URL is configured)
 

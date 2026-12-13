@@ -170,7 +170,14 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     }
     case "workspace.validate": {
       const script = a.script;
-      if (script !== "typecheck" && script !== "test" && script !== "validate") throw new Error("Only typecheck, test, and validate are allowed.");
+      if (script !== "typecheck" && script !== "test" && script !== "validate" && script !== "lint") {
+        throw new Error("Only typecheck, test, validate, and lint are allowed.");
+      }
+      const manifest = await readWorkspaceFile(workspace!, "package.json");
+      const packageJson = JSON.parse(manifest.content) as { scripts?: Record<string, unknown> };
+      if (!packageJson.scripts || typeof packageJson.scripts[script] !== "string") {
+        throw new Error(`The selected workspace package.json does not define the ${script} script.`);
+      }
       const approved = await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
@@ -235,12 +242,66 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
   }
 }
 
+async function runAssignment(issueNumber: number, task: ReturnType<typeof parseTask>) {
+  const objective = String(task.args.objective);
+  const guidelines = task.args.guidelines as string[];
+  const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
+  const completed: Array<{ id: string; operation: string; result: unknown }> = [];
+
+  await postComment(issueNumber, `bridge-assignment-started:${task.taskId}`, {
+    status: "started", objective, guidelines, totalSteps: steps.length,
+    executionModel: "sequential; explicit instructions only; no autonomous step generation"
+  });
+
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]!;
+    await postComment(issueNumber, `bridge-step-started:${task.taskId}:${step.id}`, {
+      status: "started", step: index + 1, totalSteps: steps.length,
+      instruction: step.instruction, operation: step.operation
+    });
+    try {
+      const childTask = {
+        taskId: `${task.taskId}-${step.id}`.slice(0, 80),
+        operation: step.operation,
+        args: step.args
+      } as ReturnType<typeof parseTask>;
+      const result = await execute(issueNumber, childTask);
+      if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
+        throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
+      }
+      completed.push({ id: step.id, operation: step.operation, result });
+      await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
+        ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown step failure.";
+      await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
+        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: message
+      });
+      return {
+        status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
+        failedStep: step.id, error: message, completed
+      };
+    }
+  }
+
+  const report = {
+    status: "completed", objective, totalSteps: steps.length, completedSteps: completed.length,
+    guidelinesApplied: guidelines, completed
+  };
+  await postComment(issueNumber, `bridge-assignment-report:${task.taskId}`, report);
+  return report;
+}
+
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
 const activeTasks = new Map<number, Promise<void>>();
 let mutationQueue: Promise<void> = Promise.resolve();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
+  // Hold the exclusive lane for the entire parent assignment so its steps cannot interleave
+  // with other writes, validations or Git mutations.
+  return operation === "assignment.execute" || operation === "workspace.validate" ||
+    operation === "workspace.write" || operation.startsWith("git.");
 }
 
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
@@ -267,10 +328,16 @@ async function processIssue(issue: any): Promise<void> {
       return;
     }
     await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
-    const executeTask = () => execute(issue.number, task!);
-    const result = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
-    await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: true, taskId: task.taskId, operation: task.operation, result });
-    await updateLabels(issue, "complete");
+    const executeTask: () => Promise<unknown> = async () => {
+      if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
+      return await execute(issue.number, task!);
+    };
+    const result: unknown = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
+    await postComment(issue.number, `bridge-result:${task.taskId}`, {
+      ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
+    });
+    await updateLabels(issue, assignmentFailed ? "failed" : "complete");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
     try {
