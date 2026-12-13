@@ -39,11 +39,11 @@ test("failed assignments retain a slot until explicit Lead Engineer resolution",
 test("rejection invalidates all transitive dependents", () => {
   const a = transitionAssignment(record("A"), { state: "agent-succeeded-awaiting-review" });
   const b = transitionAssignment(record("B", ["A"]), { state: "queued" });
-  const c = transitionAssignment(record("C", ["B"]), { state: "running" });
+  const c = transitionAssignment(record("C", ["B"]), { state: "running", slotHeld: true });
   const d = record("D");
   const result = invalidateDurableDependents([a,b,c,d], "A");
   assert.deepEqual(result.map(x => x.state), ["invalidated-dependency-review","invalidated-dependency-review","invalidated-dependency-review","queued"]);
-  assert.equal(countOccupiedSlots(result), 2);
+  assert.equal(countOccupiedSlots(result), 1);
 });
 
 test("resume only changes lifecycle state; checkpoints remain intact", () => {
@@ -51,4 +51,13 @@ test("resume only changes lifecycle state; checkpoints remain intact", () => {
   const resumed = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: "A", resolution: "resume" }, "King23Melo");
   assert.equal(resumed.nextStepIndex, 2);
   assert.deepEqual(resumed.completedStepIds, ["s1","s2"]);
+});
+
+test("queued invalidated dependents do not consume execution slots", () => {
+  const a = transitionAssignment(record("A"), { state: "agent-succeeded-awaiting-review" });
+  const b = record("B", ["A"]);
+  const result = invalidateDurableDependents([a, b], "A");
+  assert.equal(result[0]!.state, "invalidated-dependency-review");
+  assert.equal(result[1]!.state, "invalidated-dependency-review");
+  assert.equal(countOccupiedSlots(result), 0);
 });
