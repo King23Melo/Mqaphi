@@ -5,7 +5,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry } from "./concurrency.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -15,7 +15,7 @@ const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
 const token = process.env.GITHUB_TOKEN;
 const pollMs = Math.max(30_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000));
 const maxResultChars = 48_000;
-const pendingApprovals = new Map<string, (approved: boolean) => void>();
+const pendingApprovals = new ApprovalRegistry();
 const processed = new Set<number>();
 let etag: string | undefined;
 let stopping = false;
@@ -30,11 +30,7 @@ input.on("line", line => {
   try {
     const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean };
     if (message.type === "approval_response" && message.approvalId) {
-      const resolve = pendingApprovals.get(message.approvalId);
-      if (resolve) {
-        pendingApprovals.delete(message.approvalId);
-        resolve(message.approved === true);
-      }
+      pendingApprovals.resolve(message.approvalId, message.approved === true);
     }
   } catch { /* Ignore malformed local IPC messages. */ }
 });
@@ -91,16 +87,7 @@ async function updateLabels(issue: any, state: "complete" | "failed") {
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
   process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
-  return await new Promise<boolean>(resolve => {
-    const timeout = setTimeout(() => {
-      pendingApprovals.delete(approvalId);
-      resolve(false);
-    }, 5 * 60_000);
-    pendingApprovals.set(approvalId, value => {
-      clearTimeout(timeout);
-      resolve(value);
-    });
-  });
+  return await pendingApprovals.request(approvalId, 5 * 60_000);
 }
 
 async function runGit(args: string[], timeout = 30_000): Promise<string> {
