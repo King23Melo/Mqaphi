@@ -95,7 +95,7 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
   let latest: DurableAssignment | undefined;
   for (const comment of comments) {
     const body = String(comment.body ?? "");
-    const marker = body.match(/<!-- bridge-assignment-state:v1 -->\\s*([\\s\\S]+)/);
+    const marker = body.match(/<!-- bridge-assignment-state:v1 -->\s*([\s\S]+)/)/);
     if (!marker) continue;
     try {
       const parsed = JSON.parse(marker[1]!) as DurableAssignment;
@@ -109,7 +109,7 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
   stateCache.set(record.assignmentId, record);
   await github(`/repos/${repo}/issues/${issue.number}/comments`, {
     method: "POST",
-    body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(record)}` })
+    body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}` })
   });
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
