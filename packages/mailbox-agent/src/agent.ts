@@ -133,7 +133,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (relative) assertSafeRelativePath(relative);
       const entries = await readdir(absolute, { withFileTypes: true });
       const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
-      return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name))
+      return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name.toLowerCase()))
         .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" })) };
     }
     case "workspace.read": {
@@ -195,8 +195,16 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
     }
     case "git.diff": {
-      const diff = await runGit(["diff", "--no-ext-diff", "--"]);
-      return { diff: diff.slice(0, maxResultChars) };
+      const names = (await runGit(["diff", "--name-only", "--"])).split(/\r?\n/).filter(Boolean);
+      const safeNames = names.filter(name => {
+        try { assertSafeRelativePath(name); return true; } catch { return false; }
+      });
+      const chunks: string[] = [];
+      for (const name of safeNames.slice(0, 100)) {
+        chunks.push(await runGit(["diff", "--no-ext-diff", "--", name]));
+        if (chunks.join("\n").length > maxResultChars) break;
+      }
+      return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length };
     }
     case "git.create_branch": {
       const name = a.name;
