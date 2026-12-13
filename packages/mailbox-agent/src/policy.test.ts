@@ -46,6 +46,50 @@ test("create writes a new file, audits it, and never overwrites an existing file
   }
 });
 
+test("create and replace reject NUL-containing binary content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-binary-"));
+  try {
+    await assert.rejects(createWorkspaceFile(root, "binary.txt", "text\\0binary"), /Binary files/);
+    await writeFile(path.join(root, "existing.txt"), "old");
+    const hash = createHash("sha256").update("old").digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "existing.txt", "text\\0binary", hash), /Binary files/);
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "old");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("default text-file limit is 5 MB and invalid configuration falls back to 5 MB", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-default-limit-"));
+  const old = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+    await assert.rejects(createWorkspaceFile(root, "default-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = "not-a-number";
+    await assert.rejects(createWorkspaceFile(root, "invalid-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(51 * 1024 * 1024);
+    await assert.rejects(createWorkspaceFile(root, "out-of-range-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+  } finally {
+    if (old === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = old;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("replace rejects an oversized existing file before creating a backup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-oversized-"));
+  const oldLimit = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    const contents = "x".repeat(1024 * 1024 + 1);
+    const file = path.join(root, "large.txt");
+    await writeFile(file, contents);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
+    const hash = createHash("sha256").update(contents).digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "large.txt", "small", hash), /Existing file exceeds/);
+    assert.equal(await readFile(file, "utf8"), contents);
+  } finally {
+    if (oldLimit === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = oldLimit;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("create rejects traversal, protected paths, symlinked parents and content above the configured limit", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-policy-"));
   const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-create-outside-"));
