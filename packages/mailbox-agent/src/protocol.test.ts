@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 
-const envelope = (task: Record<string, unknown>) => "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify(task);
+const envelope = (task: Record<string, unknown>) => "<!-- the-bridge-task:v1 -->\n" + JSON.stringify(task);
 
 test("parses a valid structured task envelope", () => {
   const body = envelope({ schemaVersion: 1, taskId: "status-001", operation: "workspace.status", args: {} });
