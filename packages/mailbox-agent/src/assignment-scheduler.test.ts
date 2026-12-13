@@ -61,3 +61,13 @@ test("failed assignment remains in a blocked state until Lead Engineer resolutio
   failed.state = "reopened-ready-to-resume";
   assert.equal(evaluateAssignment(failed, [failed]).eligible, true);
 });
+
+test("successful completion automatically makes a dependent the next eligible refill", () => {
+  const records = [item("A", [], "agent-succeeded-awaiting-review"), item("B", ["A"]), item("C")];
+  assert.deepEqual(selectEligibleAssignments(records, 1).map(x => x.id), ["B"]);
+});
+
+test("a failed assignment consumes one logical slot while independent work can refill remaining capacity", () => {
+  const records = [item("A", [], "failed-awaiting-resolution"), item("B"), item("C"), item("D")];
+  assert.deepEqual(selectEligibleAssignments(records, 2).map(x => x.id), ["B", "C"]);
+});
