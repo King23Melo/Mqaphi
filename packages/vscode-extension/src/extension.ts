@@ -14,7 +14,7 @@ function npmCommand(): string {
   return process.platform === "win32" ? "npm.cmd" : "npm";
 }
 
-async function startServer(): Promise<void> {
+async function startServer(withWrites = false): Promise<void> {
   if (serverProcess && serverProcess.exitCode === null) {
     vscode.window.showInformationMessage("The Bridge server is already running.");
     return;
@@ -24,15 +24,23 @@ async function startServer(): Promise<void> {
     vscode.window.showWarningMessage("Open a project folder before starting The Bridge.");
     return;
   }
+  if (withWrites) {
+    const choice = await vscode.window.showWarningMessage(
+      "Enable file replacement tools for this workspace? ChatGPT must also ask for approval on every write. Protected files remain blocked.",
+      { modal: true },
+      "Enable for this session"
+    );
+    if (choice !== "Enable for this session") return;
+  }
   const bridgeRoot = vscode.workspace.getConfiguration("theBridge").get<string>("installationPath");
   if (!bridgeRoot || !fs.existsSync(path.join(bridgeRoot, "package.json"))) {
     vscode.window.showErrorMessage("Set The Bridge installation path in Settings (theBridge.installationPath).");
     return;
   }
-  output.appendLine(`Starting MCP server for workspace: ${root}`);
+  output.appendLine(`Starting MCP server for workspace: ${root}; writes: ${withWrites ? "enabled" : "disabled"}`);
   serverProcess = spawn(npmCommand(), ["run", "start", "--workspace=@the-bridge/server"], {
     cwd: bridgeRoot,
-    env: { ...process.env, BRIDGE_WORKSPACE_ROOT: root },
+    env: { ...process.env, BRIDGE_WORKSPACE_ROOT: root, BRIDGE_ALLOW_WRITES: withWrites ? "true" : "false" },
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -48,7 +56,7 @@ async function startServer(): Promise<void> {
     vscode.window.showErrorMessage("The Bridge server did not stay running. Check the The Bridge output channel.");
     return;
   }
-  vscode.window.showInformationMessage("The Bridge MCP server is running locally. Start the configured tunnel-client separately to connect ChatGPT.");
+  vscode.window.showInformationMessage(`The Bridge MCP server is running. File writes are ${withWrites ? "enabled for this session" : "disabled"}; start tunnel-client separately to connect ChatGPT.`);
 }
 
 async function stopServer(): Promise<void> {
@@ -66,7 +74,8 @@ export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("The Bridge");
   context.subscriptions.push(output);
   context.subscriptions.push(
-    vscode.commands.registerCommand("theBridge.startServer", startServer),
+    vscode.commands.registerCommand("theBridge.startServer", () => startServer(false)),
+    vscode.commands.registerCommand("theBridge.startServerWithWrites", () => startServer(true)),
     vscode.commands.registerCommand("theBridge.stopServer", stopServer),
     vscode.commands.registerCommand("theBridge.showStatus", () => {
       const root = workspaceRoot();

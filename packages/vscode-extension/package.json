@@ -2,7 +2,8 @@
   "name": "the-bridge-vscode",
   "displayName": "The Bridge",
   "description": "Secure local VS Code companion for ChatGPT MCP workflows.",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "private": true,
   "publisher": "the-bridge-project",
   "engines": { "vscode": "^1.95.0" },
   "categories": ["Other"],
@@ -11,7 +12,8 @@
   "contributes": {
     "commands": [
       { "command": "theBridge.setInstallationPath", "title": "The Bridge: Set Installation Path" },
-      { "command": "theBridge.startServer", "title": "The Bridge: Start Local MCP Server" },
+      { "command": "theBridge.startServer", "title": "The Bridge: Start Local MCP Server (Read Only)" },
+      { "command": "theBridge.startServerWithWrites", "title": "The Bridge: Start Local MCP Server (Enable Writes)" },
       { "command": "theBridge.stopServer", "title": "The Bridge: Stop Local MCP Server" },
       { "command": "theBridge.showStatus", "title": "The Bridge: Show Status" }
     ],
