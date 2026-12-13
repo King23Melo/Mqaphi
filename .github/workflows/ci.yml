@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, 'foundation/**', 'architecture/**', 'security/**']
+    branches: [main, 'foundation/**', 'wp2/**', 'wp3/**', 'wp6/**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -17,6 +17,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: npm install
+          node-version: 24
+      - run: npm install --no-audit --no-fund
       - run: npm run validate
