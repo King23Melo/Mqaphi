@@ -99,6 +99,7 @@ test("corrupted, unknown, expired, and workspace-mismatched backups are rejected
     await assert.rejects(restoreWorkspaceBackup(other, created.backupId), /different workspace/);
     const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
     const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.createdAt = "1999-12-10T00:00:00.000Z";
     metadata.expiresAt = "2000-01-01T00:00:00.000Z";
     await writeFile(metadataPath, JSON.stringify(metadata));
     await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /expired/);
