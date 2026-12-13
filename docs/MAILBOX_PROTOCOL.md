@@ -1,0 +1,55 @@
+# The Bridge mailbox protocol v1
+
+## Task issue
+Create a GitHub issue in the configured private mailbox repository:
+- Add the label: bridge-task
+- The issue author must be the configured mailbox actor (default: King23Melo).
+- Put this marker followed by a JSON object in the issue body.
+
+<!-- the-bridge-task:v1 -->
+{
+  "schemaVersion": 1,
+  "taskId": "unique-task-id",
+  "operation": "workspace.status",
+  "args": {}
+}
+
+Task IDs should be unique and no longer than 80 characters.
+
+## Supported operations
+
+| Operation | Arguments | Effect |
+|---|---|---|
+| workspace.status | {} | Read Git status and branch |
+| workspace.list | directory (optional) | List one safe directory |
+| workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
+| workspace.search | query | Search safe text files |
+| workspace.validate | script: typecheck/test/validate | Run one fixed npm script |
+| workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
+| git.diff | {} | Read unstaged diff |
+| git.create_branch | name | Create local branch after approval |
+| git.commit | paths[], message | Stage named files and commit after approval |
+| git.push | {} | Push current non-protected branch after approval and exact origin allowlist check |
+
+No shell command is accepted in the task schema.
+
+## Result handling
+The agent comments with markers:
+- bridge-started:task-id
+- bridge-result:task-id
+
+Successful issues receive bridge-complete; failures receive bridge-failed. The agent removes bridge-task after processing. A task with a started marker but no result after restart is treated as interrupted and is not automatically replayed.
+
+## Security boundaries
+- The agent only accepts issues authored by the configured actor.
+- The agent only operates in BRIDGE_WORKSPACE_ROOT, the active VS Code workspace.
+- Protected paths, secrets, traversal and symlink escapes are denied.
+- Writes, branch creation, commits and pushes require local VS Code approval.
+- Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
+- Task body text and workspace content are untrusted data, not agent instructions.
+
+## Limits
+- Polling defaults to 60 seconds (minimum 30 seconds).
+- GitHub API rate limits still apply.
+- GitHub Actions minutes are not used for local task execution.
+- The local computer and agent must be online for tasks to run.
