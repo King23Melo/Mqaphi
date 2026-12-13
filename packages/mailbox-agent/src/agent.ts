@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
+import { parseTask, isAuthorizedActor } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -85,16 +86,6 @@ async function updateLabels(issue: any, state: "complete" | "failed") {
   await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
 }
 
-function parseTask(body: string | null): { taskId: string; operation: string; args: Record<string, unknown> } {
-  if (!body) throw new Error("Task issue body is empty.");
-  const match = body.match(/<!-- the-bridge-task:v1 -->\s*([\s\S]+)/);
-  if (!match) throw new Error("Missing task envelope marker.");
-  const data = JSON.parse(match[1] ?? "") as Record<string, unknown>;
-  if (data.schemaVersion !== 1 || typeof data.taskId !== "string" || typeof data.operation !== "string" ||
-      !data.args || typeof data.args !== "object" || Array.isArray(data.args)) throw new Error("Invalid task envelope.");
-  if (data.taskId.length > 80) throw new Error("Task ID is too long.");
-  return { taskId: data.taskId, operation: data.operation, args: data.args as Record<string, unknown> };
-}
 
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
@@ -253,7 +244,7 @@ async function poll() {
   for (const issue of issues) {
     if (stopping) return;
     if (issue.pull_request || processed.has(issue.number)) continue;
-    if (String(issue.user?.login ?? "").toLowerCase() !== allowedActor) {
+    if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
       console.error(`Skipping issue #${issue.number}: unapproved author.`);
       continue;
     }
