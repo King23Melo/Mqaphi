@@ -109,7 +109,13 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   let metadata: BackupMetadata;
   try { metadata = JSON.parse(await readFile(metaPath, "utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
-  if (metadata.schemaVersion !== 1 || metadata.backupId !== backupId) throw new Error("Backup metadata is invalid.");
+  if (!metadata || typeof metadata !== "object" || metadata.schemaVersion !== 1 ||
+      metadata.backupId !== backupId || typeof metadata.workspacePath !== "string" || !metadata.workspacePath ||
+      typeof metadata.relativePath !== "string" || typeof metadata.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(metadata.sha256) ||
+      typeof metadata.createdAt !== "string" || typeof metadata.expiresAt !== "string") {
+    throw new Error("Backup metadata is invalid.");
+  }
   const createdMs = Date.parse(metadata.createdAt);
   const expiresMs = Date.parse(metadata.expiresAt);
   if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs) || expiresMs <= createdMs || expiresMs - createdMs > BACKUP_TTL_MS) throw new Error("Backup metadata contains an invalid retention window.");
@@ -128,6 +134,11 @@ export async function restoreWorkspaceBackup(root: string, backupId: string) {
   if (current.byteLength > MAX_FILE_BYTES) throw new Error("Current file exceeds the 256 KB safety-backup limit.");
   const preRestoreSha256 = sha256(current);
   const safetyBackup = await createBackup(root, metadata.relativePath, current);
+  // Re-check immediately before replacement so a concurrent external edit is not silently overwritten.
+  const latest = await readFile(target);
+  if (sha256(latest) !== preRestoreSha256) {
+    throw new Error("Target changed during restore preparation; no restoration was applied. The safety backup was retained.");
+  }
   await atomicWrite(target, backupBytes);
   const restoredSha256 = sha256(await readFile(target));
   if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
