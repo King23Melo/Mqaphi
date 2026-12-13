@@ -1,14 +1,13 @@
 {
   "name": "the-bridge-vscode",
   "displayName": "The Bridge",
-  "description": "Secure local VS Code companion.",
-  "version": "0.1.0",
+  "description": "Secure local VS Code companion for ChatGPT MCP workflows.",
+  "version": "0.2.0",
   "publisher": "the-bridge-project",
-  "engines": {
-    "vscode": "^1.95.0"
-  },
-  "activationEvents": [
-    "onStartupFinished"
-  ],
-  "main": "./dist/extension.js"
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./dist/extension.js",
+  "scripts": { "typecheck": "tsc -p tsconfig.json", "build": "tsc -p tsconfig.json" },
+  "devDependencies": { "@types/vscode": "1.95.0", "typescript": "7.0.2" }
 }
