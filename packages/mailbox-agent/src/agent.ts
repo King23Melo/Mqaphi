@@ -1,0 +1,276 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath } from "./policy.js";
+
+const execFileAsync = promisify(execFile);
+const API = "https://api.github.com";
+const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/chatgpt-vscode-bridge";
+const allowedActor = (process.env.BRIDGE_MAILBOX_ACTOR || "King23Melo").toLowerCase();
+const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
+const token = process.env.GITHUB_TOKEN;
+const pollMs = Math.max(30_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000));
+const maxResultChars = 48_000;
+const pendingApprovals = new Map<string, (approved: boolean) => void>();
+const processed = new Set<number>();
+let etag: string | undefined;
+let stopping = false;
+
+if (!workspace || !token) {
+  console.error("The Bridge mailbox agent requires BRIDGE_WORKSPACE_ROOT and GITHUB_TOKEN.");
+  process.exit(2);
+}
+
+const input = createInterface({ input: process.stdin });
+input.on("line", line => {
+  try {
+    const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean };
+    if (message.type === "approval_response" && message.approvalId) {
+      const resolve = pendingApprovals.get(message.approvalId);
+      if (resolve) {
+        pendingApprovals.delete(message.approvalId);
+        resolve(message.approved === true);
+      }
+    }
+  } catch { /* Ignore malformed local IPC messages. */ }
+});
+
+function apiHeaders(extra: Record<string, string> = {}) {
+  return {
+    Authorization: "Bearer " + token,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json",
+    ...extra
+  };
+}
+
+async function github<T>(route: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(API + route, {
+    ...init,
+    headers: apiHeaders((init.headers ?? {}) as Record<string, string>),
+    signal: AbortSignal.timeout(20_000)
+  });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`GitHub API ${response.status}: ${body.slice(0, 1200)}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return await response.json() as T;
+}
+
+async function ensureLabel(name: string, color: string) {
+  try {
+    await github(`/repos/${repo}/labels`, { method: "POST", body: JSON.stringify({ name, color, description: "The Bridge local task mailbox state" }) });
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("422")) throw error;
+  }
+}
+
+async function postComment(number: number, marker: string, payload: unknown) {
+  const json = JSON.stringify(payload);
+  const safe = json.length > maxResultChars ? json.slice(0, maxResultChars) + '…[truncated]' : json;
+  await github(`/repos/${repo}/issues/${number}/comments`, {
+    method: "POST",
+    body: JSON.stringify({ body: `<!-- ${marker} -->\nThe Bridge result:\n\n${safe}` })
+  });
+}
+
+async function updateLabels(issue: any, state: "complete" | "failed") {
+  const names = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name)
+    .filter((name: string) => name !== "bridge-task" && name !== "bridge-complete" && name !== "bridge-failed");
+  names.push(state === "complete" ? "bridge-complete" : "bridge-failed");
+  await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
+}
+
+function parseTask(body: string | null): { taskId: string; operation: string; args: Record<string, unknown> } {
+  if (!body) throw new Error("Task issue body is empty.");
+  const match = body.match(/<!-- the-bridge-task:v1 -->\s*([\s\S]+)/);
+  if (!match) throw new Error("Missing task envelope marker.");
+  const data = JSON.parse(match[1]) as Record<string, unknown>;
+  if (data.schemaVersion !== 1 || typeof data.taskId !== "string" || typeof data.operation !== "string" ||
+      !data.args || typeof data.args !== "object" || Array.isArray(data.args)) throw new Error("Invalid task envelope.");
+  if (data.taskId.length > 80) throw new Error("Task ID is too long.");
+  return { taskId: data.taskId, operation: data.operation, args: data.args as Record<string, unknown> };
+}
+
+async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
+  const approvalId = crypto.randomUUID();
+  process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
+  return await new Promise<boolean>(resolve => {
+    const timeout = setTimeout(() => {
+      pendingApprovals.delete(approvalId);
+      resolve(false);
+    }, 5 * 60_000);
+    pendingApprovals.set(approvalId, value => {
+      clearTimeout(timeout);
+      resolve(value);
+    });
+  });
+}
+
+async function runGit(args: string[], timeout = 30_000): Promise<string> {
+  const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+  return (stdout + (stderr ? "\n" + stderr : "")).slice(0, maxResultChars);
+}
+
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) {
+  const a = task.args;
+  switch (task.operation) {
+    case "workspace.status": {
+      const status = await runGit(["status", "--short", "--branch"]);
+      return { status };
+    }
+    case "workspace.list": {
+      const requested = typeof a.directory === "string" ? a.directory : ".";
+      if (requested !== ".") assertSafeRelativePath(requested);
+      const absolute = path.resolve(workspace!, requested);
+      const relative = path.relative(path.resolve(workspace!), absolute);
+      if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Directory escapes the workspace.");
+      const entries = await readdir(absolute, { withFileTypes: true });
+      const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
+      return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name))
+        .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" })) };
+    }
+    case "workspace.read": {
+      if (typeof a.path !== "string") throw new Error("path is required.");
+      return await readWorkspaceFile(workspace!, a.path);
+    }
+    case "workspace.search": {
+      if (typeof a.query !== "string" || !a.query.trim()) throw new Error("query is required.");
+      const query = a.query.toLowerCase();
+      const results: Array<{ path: string; line: number; text: string }> = [];
+      const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
+      async function walk(dir: string, rel: string, depth: number): Promise<void> {
+        if (depth > 8 || results.length >= 100) return;
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          if (entry.name.startsWith(".") || blocked.has(entry.name.toLowerCase())) continue;
+          const childRel = rel ? path.join(rel, entry.name) : entry.name;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) await walk(full, childRel, depth + 1);
+          else if (entry.isFile()) {
+            try {
+              const file = await readWorkspaceFile(workspace!, childRel);
+              const lines = file.content.split(/\r?\n/);
+              for (let i = 0; i < lines.length && results.length < 100; i++) {
+                if (lines[i].toLowerCase().includes(query)) results.push({ path: childRel, line: i + 1, text: lines[i].slice(0, 300) });
+              }
+            } catch { /* Ignore binary, protected and oversized files. */ }
+          }
+        }
+      }
+      await walk(workspace!, "", 0);
+      return { matches: results, truncated: results.length >= 100 };
+    }
+    case "workspace.validate": {
+      const script = a.script;
+      if (script !== "typecheck" && script !== "test" && script !== "validate") throw new Error("Only typecheck, test, and validate are allowed.");
+      try {
+        const { stdout, stderr } = await execFileAsync("npm", ["run", script], { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+        return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+      } catch (error) {
+        const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+        return { script, exitCode: e.code ?? 1, stdout: (e.stdout ?? "").slice(0, maxResultChars), stderr: (e.stderr ?? e.message ?? "").slice(0, 10_000) };
+      }
+    }
+    case "workspace.write": {
+      if (typeof a.path !== "string" || typeof a.content !== "string" || typeof a.expectedSha256 !== "string") throw new Error("path, content and expectedSha256 are required.");
+      const approved = await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
+      if (!approved) throw new Error("Local user denied or did not approve the file change.");
+      return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
+    }
+    case "git.diff": {
+      const diff = await runGit(["diff", "--no-ext-diff", "--"]);
+      return { diff: diff.slice(0, maxResultChars) };
+    }
+    case "git.create_branch": {
+      const name = a.name;
+      if (typeof name !== "string" || !/^[A-Za-z0-9._/-]{1,100}$/.test(name) || name.startsWith("-") || name.includes("..") || name.endsWith("/")) throw new Error("Invalid branch name.");
+      const approved = await approval(issueNumber, task.taskId, task.operation, `Create local Git branch ${name}.`);
+      if (!approved) throw new Error("Local user denied or did not approve branch creation.");
+      return { output: await runGit(["switch", "-c", name]) };
+    }
+    case "git.commit": {
+      const paths = a.paths;
+      const message = a.message;
+      if (!Array.isArray(paths) || paths.length < 1 || paths.length > 50 || !paths.every(p => typeof p === "string") ||
+          typeof message !== "string" || !message.trim() || message.length > 200) throw new Error("A bounded path list and commit message are required.");
+      for (const p of paths as string[]) assertSafeRelativePath(p);
+      const approved = await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
+      if (!approved) throw new Error("Local user denied or did not approve the commit.");
+      await runGit(["add", "--", ...(paths as string[])]);
+      return { output: await runGit(["commit", "-m", message]) };
+    }
+    case "git.push": {
+      const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
+      if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
+      const remote = (await runGit(["remote", "get-url", "origin"])).trim();
+      if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
+      const branch = (await runGit(["branch", "--show-current"])).trim();
+      if (!branch || branch === "main" || branch === "master" || branch === "production") throw new Error("Push from protected branch is blocked.");
+      const approved = await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
+      if (!approved) throw new Error("Local user denied or did not approve the push.");
+      return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
+    }
+    default:
+      throw new Error("Unsupported Bridge operation.");
+  }
+}
+
+async function poll() {
+  const headers: Record<string, string> = {};
+  if (etag) headers["If-None-Match"] = etag;
+  const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=50`, {
+    headers: apiHeaders(headers), signal: AbortSignal.timeout(20_000)
+  });
+  if (response.status === 304) return;
+  if (!response.ok) throw new Error(`Mailbox poll failed: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
+  etag = response.headers.get("etag") ?? undefined;
+  const issues = await response.json() as any[];
+  for (const issue of issues) {
+    if (stopping) return;
+    if (issue.pull_request || processed.has(issue.number)) continue;
+    if (String(issue.user?.login ?? "").toLowerCase() !== allowedActor) {
+      console.error(`Skipping issue #${issue.number}: unapproved author.`);
+      continue;
+    }
+    processed.add(issue.number);
+    let task: ReturnType<typeof parseTask> | undefined;
+    try {
+      task = parseTask(issue.body);
+      const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
+      if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) continue;
+      if (comments.some(c => String(c.body).includes(`<!-- bridge-started:${task!.taskId} -->`))) {
+        await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: false, error: "Previous execution was interrupted. Submit a new task after checking workspace state." });
+        await updateLabels(issue, "failed");
+        continue;
+      }
+      await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
+      const result = await execute(issue.number, task);
+      await postComment(issue.number, `bridge-result:${task.taskId}`, { ok: true, taskId: task.taskId, operation: task.operation, result });
+      await updateLabels(issue, "complete");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown task failure.";
+      await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
+      await updateLabels(issue, "failed");
+    }
+  }
+}
+
+async function main() {
+  await ensureLabel("bridge-task", "0e8a16");
+  await ensureLabel("bridge-complete", "1d76db");
+  await ensureLabel("bridge-failed", "d73a4a");
+  console.error(`The Bridge mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
+  while (!stopping) {
+    try { await poll(); }
+    catch (error) { console.error(error instanceof Error ? error.message : "Mailbox poll error."); }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
+}
+
+process.on("SIGINT", () => { stopping = true; });
+process.on("SIGTERM", () => { stopping = true; });
+void main();
