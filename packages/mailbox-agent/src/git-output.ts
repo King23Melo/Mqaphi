@@ -8,6 +8,6 @@ export function parseGitNameOnlyResult(result: { stdout: string; stderr: string 
 } {
   return {
     files: result.stdout.split(/\r?\n/).filter(name => name.length > 0),
-    diagnostics: result.stderr || undefined
+    ...(result.stderr ? { diagnostics: result.stderr } : {})
   };
 }
