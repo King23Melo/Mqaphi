@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, symlink, rm, realpath } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, realpath, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -55,5 +55,56 @@ test("symlinks cannot escape the workspace", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
+  }
+});
+
+
+test("valid restore verifies backup hash, preserves current bytes, and returns a safety backup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const originalHash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", originalHash);
+    const result = await restoreWorkspaceBackup(root, created.backupId);
+    assert.equal(await readFile(file, "utf8"), "original");
+    assert.equal(result.restoredSha256, originalHash);
+    assert.equal(result.preRestoreSha256, createHash("sha256").update("current").digest("hex"));
+    assert.ok(result.safetyBackupId);
+    const safety = await inspectWorkspaceBackup(root, result.safetyBackupId);
+    assert.equal(safety.backupBytes.toString("utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("corrupted, unknown, expired, and workspace-mismatched backups are rejected without target changes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-"));
+  const other = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-other-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt"); await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupPath = path.join(audit, "TheBridge", "backups", created.backupId + ".bak");
+    await writeFile(backupPath, "tampered");
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /integrity check failed/);
+    assert.equal(await readFile(file, "utf8"), "current");
+    await assert.rejects(restoreWorkspaceBackup(root, "00000000-0000-4000-8000-000000000000"), /Unknown backup ID/);
+    await assert.rejects(restoreWorkspaceBackup(other, created.backupId), /different workspace/);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    const metadata = JSON.parse(await readFile(metadataPath, "utf8"));
+    metadata.expiresAt = "2000-01-01T00:00:00.000Z";
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    await assert.rejects(restoreWorkspaceBackup(root, created.backupId), /expired/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
   }
 });
