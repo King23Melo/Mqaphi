@@ -265,7 +265,9 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      const result = await execute(issueNumber, childTask);
+      const result = isMutating(childTask.operation)
+        ? await withMutationLock(() => execute(issueNumber, childTask))
+        : await execute(issueNumber, childTask);
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
@@ -294,14 +296,13 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
 }
 
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
+const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
 const activeTasks = new Map<number, Promise<void>>();
+const activeAssignments = new Set<number>();
 let mutationQueue: Promise<void> = Promise.resolve();
 
 function isMutating(operation: string): boolean {
-  // Hold the exclusive lane for the entire parent assignment so its steps cannot interleave
-  // with other writes, validations or Git mutations.
-  return operation === "assignment.execute" || operation === "workspace.validate" ||
-    operation === "workspace.write" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
 }
 
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
@@ -332,7 +333,9 @@ async function processIssue(issue: any): Promise<void> {
       if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
       return await execute(issue.number, task!);
     };
-    const result: unknown = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    const result: unknown = task.operation === "assignment.execute"
+      ? await executeTask()
+      : isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
@@ -362,19 +365,26 @@ async function poll() {
   const issues = await response.json() as any[];
   for (const issue of issues) {
     if (stopping) break;
-    if (activeTasks.size >= maxConcurrentTasks) {
+    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
+    let isAssignment = false;
+    try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
+    catch { /* Invalid tasks are still picked up and reported as failures. */ }
+    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && activeAssignments.size >= maxConcurrentAssignments)) {
       // Do not retain this response ETag: queued issues still need polling after slots free.
       etag = undefined;
-      break;
+      continue;
     }
-    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
       console.error(`Skipping issue #${issue.number}: unapproved author.`);
       processed.add(issue.number);
       continue;
     }
     processed.add(issue.number);
-    const taskPromise = processIssue(issue).finally(() => activeTasks.delete(issue.number));
+    if (isAssignment) activeAssignments.add(issue.number);
+    const taskPromise = processIssue(issue).finally(() => {
+      activeTasks.delete(issue.number);
+      activeAssignments.delete(issue.number);
+    });
     activeTasks.set(issue.number, taskPromise);
   }
 }
