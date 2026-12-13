@@ -3,8 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = path.resolve(here, "..", "mailbox-agent", "dist");
-const target = path.resolve(here, "..", "vscode-extension", "agent");
+const source = path.resolve(here, "..", "..", "mailbox-agent", "dist");
+const target = path.resolve(here, "..", "agent");
 await mkdir(path.dirname(target), { recursive: true });
 await rm(target, { recursive: true, force: true });
 await cp(source, target, { recursive: true });
