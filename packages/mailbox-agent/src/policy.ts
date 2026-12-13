@@ -6,6 +6,47 @@ import os from "node:os";
 const BLOCKED_DIRS = new Set([".git", "node_modules", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
 const BLOCKED_FILES = new Set([".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa"]);
 const MAX_FILE_BYTES = 256 * 1024;
+const BACKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+type BackupMetadata = {
+  schemaVersion: 1; backupId: string; workspacePath: string; relativePath: string;
+  sha256: string; createdAt: string; expiresAt: string;
+};
+
+function sha256(data: Buffer | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+function storageRoot(): string {
+  return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"), "TheBridge");
+}
+function backupRoot(): string { return path.join(storageRoot(), "backups"); }
+
+async function createBackup(root: string, relativePath: string, bytes: Buffer): Promise<{ backupId: string; sha256: string }> {
+  const canonicalRoot = await realpath(root);
+  const backupId = randomUUID();
+  const digest = sha256(bytes);
+  const createdAt = new Date();
+  const metadata: BackupMetadata = {
+    schemaVersion: 1, backupId, workspacePath: canonicalRoot, relativePath,
+    sha256: digest, createdAt: createdAt.toISOString(),
+    expiresAt: new Date(createdAt.getTime() + BACKUP_TTL_MS).toISOString()
+  };
+  await mkdir(backupRoot(), { recursive: true });
+  await writeFile(path.join(backupRoot(), backupId + ".bak"), bytes, { flag: "wx", mode: 0o600 });
+  await writeFile(path.join(backupRoot(), backupId + ".json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
+  return { backupId, sha256: digest };
+}
+
+async function atomicWrite(target: string, bytes: Buffer): Promise<void> {
+  const temp = path.join(path.dirname(target), "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
+  try {
+    await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 export function assertSafeRelativePath(value: string): void {
   if (!value || value.includes(String.fromCharCode(0)) || path.isAbsolute(value)) throw new Error("A valid workspace-relative path is required.");
@@ -39,34 +80,57 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
   const buffer = await readFile(absolute);
   if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("File exceeds the 256 KB limit.");
   if (buffer.includes(0)) throw new Error("Binary files are not supported.");
-  return { path: relativePath, sha256: createHash("sha256").update(buffer).digest("hex"), content: buffer.toString("utf8") };
+  return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
 }
 
 export async function replaceWorkspaceFile(root: string, relativePath: string, content: string, expectedSha256: string) {
   assertSafeRelativePath(relativePath);
-  if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
+  const bytes = Buffer.from(content, "utf8");
+  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
   if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) throw new Error("A valid expected SHA-256 is required.");
   const absolute = await resolveWorkspaceFile(root, relativePath);
   const previous = await readFile(absolute);
-  const previousSha256 = createHash("sha256").update(previous).digest("hex");
+  const previousSha256 = sha256(previous);
   if (previousSha256.toLowerCase() !== expectedSha256.toLowerCase()) throw new Error("File changed since it was read. Re-read and prepare a new change.");
-
-  const auditRoot = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"), "TheBridge");
-  const backupRoot = path.join(auditRoot, "backups");
-  await mkdir(backupRoot, { recursive: true });
-  const backupId = randomUUID();
-  await writeFile(path.join(backupRoot, backupId + ".bak"), previous, { flag: "wx", mode: 0o600 });
-  const temp = path.join(path.dirname(absolute), "." + path.basename(absolute) + "." + randomUUID() + ".bridge-tmp");
-  try {
-    await writeFile(temp, content, { encoding: "utf8", flag: "wx" });
-    await rename(temp, absolute);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-  const newSha256 = createHash("sha256").update(content, "utf8").digest("hex");
-  await writeFile(path.join(auditRoot, "audit.jsonl"),
-    JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId }) + "\n",
+  const backup = await createBackup(root, relativePath, previous);
+  await atomicWrite(absolute, bytes);
+  const newSha256 = sha256(bytes);
+  await mkdir(storageRoot(), { recursive: true });
+  await writeFile(path.join(storageRoot(), "audit.jsonl"),
+    JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId: backup.backupId }) + "\n",
     { flag: "a", mode: 0o600 });
-  return { path: relativePath, previousSha256, newSha256, backupId };
+  return { path: relativePath, previousSha256, newSha256, backupId: backup.backupId };
+}
+
+export async function inspectWorkspaceBackup(root: string, backupId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(backupId)) throw new Error("Invalid backup ID.");
+  const canonicalRoot = await realpath(root);
+  const metaPath = path.join(backupRoot(), backupId + ".json");
+  let metadata: BackupMetadata;
+  try { metadata = JSON.parse(await readFile(metaPath, "utf8")) as BackupMetadata; }
+  catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
+  if (metadata.schemaVersion !== 1 || metadata.backupId !== backupId) throw new Error("Backup metadata is invalid.");
+  if (Date.now() > Date.parse(metadata.expiresAt)) throw new Error("Backup has expired; backups are retained for 30 days and are not automatically deleted.");
+  if (metadata.workspacePath !== canonicalRoot) throw new Error("Backup belongs to a different workspace.");
+  assertSafeRelativePath(metadata.relativePath);
+  const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
+  const backupBytes = await readFile(path.join(backupRoot(), backupId + ".bak"));
+  if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
+  return { metadata, target, backupBytes };
+}
+
+export async function restoreWorkspaceBackup(root: string, backupId: string) {
+  const { metadata, target, backupBytes } = await inspectWorkspaceBackup(root, backupId);
+  const current = await readFile(target);
+  if (current.byteLength > MAX_FILE_BYTES) throw new Error("Current file exceeds the 256 KB safety-backup limit.");
+  const preRestoreSha256 = sha256(current);
+  const safetyBackup = await createBackup(root, metadata.relativePath, current);
+  await atomicWrite(target, backupBytes);
+  const restoredSha256 = sha256(await readFile(target));
+  if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
+  await mkdir(storageRoot(), { recursive: true });
+  await writeFile(path.join(storageRoot(), "audit.jsonl"),
+    JSON.stringify({ at: new Date().toISOString(), action: "restore_file", path: metadata.relativePath, backupId, preRestoreSha256, restoredSha256, safetyBackupId: safetyBackup.backupId }) + "\n",
+    { flag: "a", mode: 0o600 });
+  return { path: metadata.relativePath, backupId, preRestoreSha256, restoredSha256, safetyBackupId: safetyBackup.backupId };
 }
