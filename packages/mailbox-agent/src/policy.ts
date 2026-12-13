@@ -5,7 +5,17 @@ import os from "node:os";
 
 const BLOCKED_DIRS = new Set([".git", "node_modules", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
 const BLOCKED_FILES = new Set([".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa"]);
-const MAX_FILE_BYTES = 256 * 1024;
+const DEFAULT_MAX_TEXT_FILE_BYTES = 5 * 1024 * 1024;
+const HARD_MAX_TEXT_FILE_BYTES = 50 * 1024 * 1024;
+
+function maxTextFileBytes(): number {
+  const configured = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  if (!configured) return DEFAULT_MAX_TEXT_FILE_BYTES;
+  const parsed = Number(configured);
+  return Number.isSafeInteger(parsed) && parsed >= 1024 * 1024 && parsed <= HARD_MAX_TEXT_FILE_BYTES
+    ? parsed
+    : DEFAULT_MAX_TEXT_FILE_BYTES;
+}
 const BACKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type BackupMetadata = {
@@ -78,7 +88,7 @@ export async function resolveWorkspaceFile(root: string, relativePath: string): 
 export async function readWorkspaceFile(root: string, relativePath: string) {
   const absolute = await resolveWorkspaceFile(root, relativePath);
   const buffer = await readFile(absolute);
-  if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("File exceeds the 256 KB limit.");
+  if (buffer.byteLength > maxTextFileBytes()) throw new Error(`File exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   if (buffer.includes(0)) throw new Error("Binary files are not supported.");
   return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
 }
@@ -86,7 +96,7 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
 export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
   assertSafeRelativePath(relativePath);
   const bytes = Buffer.from(content, "utf8");
-  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
+  if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   const canonicalRoot = await realpath(root);
   const candidate = path.resolve(canonicalRoot, relativePath);
   const parent = await realpath(path.dirname(candidate));
@@ -118,7 +128,7 @@ export async function createWorkspaceFile(root: string, relativePath: string, co
 export async function replaceWorkspaceFile(root: string, relativePath: string, content: string, expectedSha256: string) {
   assertSafeRelativePath(relativePath);
   const bytes = Buffer.from(content, "utf8");
-  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
+  if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) throw new Error("A valid expected SHA-256 is required.");
   const absolute = await resolveWorkspaceFile(root, relativePath);
   const previous = await readFile(absolute);
@@ -174,7 +184,7 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
     throw new Error("Backup metadata changed after approval; restoration was rejected and no target-file changes were made.");
   }
   const current = await readFile(target);
-  if (current.byteLength > MAX_FILE_BYTES) throw new Error("Current file exceeds the 256 KB safety-backup limit.");
+  if (current.byteLength > maxTextFileBytes()) throw new Error("Current file exceeds the configured text-file limit for safety backup.");
   const preRestoreSha256 = sha256(current);
   const safetyBackup = await createBackup(root, metadata.relativePath, current);
   // Re-check immediately before replacement so a concurrent external edit is not silently overwritten.
