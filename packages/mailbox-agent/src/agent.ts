@@ -334,11 +334,16 @@ async function processIssue(issue: any): Promise<void> {
     await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
     const executeTask: () => Promise<unknown> = async () => {
       if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
+      if (isMutating(task!.operation)) {
+        // Never hold the global mutation lane while waiting for human approval.
+        const approved = await approval(issue.number, task!.taskId, task!.operation,
+          `Approve mailbox operation ${task!.operation} before it enters the shared mutation lane.`);
+        if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        return await withMutationLock(() => execute(issue.number, task!, true));
+      }
       return await execute(issue.number, task!);
     };
-    const result: unknown = task.operation === "assignment.execute"
-      ? await executeTask()
-      : isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    const result: unknown = await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
