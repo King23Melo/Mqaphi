@@ -70,8 +70,8 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review") throw new Error("Resolve applies only to failed or invalidated assignments.");
-  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
-  return transitionAssignment(record, { state: "reopened-ready-to-resume", leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string): DurableAssignment[] {
