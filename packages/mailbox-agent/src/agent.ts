@@ -5,7 +5,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -241,8 +241,9 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
     executionModel: "sequential; explicit instructions only; no autonomous step generation"
   });
 
-  for (let index = 0; index < steps.length; index++) {
-    const step = steps[index]!;
+  let failedStep: string | undefined;
+  let failureMessage: string | undefined;
+  const failedIndex = await runSequentially(steps, async (step, index) => {
     await postComment(issueNumber, `bridge-step-started:${task.taskId}:${step.id}`, {
       status: "started", step: index + 1, totalSteps: steps.length,
       instruction: step.instruction, operation: step.operation
@@ -255,8 +256,6 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       } as ReturnType<typeof parseTask>;
       let result: unknown;
       if (isMutating(childTask.operation)) {
-        // Obtain human approval before entering the shared mutation lane. This lets
-        // other assignments request approval or continue read-only work independently.
         const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} Operation: ${childTask.operation}.`);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
@@ -271,16 +270,21 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
+      return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown step failure.";
+      failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
+      failedStep = step.id;
       await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: message
+        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
-      return {
-        status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
-        failedStep: step.id, error: message, completed
-      };
+      return false;
     }
+  });
+  if (failedIndex >= 0) {
+    return {
+      status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
+      failedStep, error: failureMessage, completed
+    };
   }
 
   const report = {
