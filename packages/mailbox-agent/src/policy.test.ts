@@ -161,3 +161,27 @@ test("restore rejects malformed metadata fields and invalid SHA-256 before touch
     await rm(root, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
   }
 });
+
+
+test("restore rolls back atomically when audit persistence fails after replacement", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-failure-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-root-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const originalHash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", originalHash);
+    await rm(path.join(audit, "TheBridge", "audit.jsonl"));
+    await mkdir(path.join(audit, "TheBridge", "audit.jsonl"));
+    await assert.rejects(
+      restoreWorkspaceBackup(root, created.backupId),
+      /did not commit.*atomically restored and verified/
+    );
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
