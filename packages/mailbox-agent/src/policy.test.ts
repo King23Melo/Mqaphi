@@ -250,6 +250,26 @@ test("restore rejects traversal and symlink escapes recorded in backup metadata"
   }
 });
 
+test("restore rejects invalid UTF-8 backup metadata before parsing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-invalid-metadata-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-invalid-metadata-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    await writeFile(metadataPath, Buffer.from([0xc3, 0x28]));
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /Unknown backup ID/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
+
 test("restore rejects malformed metadata fields and invalid SHA-256 before touching the target", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-meta-"));
   const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-audit-"));
