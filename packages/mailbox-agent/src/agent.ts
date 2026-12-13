@@ -5,6 +5,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -14,7 +15,7 @@ const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
 const token = process.env.GITHUB_TOKEN;
 const pollMs = Math.max(30_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000));
 const maxResultChars = 48_000;
-const pendingApprovals = new Map<string, (approved: boolean) => void>();
+const pendingApprovals = new ApprovalRegistry();
 const processed = new Set<number>();
 let etag: string | undefined;
 let stopping = false;
@@ -29,11 +30,7 @@ input.on("line", line => {
   try {
     const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean };
     if (message.type === "approval_response" && message.approvalId) {
-      const resolve = pendingApprovals.get(message.approvalId);
-      if (resolve) {
-        pendingApprovals.delete(message.approvalId);
-        resolve(message.approved === true);
-      }
+      pendingApprovals.resolve(message.approvalId, message.approved === true);
     }
   } catch { /* Ignore malformed local IPC messages. */ }
 });
@@ -90,16 +87,7 @@ async function updateLabels(issue: any, state: "complete" | "failed") {
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
   process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
-  return await new Promise<boolean>(resolve => {
-    const timeout = setTimeout(() => {
-      pendingApprovals.delete(approvalId);
-      resolve(false);
-    }, 5 * 60_000);
-    pendingApprovals.set(approvalId, value => {
-      clearTimeout(timeout);
-      resolve(value);
-    });
-  });
+  return await pendingApprovals.request(approvalId, 5 * 60_000);
 }
 
 async function runGit(args: string[], timeout = 30_000): Promise<string> {
@@ -107,7 +95,7 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (stdout + (stderr ? "\n" + stderr : "")).slice(0, maxResultChars);
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) {
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false) {
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -178,7 +166,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (!packageJson.scripts || typeof packageJson.scripts[script] !== "string") {
         throw new Error(`The selected workspace package.json does not define the ${script} script.`);
       }
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
@@ -192,7 +180,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     }
     case "workspace.write": {
       if (typeof a.path !== "string" || typeof a.content !== "string" || typeof a.expectedSha256 !== "string") throw new Error("path, content and expectedSha256 are required.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Replace ${a.path} after verifying the current SHA-256.`);
       if (!approved) throw new Error("Local user denied or did not approve the file change.");
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
     }
@@ -211,7 +199,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
     case "git.create_branch": {
       const name = a.name;
       if (typeof name !== "string" || !/^[A-Za-z0-9._/-]{1,100}$/.test(name) || name.startsWith("-") || name.includes("..") || name.endsWith("/")) throw new Error("Invalid branch name.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Create local Git branch ${name}.`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Create local Git branch ${name}.`);
       if (!approved) throw new Error("Local user denied or did not approve branch creation.");
       return { output: await runGit(["switch", "-c", name]) };
     }
@@ -221,7 +209,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 50 || !paths.every(p => typeof p === "string") ||
           typeof message !== "string" || !message.trim() || message.length > 200) throw new Error("A bounded path list and commit message are required.");
       for (const p of paths as string[]) { assertSafeRelativePath(p); await resolveWorkspaceFile(workspace!, p); }
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
       if (!approved) throw new Error("Local user denied or did not approve the commit.");
       await runGit(["add", "--", ...(paths as string[])]);
       return { output: await runGit(["commit", "-m", message]) };
@@ -233,7 +221,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
       if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
       const branch = (await runGit(["branch", "--show-current"])).trim();
       if (!branch || branch === "main" || branch === "master" || branch === "production") throw new Error("Push from protected branch is blocked.");
-      const approved = await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
       return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
     }
@@ -253,8 +241,9 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
     executionModel: "sequential; explicit instructions only; no autonomous step generation"
   });
 
-  for (let index = 0; index < steps.length; index++) {
-    const step = steps[index]!;
+  let failedStep: string | undefined;
+  let failureMessage: string | undefined;
+  const failedIndex = await runSequentially(steps, async (step, index) => {
     await postComment(issueNumber, `bridge-step-started:${task.taskId}:${step.id}`, {
       status: "started", step: index + 1, totalSteps: steps.length,
       instruction: step.instruction, operation: step.operation
@@ -265,7 +254,15 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      const result = await execute(issueNumber, childTask);
+      let result: unknown;
+      if (isMutating(childTask.operation)) {
+        const approved = await approval(issueNumber, childTask.taskId, childTask.operation,
+          `Assignment step ${step.id}: ${step.instruction} ${approvalDetails(childTask)} `);
+        if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        result = await withMutationLock(() => execute(issueNumber, childTask, true));
+      } else {
+        result = await execute(issueNumber, childTask);
+      }
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
@@ -273,16 +270,21 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
       await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
+      return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown step failure.";
+      failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
+      failedStep = step.id;
       await postComment(issueNumber, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: message
+        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
-      return {
-        status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
-        failedStep: step.id, error: message, completed
-      };
+      return false;
     }
+  });
+  if (failedIndex >= 0) {
+    return {
+      status: "failed", objective, totalSteps: steps.length, completedSteps: completed.length,
+      failedStep, error: failureMessage, completed
+    };
   }
 
   const report = {
@@ -294,24 +296,35 @@ async function runAssignment(issueNumber: number, task: ReturnType<typeof parseT
 }
 
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
+const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
 const activeTasks = new Map<number, Promise<void>>();
-let mutationQueue: Promise<void> = Promise.resolve();
+const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
+const assignmentReleases = new Map<number, () => void>();
+const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
-  // Hold the exclusive lane for the entire parent assignment so its steps cannot interleave
-  // with other writes, validations or Git mutations.
-  return operation === "assignment.execute" || operation === "workspace.validate" ||
-    operation === "workspace.write" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
 }
 
-async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
-  const previous = mutationQueue;
-  let release!: () => void;
-  mutationQueue = new Promise<void>(resolve => { release = resolve; });
-  await previous;
-  try { return await work(); }
-  finally { release(); }
+function approvalDetails(task: ReturnType<typeof parseTask>): string {
+  const a = task.args;
+  switch (task.operation) {
+    case "workspace.validate":
+      return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
+    case "workspace.write":
+      return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+    case "git.create_branch":
+      return `Create local Git branch ${String(a.name)}.`;
+    case "git.commit":
+      return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
+    case "git.push":
+      return `Push the current branch to configured origin ${process.env.BRIDGE_ALLOWED_GIT_REMOTE || "(no allowed remote configured)"}.`;
+    default:
+      return `Approve mailbox operation ${task.operation}.`;
+  }
 }
+
+async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return mutationLock.run(work); }
 
 async function processIssue(issue: any): Promise<void> {
   let task: ReturnType<typeof parseTask> | undefined;
@@ -330,9 +343,16 @@ async function processIssue(issue: any): Promise<void> {
     await postComment(issue.number, `bridge-started:${task.taskId}`, { status: "started", operation: task.operation });
     const executeTask: () => Promise<unknown> = async () => {
       if (task!.operation === "assignment.execute") return await runAssignment(issue.number, task!);
+      if (isMutating(task!.operation)) {
+        // Never hold the global mutation lane while waiting for human approval.
+        const approved = await approval(issue.number, task!.taskId, task!.operation,
+          approvalDetails(task!));
+        if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        return await withMutationLock(() => execute(issue.number, task!, true));
+      }
       return await execute(issue.number, task!);
     };
-    const result: unknown = isMutating(task.operation) ? await withMutationLock(executeTask) : await executeTask();
+    const result: unknown = await executeTask();
     const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
@@ -362,19 +382,29 @@ async function poll() {
   const issues = await response.json() as any[];
   for (const issue of issues) {
     if (stopping) break;
-    if (activeTasks.size >= maxConcurrentTasks) {
+    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
+    let isAssignment = false;
+    try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
+    catch { /* Invalid tasks are still picked up and reported as failures. */ }
+    if (activeTasks.size >= maxConcurrentTasks || (isAssignment && assignmentSlots.size >= maxConcurrentAssignments)) {
       // Do not retain this response ETag: queued issues still need polling after slots free.
       etag = undefined;
-      break;
+      continue;
     }
-    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
       console.error(`Skipping issue #${issue.number}: unapproved author.`);
       processed.add(issue.number);
       continue;
     }
+    const releaseAssignment = isAssignment ? assignmentSlots.acquire() : undefined;
+    if (isAssignment && !releaseAssignment) { etag = undefined; continue; }
     processed.add(issue.number);
-    const taskPromise = processIssue(issue).finally(() => activeTasks.delete(issue.number));
+    if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
+    const taskPromise = processIssue(issue).finally(() => {
+      activeTasks.delete(issue.number);
+      assignmentReleases.get(issue.number)?.();
+      assignmentReleases.delete(issue.number);
+    });
     activeTasks.set(issue.number, taskPromise);
   }
 }

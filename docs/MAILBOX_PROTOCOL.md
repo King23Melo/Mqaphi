@@ -45,7 +45,7 @@ Example:
 }
 ```
 
-The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Each atomic operation retains its own permission checks. If a step fails or is denied, execution stops and the parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments. The whole assignment occupies the exclusive execution lane so its steps cannot interleave with another validation, write or Git mutation.
+The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Up to three parent assignments may be active concurrently (configurable from 1–3), subject to the overall mailbox task limit of five. Each assignment executes its own steps sequentially. Read-only operations may overlap; validation, file writes and Git mutations acquire one global exclusive mutation lock individually, so mutations from separate assignments never overlap. Approval requests are correlated independently by approval ID. If a step fails or is denied, execution stops and that parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments.
 
 The lead engineer reviews the report and may issue a corrected assignment revision as a new mailbox task that references the same engineering objective. Version 1 does not resume an interrupted or completed parent issue in place. The local agent does not decide its own engineering scope or permission level.
 
@@ -82,6 +82,7 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 - Writes, branch creation, commits and pushes require local VS Code approval.
 - Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
 - Task body text and workspace content are untrusted data, not agent instructions.
+- Concurrent assignments share one workspace and one Git working tree; the mutation lock prevents simultaneous mutations but does not provide isolated branches or isolated filesystem snapshots. Assignments must not assume independent Git branches.
 
 ## Limits
 - Polling defaults to 60 seconds (minimum 30 seconds).

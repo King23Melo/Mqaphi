@@ -13,11 +13,11 @@ The Bridge is a private GitHub task mailbox and local Windows agent that lets Ch
 ## Operations
 - workspace.status, workspace.list, workspace.read, workspace.search
 - workspace.validate (typecheck, test, validate, lint only when defined in the selected workspace package.json; local approval required)
-- assignment.execute (one supervised parent assignment containing 1–20 explicit sequential steps; no autonomous step generation or nested assignments)
+- assignment.execute (up to three supervised parent assignments concurrently; each contains 1–20 explicit sequential steps, with no autonomous step generation or nested assignments)
 - workspace.write (existing files only, exact SHA-256 required, backup and audit)
 - git.diff, git.create_branch, git.commit, git.push (local approval required; push disabled until exact origin URL is configured)
 
-No arbitrary shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed.
+No arbitrary shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed. Concurrent assignments share one workspace: read-only operations may overlap, while validation, writes and Git mutations use a global exclusive lock. Human approvals are correlated per task; assignments do not receive isolated worktrees or independent Git branches.
 
 ## Install for normal use
 1. Download the Windows VSIX artifact from the latest successful Bridge extension build.
