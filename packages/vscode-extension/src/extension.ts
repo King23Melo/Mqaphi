@@ -5,157 +5,154 @@ import path from "node:path";
 import fs from "node:fs";
 
 const execFileAsync = promisify(execFile);
-const SECRET_KEY = "theBridge.controlPlaneApiKey";
-const PROFILE = "bridge-local";
-let tunnelProcess: ChildProcess | undefined;
+const TOKEN_KEY = "theBridge.githubMailboxToken";
+let agentProcess: ChildProcess | undefined;
 let output: vscode.OutputChannel;
-let tunnelHealthy = false;
+let stdoutBuffer = "";
 
 function workspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-function redact(value: string): string {
-  return value.replace(/(sk-[A-Za-z0-9_-]{12,})/g, "[REDACTED]")
-    .replace(/(CONTROL_PLANE_API_KEY\s*[=:]\s*)[^\s]+/gi, "$1[REDACTED]");
-}
-
-function getConfig() {
-  const config = vscode.workspace.getConfiguration("theBridge");
+function config() {
+  const c = vscode.workspace.getConfiguration("theBridge");
   return {
-    installationPath: config.get<string>("installationPath", ""),
-    tunnelClientPath: config.get<string>("tunnelClientPath", "tunnel-client"),
-    tunnelId: config.get<string>("tunnelId", "")
+    installationPath: c.get<string>("installationPath", ""),
+    mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/chatgpt-vscode-bridge"),
+    mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
+    pollInterval: c.get<number>("pollIntervalSeconds", 60),
+    allowedGitRemote: c.get<string>("allowedGitRemote", "")
   };
 }
 
-async function configureTunnel(context: vscode.ExtensionContext): Promise<void> {
-  const current = getConfig();
-  const tunnelId = await vscode.window.showInputBox({
-    title: "The Bridge — Secure MCP Tunnel",
-    prompt: "Enter the tunnel ID created in OpenAI Platform. This is an identifier, not the runtime key.",
-    value: current.tunnelId,
-    ignoreFocusOut: true
-  });
-  if (!tunnelId?.trim()) return;
-  if (!/^tunnel_[A-Za-z0-9_-]{8,}$/.test(tunnelId.trim())) {
-    vscode.window.showErrorMessage("The tunnel ID format is invalid.");
-    return;
-  }
-  const key = await vscode.window.showInputBox({
-    title: "The Bridge — Runtime credential",
-    prompt: "Enter the CONTROL_PLANE_API_KEY locally. It will be stored in VS Code SecretStorage, not settings or source control.",
-    password: true,
-    ignoreFocusOut: true
-  });
-  if (!key?.trim()) return;
-  const clientPath = await vscode.window.showInputBox({
-    title: "The Bridge — tunnel-client executable",
-    prompt: "Enter tunnel-client or the full path to tunnel-client.exe.",
-    value: current.tunnelClientPath,
-    ignoreFocusOut: true
-  });
-  if (!clientPath?.trim()) return;
-
-  await vscode.workspace.getConfiguration("theBridge").update("tunnelId", tunnelId.trim(), vscode.ConfigurationTarget.Global);
-  await vscode.workspace.getConfiguration("theBridge").update("tunnelClientPath", clientPath.trim(), vscode.ConfigurationTarget.Global);
-  await context.secrets.store(SECRET_KEY, key.trim());
-  vscode.window.showInformationMessage("Tunnel settings and runtime key saved locally. The key is stored in VS Code SecretStorage.");
+async function validateToken(token: string, repo: string): Promise<string> {
+  const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  const userResponse = await fetch("https://api.github.com/user", { headers, signal: AbortSignal.timeout(15000) });
+  if (!userResponse.ok) throw new Error("GitHub authentication failed. Check the token or VS Code sign-in.");
+  const user = await userResponse.json() as { login?: string };
+  const repoResponse = await fetch("https://api.github.com/repos/" + repo, { headers, signal: AbortSignal.timeout(15000) });
+  if (!repoResponse.ok) throw new Error("The connected GitHub account cannot access the private Bridge mailbox repository.");
+  const issuesResponse = await fetch("https://api.github.com/repos/" + repo + "/issues?state=open&per_page=1", { headers, signal: AbortSignal.timeout(15000) });
+  if (!issuesResponse.ok) throw new Error("The GitHub token cannot read mailbox issues. Grant Issues read/write access to this repository.");
+  return user.login ?? "unknown";
 }
 
-async function startTunnel(context: vscode.ExtensionContext, withWrites = false): Promise<void> {
-  if (tunnelProcess && tunnelProcess.exitCode === null) {
-    vscode.window.showInformationMessage("The Bridge tunnel-client is already running.");
+async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
+  const settings = config();
+  if (!settings.mailboxRepo.includes("/")) {
+    vscode.window.showErrorMessage("Mailbox repository must use owner/repository format.");
+    return;
+  }
+  let token: string | undefined;
+  let source = "VS Code GitHub sign-in";
+  try {
+    const session = await vscode.authentication.getSession("github", ["repo"], { createIfNone: true });
+    token = session.accessToken;
+  } catch {
+    source = "fine-grained personal access token";
+  }
+  if (!token) {
+    token = await vscode.window.showInputBox({
+      title: "The Bridge — GitHub mailbox access",
+      prompt: "Enter a fine-grained GitHub token stored only in VS Code SecretStorage. Grant this private repository Issues: Read and write.",
+      password: true,
+      ignoreFocusOut: true
+    });
+  }
+  if (!token?.trim()) return;
+  try {
+    const login = await validateToken(token.trim(), settings.mailboxRepo);
+    await context.secrets.store(TOKEN_KEY, token.trim());
+    vscode.window.showInformationMessage(`GitHub mailbox connected as ${login} using ${source}.`);
+  } catch (error) {
+    vscode.window.showErrorMessage(error instanceof Error ? error.message : "GitHub mailbox validation failed.");
+  }
+}
+
+function handleAgentMessage(line: string): void {
+  try {
+    const message = JSON.parse(line) as { type?: string; approvalId?: string; issueNumber?: number; taskId?: string; action?: string; details?: string };
+    if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
+    const child = agentProcess;
+    void vscode.window.showWarningMessage(
+      `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 350)}`,
+      { modal: true },
+      "Approve",
+      "Reject"
+    ).then(choice => {
+      child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: message.approvalId, approved: choice === "Approve" }) + "\n");
+    });
+  } catch {
+    output.appendLine("Ignored malformed local agent event.");
+  }
+}
+
+async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
+  if (agentProcess && agentProcess.exitCode === null) {
+    vscode.window.showInformationMessage("The Bridge mailbox agent is already running.");
     return;
   }
   const workspace = workspaceRoot();
-  const config = getConfig();
+  const settings = config();
+  const token = await context.secrets.get(TOKEN_KEY);
   if (!workspace) {
-    vscode.window.showWarningMessage("Open the project workspace that ChatGPT should access.");
+    vscode.window.showWarningMessage("Open the project folder that ChatGPT should work in.");
     return;
   }
-  if (!config.installationPath || !fs.existsSync(path.join(config.installationPath, "package.json"))) {
-    vscode.window.showErrorMessage("Set The Bridge installation path first.");
+  if (!settings.installationPath || !fs.existsSync(path.join(settings.installationPath, "package.json"))) {
+    vscode.window.showErrorMessage("Run The Bridge: Set Installation Path and select the Bridge repository.");
     return;
   }
-  if (!config.tunnelId) {
-    vscode.window.showWarningMessage("Configure the Secure MCP Tunnel ID and runtime key first.");
+  if (!token) {
+    vscode.window.showWarningMessage("Connect the GitHub mailbox first.");
     return;
   }
-  const apiKey = await context.secrets.get(SECRET_KEY);
-  if (!apiKey) {
-    vscode.window.showWarningMessage("Configure the Secure MCP Tunnel runtime key first.");
-    return;
-  }
-  if (withWrites) {
-    const choice = await vscode.window.showWarningMessage(
-      "Enable file replacement tools for this workspace? ChatGPT must also ask for approval on every write. Protected files remain blocked.",
-      { modal: true },
-      "Enable for this session"
-    );
-    if (choice !== "Enable for this session") return;
-  }
-
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
-    CONTROL_PLANE_API_KEY: apiKey,
+    GITHUB_TOKEN: token,
     BRIDGE_WORKSPACE_ROOT: workspace,
-    BRIDGE_ALLOW_WRITES: withWrites ? "true" : "false"
+    BRIDGE_MAILBOX_REPO: settings.mailboxRepo,
+    BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
+    BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
+    BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote
   };
-  const client = config.tunnelClientPath;
-  output.appendLine(`Preparing Secure MCP Tunnel for workspace: ${workspace}`);
-  try {
-    await execFileAsync(client, [
-      "init", "--sample", "sample_mcp_stdio_local", "--profile", PROFILE,
-      "--tunnel-id", config.tunnelId,
-      "--mcp-command", "npm run start --workspace=@the-bridge/server"
-    ], { cwd: config.installationPath, env, windowsHide: true, timeout: 30_000 });
-    const doctor = await execFileAsync(client, ["doctor", "--profile", PROFILE, "--explain"], {
-      cwd: config.installationPath, env, windowsHide: true, timeout: 60_000, maxBuffer: 2 * 1024 * 1024
-    });
-    output.appendLine(redact(doctor.stdout));
-    if (doctor.stderr) output.appendLine(redact(doctor.stderr));
-  } catch (error) {
-    const e = error as { message?: string; stdout?: string; stderr?: string };
-    output.appendLine(redact(e.stdout ?? ""));
-    output.appendLine(redact(e.stderr ?? ""));
-    vscode.window.showErrorMessage("Secure MCP Tunnel setup/doctor failed. See The Bridge output channel.");
-    return;
-  }
-
-  tunnelProcess = spawn(client, ["run", "--profile", PROFILE], {
-    cwd: config.installationPath,
+  output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
+  agentProcess = spawn(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "start", "--workspace=@the-bridge/mailbox-agent"], {
+    cwd: settings.installationPath,
     env,
     windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["pipe", "pipe", "pipe"]
   });
-  tunnelProcess.stdout?.on("data", chunk => output.append(redact(chunk.toString())));
-  tunnelProcess.stderr?.on("data", chunk => output.append(redact(chunk.toString())));
-  tunnelProcess.on("error", error => output.appendLine(`tunnel-client process error: ${redact(error.message)}`));
-  tunnelProcess.on("exit", (code, signal) => {
-    output.appendLine(`tunnel-client exited (code=${code ?? "null"}, signal=${signal ?? "none"}).`);
-    tunnelProcess = undefined;
-    tunnelHealthy = false;
+  agentProcess.stdout?.on("data", chunk => {
+    stdoutBuffer += chunk.toString();
+    const lines = stdoutBuffer.split(/\r?\n/);
+    stdoutBuffer = lines.pop() ?? "";
+    for (const line of lines) if (line.trim()) handleAgentMessage(line);
   });
-  await new Promise(resolve => setTimeout(resolve, 1200));
-  if (!tunnelProcess || tunnelProcess.exitCode !== null) {
-    vscode.window.showErrorMessage("tunnel-client did not stay running. Check The Bridge output channel.");
+  agentProcess.stderr?.on("data", chunk => output.appendLine(chunk.toString().trimEnd()));
+  agentProcess.on("error", error => output.appendLine(`Mailbox agent process error: ${error.message}`));
+  agentProcess.on("exit", (code, signal) => {
+    output.appendLine(`Mailbox agent exited (code=${code ?? "null"}, signal=${signal ?? "none"}).`);
+    agentProcess = undefined;
+    stdoutBuffer = "";
+  });
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  if (!agentProcess || agentProcess.exitCode !== null) {
+    vscode.window.showErrorMessage("Mailbox agent did not stay running. Check The Bridge output channel.");
     return;
   }
-  tunnelHealthy = true;
-  vscode.window.showInformationMessage(`The Bridge tunnel-client is running. Writes are ${withWrites ? "enabled for this session" : "disabled"}.`);
+  vscode.window.showInformationMessage("The Bridge mailbox agent is running. ChatGPT tasks will be picked up from the private GitHub repository.");
 }
 
-async function stopTunnel(): Promise<void> {
-  if (!tunnelProcess) {
-    vscode.window.showInformationMessage("The Bridge tunnel-client is not running.");
+async function stopMailbox(): Promise<void> {
+  if (!agentProcess) {
+    vscode.window.showInformationMessage("The Bridge mailbox agent is not running.");
     return;
   }
-  const child = tunnelProcess;
-  tunnelProcess = undefined;
-  tunnelHealthy = false;
+  const child = agentProcess;
+  agentProcess = undefined;
   child.kill();
-  output.appendLine("Tunnel stop requested.");
+  output.appendLine("Mailbox agent stop requested.");
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -169,19 +166,17 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showInformationMessage("The Bridge installation path has been saved.");
       }
     }),
-    vscode.commands.registerCommand("theBridge.configureTunnel", () => configureTunnel(context)),
-    vscode.commands.registerCommand("theBridge.startTunnel", () => startTunnel(context, false)),
-    vscode.commands.registerCommand("theBridge.startTunnelWithWrites", () => startTunnel(context, true)),
-    vscode.commands.registerCommand("theBridge.stopTunnel", stopTunnel),
+    vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
+    vscode.commands.registerCommand("theBridge.startMailbox", () => startMailbox(context)),
+    vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
     vscode.commands.registerCommand("theBridge.showStatus", () => {
       output.show(true);
-      vscode.window.showInformationMessage(`The Bridge tunnel-client: ${tunnelHealthy ? "running (process active)" : "stopped"}; workspace: ${workspaceRoot() ?? "not open"}`);
+      vscode.window.showInformationMessage(`The Bridge mailbox agent: ${agentProcess ? "running" : "stopped"}; workspace: ${workspaceRoot() ?? "not open"}`);
     })
   );
 }
 
 export function deactivate(): void {
-  tunnelProcess?.kill();
-  tunnelProcess = undefined;
-  tunnelHealthy = false;
+  agentProcess?.kill();
+  agentProcess = undefined;
 }

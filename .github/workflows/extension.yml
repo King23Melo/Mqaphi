@@ -1,10 +1,11 @@
 name: VS Code Extension
 on:
   push:
-    branches: ['wp3/**']
+    branches: ['wp4/**']
   pull_request:
     paths:
       - 'packages/vscode-extension/**'
+      - 'packages/mailbox-agent/**'
       - 'package.json'
       - 'tsconfig.base.json'
       - '.github/workflows/extension.yml'
@@ -23,6 +24,7 @@ jobs:
         with:
           node-version: 24
       - run: npm install --no-audit --no-fund
+      - run: npm run validate
       - run: npm run build --workspace=the-bridge-vscode
       - run: npm run package --workspace=the-bridge-vscode
       - uses: actions/upload-artifact@v4
