@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, ApprovalRegistry } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -65,7 +65,6 @@ test("a failed assignment does not cancel another assignment's work", async () =
 });
 
 test("approval responses resolve only the matching concurrent request", async () => {
-  const { ApprovalRegistry } = await import("./concurrency.js");
   const approvals = new ApprovalRegistry();
   const first = approvals.request("approval-A", 5_000);
   const second = approvals.request("approval-B", 5_000);
@@ -88,4 +87,31 @@ test("approval timeout denies and removes only its own pending request", async (
   assert.equal(approvals.size, 1);
   assert.equal(approvals.resolve("pending-B", true), true);
   assert.equal(await stillPending, true);
+});
+
+
+test("assignment steps execute sequentially and preserve declared order", async () => {
+  const order: string[] = [];
+  const stoppedAt = await runSequentially(["inspect", "validate", "report"], async step => {
+    order.push(`start:${step}`);
+    await new Promise(resolve => setImmediate(resolve));
+    order.push(`end:${step}`);
+    return true;
+  });
+  assert.equal(stoppedAt, -1);
+  assert.deepEqual(order, [
+    "start:inspect", "end:inspect",
+    "start:validate", "end:validate",
+    "start:report", "end:report"
+  ]);
+});
+
+test("assignment stops after the first failed step and never starts later steps", async () => {
+  const order: string[] = [];
+  const stoppedAt = await runSequentially(["first", "fails", "must-not-run"], async step => {
+    order.push(step);
+    return step !== "fails";
+  });
+  assert.equal(stoppedAt, 1);
+  assert.deepEqual(order, ["first", "fails"]);
 });
