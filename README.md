@@ -29,8 +29,9 @@ Requirements: Windows 10/11, VS Code, Git, Node.js 22+, npm 10+.
 3. Install the generated VSIX from packages/vscode-extension.
 4. Open the project workspace ChatGPT should work in.
 5. Run The Bridge: Set Installation Path and select this Bridge repository.
-6. Run The Bridge: Connect GitHub Mailbox. Use VS Code GitHub sign-in or a fine-grained token with Issues read/write for this private repository only. The token is stored in VS Code SecretStorage.
-7. Run The Bridge: Start Mailbox Agent.
+6. Create a fine-grained GitHub token restricted to this repository only, with Issues read/write and Metadata read-only. No Contents or Actions permission is needed.
+7. Run The Bridge: Connect GitHub Mailbox and enter the token in the local password prompt. It is stored in VS Code SecretStorage.
+8. Run The Bridge: Start Mailbox Agent.
 
 See docs/WINDOWS_SETUP.md and docs/MAILBOX_PROTOCOL.md.
 

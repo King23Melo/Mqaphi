@@ -17,15 +17,22 @@ npm run package --workspace=the-bridge-vscode
 
 Install the VSIX generated under packages/vscode-extension using VS Code: Extensions view > ... > Install from VSIX.
 
+## Create a narrowly scoped GitHub token
+In GitHub, create a fine-grained personal access token:
+- Resource owner: the owner of the Bridge repository.
+- Repository access: Only select repositories → chatgpt-vscode-bridge.
+- Repository permissions: Issues = Read and write; Metadata = Read-only.
+- Do not grant Contents, Actions, Administration, or access to the Arvelo repository.
+
+The token is only for the task mailbox. Local file access and Git operations use the Windows workspace and its existing Git credential manager.
+
 ## Configure the local agent
 1. Open the Arvelo Account B testing folder in VS Code.
 2. Run **The Bridge: Set Installation Path** and select the local Bridge repository folder.
 3. Run **The Bridge: Connect GitHub Mailbox**.
-4. Prefer VS Code's GitHub sign-in. If that is unavailable, enter a fine-grained GitHub token in the password prompt. Grant only the private Bridge repository's Issues: Read and write permission. Do not paste the token into ChatGPT or save it in a project file.
+4. Enter the fine-grained token in the password prompt. It is stored in VS Code SecretStorage, never in ChatGPT or a project file.
 5. Run **The Bridge: Start Mailbox Agent**.
 6. Keep VS Code and the agent running while ChatGPT sends tasks.
-
-The token is held in VS Code SecretStorage and passed to the child process through its environment. It is never written to Git or logged.
 
 ## How ChatGPT sends work
 ChatGPT creates an issue in the private Bridge repository with the bridge-task label and the documented JSON envelope. The local agent checks the issue author against the configured mailbox actor, validates the operation and executes only supported operations inside the currently opened workspace. Results are posted as issue comments.
