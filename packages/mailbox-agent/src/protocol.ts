@@ -18,6 +18,9 @@ function validateAssignment(args: Record<string, unknown>): void {
       !args.guidelines.every(item => typeof item === "string" && item.trim().length > 0 && item.length <= 1000)) {
     throw new Error("Assignments require 1–20 explicit guidelines, each no longer than 1000 characters.");
   }
+  if (args.assignmentId !== undefined && (typeof args.assignmentId !== "string" || !/^[A-Za-z0-9._-]{1,80}$/.test(args.assignmentId))) {
+    throw new Error("Assignment ID must be a valid 1–80 character identifier.");
+  }
   if (args.dependsOn !== undefined && (!Array.isArray(args.dependsOn) || args.dependsOn.length > 50 ||
       !args.dependsOn.every(id => typeof id === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(id)) ||
       new Set(args.dependsOn).size !== args.dependsOn.length)) {
