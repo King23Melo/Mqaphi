@@ -235,12 +235,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>) 
   }
 }
 
-const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
+const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
 const activeTasks = new Map<number, Promise<void>>();
 let mutationQueue: Promise<void> = Promise.resolve();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.write" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.write" || operation.startsWith("git.");
 }
 
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> {
