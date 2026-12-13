@@ -6,6 +6,7 @@ import path from "node:path";
 import { readWorkspaceFile, replaceWorkspaceFile, assertSafeRelativePath, resolveWorkspaceFile } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
+import { parseGitNameOnlyResult } from "./git-output.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -90,9 +91,14 @@ async function approval(issueNumber: number, taskId: string, action: string, det
   return await pendingApprovals.request(approvalId, 5 * 60_000);
 }
 
-async function runGit(args: string[], timeout = 30_000): Promise<string> {
+async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
   const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
-  return (stdout + (stderr ? "\n" + stderr : "")).slice(0, maxResultChars);
+  return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+}
+
+async function runGit(args: string[], timeout = 30_000): Promise<string> {
+  const result = await runGitResult(args, timeout);
+  return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false) {
@@ -185,7 +191,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return await replaceWorkspaceFile(workspace!, a.path, a.content, a.expectedSha256);
     }
     case "git.diff": {
-      const names = (await runGit(["diff", "--name-only", "--"])).split(/\r?\n/).filter(Boolean);
+      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
+      const names = nameResult.files;
       const safeNames = names.filter(name => {
         try { assertSafeRelativePath(name); return true; } catch { return false; }
       });
@@ -194,7 +201,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         chunks.push(await runGit(["diff", "--no-ext-diff", "--", name]));
         if (chunks.join("\n").length > maxResultChars) break;
       }
-      return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length };
+      return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.diagnostics };
     }
     case "git.create_branch": {
       const name = a.name;
