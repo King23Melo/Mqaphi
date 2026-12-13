@@ -188,7 +188,7 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   const canonicalRoot = await realpath(root);
   const metaPath = path.join(backupRoot(), backupId + ".json");
   let metadata: BackupMetadata;
-  try { metadata = JSON.parse((await readBoundedFile(metaPath, MAX_BACKUP_METADATA_BYTES, "Backup metadata")).toString("utf8")) as BackupMetadata; }
+  try { const metadataBytes = await readBoundedFile(metaPath, MAX_BACKUP_METADATA_BYTES, "Backup metadata"); assertUtf8Text(metadataBytes, "Backup metadata"); metadata = JSON.parse(metadataBytes.toString("utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
   if (!metadata || typeof metadata !== "object" || metadata.schemaVersion !== 1 ||
       metadata.backupId !== backupId || typeof metadata.workspacePath !== "string" || !metadata.workspacePath ||
