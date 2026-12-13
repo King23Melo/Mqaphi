@@ -90,10 +90,21 @@ const STATE_MARKER = "bridge-assignment-state:v1";
 const stateCache = new Map<string, DurableAssignment>();
 const handledLeadCommands = new Set<number>();
 
+async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
+  const all: any[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const batch = await github<any[]>(`/repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${page}`);
+    all.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return all;
+}
+
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
-  const comments = await github<any[]>(`/repos/${repo}/issues/${issueNumber}/comments?per_page=100`);
+  const comments = await fetchAllIssueComments(issueNumber);
   let latest: DurableAssignment | undefined;
   for (const comment of comments) {
+    if (!isAuthorizedActor(comment.user?.login, allowedActor)) continue;
     const body = String(comment.body ?? "");
     const markerText = "<!-- bridge-assignment-state:v1 -->";
     const markerIndex = body.indexOf(markerText);
@@ -136,7 +147,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
 async function applyLeadEngineerCommands(issues: any[], records: DurableAssignment[]): Promise<DurableAssignment[]> {
   const byId = new Map(records.map(record => [record.assignmentId, record]));
   for (const issue of issues) {
-    const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments?per_page=100`);
+    const comments = await fetchAllIssueComments(issue.number);
     for (const comment of comments) {
       if (handledLeadCommands.has(comment.id) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
       let command;
