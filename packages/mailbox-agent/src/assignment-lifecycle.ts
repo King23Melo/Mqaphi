@@ -83,6 +83,25 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   return next;
 }
 
+/** Persist a completed in-flight step without undoing a concurrent Lead Engineer invalidation. */
+export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) || nextStepIndex < 1) {
+    throw new Error("Invalid assignment step checkpoint.");
+  }
+  const completedStepIds = record.completedStepIds.includes(stepId)
+    ? record.completedStepIds
+    : [...record.completedStepIds, stepId];
+  const invalidated = record.state === "invalidated-dependency-review" || record.state === "cancelled";
+  return transitionAssignment(record, {
+    state: invalidated ? record.state : "running",
+    slotHeld: invalidated ? record.slotHeld === true : true,
+    activeStepId: undefined,
+    failedStepId: undefined,
+    nextStepIndex,
+    completedStepIds
+  });
+}
+
 /** Fail closed when an assignment's issue identity or executable plan changes. */
 export function markAssignmentIntegrityFailure(record: DurableAssignment, reason: string): DurableAssignment {
   if (record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
