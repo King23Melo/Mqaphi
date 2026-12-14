@@ -432,6 +432,7 @@ test("replacement rolls back the target when audit persistence fails", async () 
 test("assignment preflight validates commit paths against earlier planned creates", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-commit-"));
   try {
+    await mkdir(path.join(root, "src"));
     await preflightAssignmentWorkspace(root, [
       { id: "create-source", operation: "workspace.create", args: { path: "src/new.ts", content: "export const value = 1;" } },
       { id: "commit-source", operation: "git.commit", args: { paths: ["src/new.ts"], message: "Add new source" } }
