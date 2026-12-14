@@ -121,7 +121,7 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
   const completedStepIds = record.completedStepIds.includes(stepId)
     ? record.completedStepIds
     : [...record.completedStepIds, stepId];
-  const stopped = record.state === "invalidated-dependency-review" || record.state === "cancelled" ||
+  const stopped = record.state === "invalidated-dependency-review" ||
     record.state === "failed-awaiting-resolution";
   return transitionAssignment(record, {
     state: stopped ? record.state : "running",
