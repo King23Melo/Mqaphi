@@ -445,11 +445,12 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
       completed.push({ id: step.id, operation: step.operation, result });
-      durable = transitionAssignment(durable, {
+      const checkpointed = transitionAssignment(durable, {
         state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined,
         nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id]
       });
-      await persistAssignmentState(issue, durable);
+      // Advance the in-memory checkpoint only after durable persistence succeeds.
+      durable = await persistAssignmentState(issue, checkpointed);
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
