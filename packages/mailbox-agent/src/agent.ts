@@ -641,16 +641,18 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     };
   }
 
-  // Rejection may arrive after the final step checkpoint but before the report.
-  // Revalidate durable state so an invalidated assignment is never reported as successful.
-  await assertAssignmentNotInvalidated(issue, task);
-
-  const report = {
-    status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
-    guidelinesApplied: guidelines, completed
-  };
-  await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
-  return report;
+  // Serialize the final lifecycle check and report with rejection propagation.
+  // Without holding the lock, rejection could land after the check but before the
+  // success report, producing a misleading completed report for invalidated work.
+  return await withMutationLock(async () => {
+    await assertAssignmentNotInvalidated(issue, task);
+    const report = {
+      status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
+      guidelinesApplied: guidelines, completed
+    };
+    await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
+    return report;
+  });
 }
 
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
