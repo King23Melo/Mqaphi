@@ -37,6 +37,8 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private pauseRule?: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void };
+  private pauseReached = false;
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -69,6 +71,16 @@ class AgentHarness {
     this.failedStateWrites.set(issueNumber, count);
   }
 
+  pauseComment(issueNumber: number, marker: string): () => void {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    this.pauseRule = { issueNumber, marker, wait, release };
+    this.pauseReached = false;
+    return release;
+  }
+
+  get isPauseReached(): boolean { return this.pauseReached; }
+
   get remainingStateWriteFailures(): number {
     return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
   }
@@ -100,6 +112,12 @@ class AgentHarness {
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
+        const pause = this.pauseRule;
+        if (pause && pause.issueNumber === number && commentBody.includes(pause.marker)) {
+          this.pauseReached = true;
+          await pause.wait;
+          if (this.pauseRule === pause) this.pauseRule = undefined;
+        }
         if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
           const failures = this.failedStateWrites.get(number) ?? 0;
           if (failures > 0) {
@@ -211,8 +229,11 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     assignmentId: "dependent-assignment",
     dependsOn: ["root-assignment"],
     objective: "Create a file only while prerequisite remains accepted",
-    guidelines: ["Respect prerequisite rejection"],
-    steps: [{ id: "create", instruction: "Create a test file", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }]
+    guidelines: ["Respect prerequisite rejection", "Do not begin a dependent mutation after prerequisite rejection"],
+    steps: [
+      { id: "inspect", instruction: "Inspect the isolated workspace before the dependent mutation", operation: "workspace.list", args: { directory: "." } },
+      { id: "create", instruction: "Create a test file only if the prerequisite remains accepted", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }
+    ]
   };
   const dependentTask = { taskId: "dependent-task", operation: "assignment.execute", args: dependentArgs };
   const rootIssue = makeIssue(703, taskBody(rootTask.taskId, rootTask.operation, rootArgs));
@@ -235,19 +256,24 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
   let stdout = "";
   try {
     await harness.start();
+    const releaseStepResult = harness.pauseComment(704, "<!-- bridge-step-result:dependent-task:inspect -->");
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
-    // Inject the transient write failure only after the dependent has initialized.
+    await waitFor(() => harness.isPauseReached, "dependent checkpoint before its mutation", 8_000, () => harness.diagnostics(child!));
+    // Inject the transient write failure only after the dependent has completed
+    // its read-only checkpoint but before it can begin the mutation step.
     harness.failNextDurableStateWrites(704, 1);
     harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
     await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
-    // Approve the already-pending mutation while durable propagation has
-    // failed once. The in-memory invalidation guard must still block the write.
-    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
-    assert.ok(approvalLine, "agent must publish a correlated approval request");
-    const approval = JSON.parse(approvalLine);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await waitFor(() => commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent durable invalidation after retry", 8_000, () => harness.diagnostics(child!));
+    // Release the paused result post. The next-step boundary must observe the
+    // durable/in-memory invalidation and prevent the scoped create operation.
+    releaseStepResult();
     await new Promise(resolve => setTimeout(resolve, 250));
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
     await waitFor(() => commentBodies(harness, 704)
@@ -377,7 +403,7 @@ test("actual agent restore preserves an external file replacement in a safety ba
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 721).some(body => body.includes("<!-- bridge-result:restore-seed -->")), "initial write result", 8_000, () => harness.diagnostics(child!));
     const writeComment = commentBodies(harness, 721).find(body => body.includes("<!-- bridge-result:restore-seed -->") )!;
-    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(writePayload.ok, true);
     const backupId = writePayload.result.backupId;
     assert.match(backupId, /^[0-9a-f-]{36}$/i);
@@ -399,7 +425,7 @@ test("actual agent restore preserves an external file replacement in a safety ba
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 722).some(body => body.includes("<!-- bridge-result:restore-external -->")), "restore result", 8_000, () => harness.diagnostics(child!));
     const restoreComment = commentBodies(harness, 722).find(body => body.includes("<!-- bridge-result:restore-external -->") )!;
-    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(restorePayload.ok, true);
     assert.equal(await fs.readFile(target, "utf8"), original);
     const safetyBackupId = restorePayload.result.safetyBackupId;
@@ -427,7 +453,7 @@ test("resuming a recovered assignment retries only the failed step and preserves
     steps: [
       { id: "already-completed", instruction: "This step was completed before restart", operation: "workspace.status", args: {} },
       { id: "retry-after-restart", instruction: "Retry this read-only step after restart", operation: "workspace.list", args: { directory: "." } },
-      { id: "post-restart-sentinel", instruction: "Run the sentinel after the retry succeeds", operation: "workspace.status", args: {} }
+      { id: "post-restart-sentinel", instruction: "Run the sentinel after the retry succeeds", operation: "workspace.list", args: { directory: "." } }
     ]
   };
   const task = { taskId: "resume-task", operation: "assignment.execute", args };
