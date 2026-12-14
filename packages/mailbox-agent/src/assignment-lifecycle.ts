@@ -110,8 +110,9 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 
 /** Persist a completed in-flight step without undoing a concurrent Lead Engineer invalidation. */
 export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
-  if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) || nextStepIndex < 1) {
-    throw new Error("Invalid assignment step checkpoint.");
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
+      nextStepIndex !== record.nextStepIndex + 1) {
+    throw new Error("Assignment step checkpoint must advance exactly one position.");
   }
   const completedStepIds = record.completedStepIds.includes(stepId)
     ? record.completedStepIds
