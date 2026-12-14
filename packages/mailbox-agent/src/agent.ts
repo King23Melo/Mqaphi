@@ -270,8 +270,13 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         }
         handledLeadCommands.add(comment.id);
       } catch (error) {
-        console.error(`Lead Engineer command rejected on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid transition"}`);
-        handledLeadCommands.add(comment.id);
+        const message = error instanceof Error ? error.message : "invalid transition";
+        console.error(`Lead Engineer command processing failed on issue #${issue.number}: ${message}`);
+        // A transient GitHub/network failure must not consume the command. In
+        // particular, rejection propagation may have persisted only part of
+        // its dependent chain; an idempotent replay completes the remaining writes.
+        const retryable = /GitHub API (?:408|429|5\\d\\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|aborted/i.test(message);
+        if (!retryable) handledLeadCommands.add(comment.id);
       }
     }
   }
