@@ -228,7 +228,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         handledLeadCommands.add(comment.id); continue;
       }
       try {
-        // Do not reopen an assignment while its prior process is still unwinding.
+        // Do not accept or reopen an assignment while its prior process is still unwinding.
         // Leave the command unhandled; the next poll will apply it after that task exits.
         if ((command.action === "resolve" || command.action === "accept") && activeTasks.has(issue.number)) continue;
         if (command.action === "reject") {
