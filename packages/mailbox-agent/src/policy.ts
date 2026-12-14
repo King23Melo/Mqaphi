@@ -142,7 +142,9 @@ export async function preflightAssignmentWorkspace(
   const plannedCreatedTargets = new Set<string>();
   // Windows and the default macOS filesystem are commonly case-insensitive.
   // Fold case on both to prevent aliases from bypassing duplicate-target preflight.
-  const targetKey = (target: string): string => process.platform === "win32" || process.platform === "darwin" ? target.toLowerCase() : target;
+  const targetKey = (target: string): string => process.platform === "win32"
+    ? target.toLowerCase()
+    : process.platform === "darwin" ? target.normalize("NFD").toLowerCase() : target;
 
   const claimTarget = (target: string, stepId: string): void => {
     const key = targetKey(target);
