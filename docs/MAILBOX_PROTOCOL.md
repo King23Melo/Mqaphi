@@ -89,7 +89,7 @@ The local agent does not decide its own engineering scope or permission level.
 No shell command is accepted in the task schema.
 
 ## Result handling
-The immutable, authorized assignment envelope is the authorization for routine in-scope file creation/replacement, explicitly named package scripts, fixed npm dependency installation, local branch creation, selected-path commits and safe feature-branch pushes. These steps do not prompt individually. Standalone mutating tasks outside an assignment still require local approval. Backup restoration and destructive/data-loss actions always require interactive approval. A task-scoped Git push requires an exact configured origin URL, a non-protected branch and a revalidated commit SHA; it uses an explicit commit-to-branch refspec without force. Protected-branch pushes are rejected.
+The immutable, authorized assignment envelope is the authorization for routine in-scope file creation/replacement, explicitly named package scripts, fixed npm dependency installation, local branch creation, selected-path commits and safe feature-branch pushes. These steps do not prompt individually. Standalone mutating tasks outside an assignment still require local approval. Backup restoration and destructive/data-loss actions always require interactive approval. Project scripts whose names indicate deployment, release/publication, migration, reset, drop, truncate, wipe or destruction also require interactive approval even when listed in an assignment. A task-scoped Git push requires an exact configured origin URL, a non-protected branch and a revalidated commit SHA; it uses an explicit commit-to-branch refspec without force. Protected-branch pushes are rejected.
 
 The agent comments with markers:
 - bridge-started:task-id
