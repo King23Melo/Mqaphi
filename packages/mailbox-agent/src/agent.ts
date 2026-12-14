@@ -313,7 +313,7 @@ function displayGitRemote(remote: string): string {
     parsed.hash = "";
     return parsed.toString();
   } catch {
-    return remote.replace(/\\/\\/[^/@]+@/, "//[credentials-redacted]@");
+    return remote.replace(/\/\/[^/@]+@/, "//[credentials-redacted]@");
   }
 }
 
