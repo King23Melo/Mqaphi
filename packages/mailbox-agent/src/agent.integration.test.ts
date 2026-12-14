@@ -152,8 +152,8 @@ class AgentHarness {
           schemaVersion: number; taskId: string; operation: string; args: Record<string, unknown>;
         };
         if (envelope.operation !== "assignment.execute") continue;
-        envelope.args.expectedWorkspaceRoot = workspace;
-        envelope.args.assignmentRevision = 1;
+        envelope.args.expectedWorkspaceRoot ??= workspace;
+        envelope.args.assignmentRevision ??= 1;
         issue.body = marker + "\n" + JSON.stringify(envelope);
         const fingerprint = assignmentPlanFingerprint(envelope);
         for (const comment of this.comments.get(issue.number) ?? []) {
@@ -162,8 +162,8 @@ class AgentHarness {
           if (stateIndex < 0) continue;
           const record = JSON.parse(comment.body.slice(stateIndex + stateMarker.length).trim()) as Record<string, unknown>;
           record.planSha256 = fingerprint;
-          record.expectedWorkspaceRoot = workspace;
-          record.envelopeRevision = 1;
+          record.expectedWorkspaceRoot = envelope.args.expectedWorkspaceRoot;
+          record.envelopeRevision = envelope.args.assignmentRevision;
           comment.body = stateMarker + "\n" + JSON.stringify(record);
         }
       } catch (error) {
@@ -830,5 +830,45 @@ test("user-authored assignment scope authorizes routine file creation without a 
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("wrong assignment workspace is rejected before the first operation and reported with identity evidence", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-actual-root-"));
+  const expectedWorkspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-expected-root-"));
+  const args = {
+    assignmentId: "wrong-root-proof",
+    expectedWorkspaceRoot: expectedWorkspace,
+    assignmentRevision: 1,
+    objective: "Reject execution when the selected workspace differs",
+    guidelines: ["Do not create files in the wrong workspace"],
+    steps: [{ id: "must-not-run", instruction: "Create a sentinel only if identity matches", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "wrong workspace" } }]
+  };
+  const issue = makeIssue(730, taskBody("wrong-root-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:wrong-root-task -->")),
+      "wrong-workspace rejection result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:wrong-root-task -->"))!;
+    const payload = JSON.parse(result.slice(result.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.equal(payload.taskId, "wrong-root-task");
+    assert.equal(payload.assignmentId, "wrong-root-proof");
+    assert.equal(payload.assignmentRevision, 1);
+    assert.equal(payload.executionState, "failed-awaiting-resolution");
+    assert.match(payload.error, /Workspace identity mismatch/);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(expectedWorkspace, { recursive: true, force: true });
   }
 });
