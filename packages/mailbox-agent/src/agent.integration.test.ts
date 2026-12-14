@@ -518,6 +518,46 @@ test("resuming a recovered assignment retries only the failed step and preserves
 });
 
 
+test("standalone npm dependency installation still requires interactive approval", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-install-approval-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-install-approval-fixture",
+    version: "1.0.0",
+    private: true
+  }));
+  const issue = makeIssue(710, taskBody("standalone-install-task", "workspace.install", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "standalone install approval prompt", 8_000, () => harness.diagnostics(child!));
+    const event = stdout.split(/\\r?\\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(item => item?.type === "approval_required" && item.taskId === "standalone-install");
+    assert.ok(event);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: event.approvalId, approved: false }) + "\\n");
+    await waitFor(
+      () => commentBodies(harness, 710).some(body => body.includes("<!-- bridge-result:standalone-install-task -->")),
+      "standalone install denial result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 710).find(body => body.includes("<!-- bridge-result:standalone-install-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.match(JSON.stringify(payload), /denied|did not approve/i);
+    assert.equal(await fs.stat(path.join(workspace, "package-lock.json")).then(() => true, () => false), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("user-authored assignment scope authorizes bounded npm dependency installation without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-install-"));
   const fs = await import("node:fs/promises");
