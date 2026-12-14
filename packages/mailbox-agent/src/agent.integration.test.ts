@@ -137,7 +137,11 @@ class AgentHarness {
 
   diagnostics(child: ChildProcess): string {
     const output = this.processOutput.get(child);
-    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, child: output }, null, 2);
+    const comments = Object.fromEntries([...this.comments.entries()].map(([number, items]) => [
+      number,
+      items.map(item => item.body)
+    ]));
+    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
   spawnAgent(workspace: string, localAppData?: string): ChildProcess {
