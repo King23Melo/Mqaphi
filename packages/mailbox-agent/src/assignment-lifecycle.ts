@@ -134,7 +134,13 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
     if (ids.has(record.assignmentId)) throw new Error(`Duplicate durable assignment ${record.assignmentId}.`);
     ids.add(record.assignmentId);
   }
-  validateDependencyGraph(records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "queued" : r.state as AssignmentState })));
+  // Dependencies may temporarily be absent when an upstream issue's identity
+  // or assignment ID has drifted. Preserve the record but fail closed at the
+  // scheduler: that assignment stays blocked while independent work proceeds.
+  validateDependencyGraph(
+    records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "queued" : r.state as AssignmentState })),
+    { allowMissingDependencies: true }
+  );
 }
 
 /**
