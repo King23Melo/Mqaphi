@@ -71,10 +71,19 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
   return record;
 }
 
+function canonicalizePlanValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizePlanValue);
+  if (value && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(object).sort().map(key => [key, canonicalizePlanValue(object[key])]));
+  }
+  return value;
+}
+
 export function assignmentPlanFingerprint(task: { taskId: string; operation: string; args: Record<string, unknown> }): string {
-  // Hash the complete validated envelope. A changed objective, guideline, operation,
-  // argument, or step order must never inherit an earlier durable checkpoint.
-  return createHash("sha256").update(JSON.stringify(task)).digest("hex");
+  // Canonicalize object keys so harmless JSON property reordering does not look
+  // like a plan change. Arrays remain ordered because step/dependency order matters.
+  return createHash("sha256").update(JSON.stringify(canonicalizePlanValue(task))).digest("hex");
 }
 
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string }): DurableAssignment {
