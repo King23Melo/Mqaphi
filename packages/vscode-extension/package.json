@@ -1,7 +1,7 @@
 {
   "name": "the-bridge-vscode",
-  "displayName": "The Bridge",
-  "description": "Secure local VS Code companion for the ChatGPT GitHub task mailbox.",
+  "displayName": "Mqaphi",
+  "description": "Autonomous local engineering agent for VS Code workspaces and software projects.",
   "version": "0.9.0-rc.1",
   "publisher": "the-bridge-project",
   "engines": {
@@ -18,28 +18,28 @@
     "commands": [
       {
         "command": "theBridge.connectMailbox",
-        "title": "The Bridge: Connect GitHub Mailbox"
+        "title": "Mqaphi: Connect GitHub Mailbox"
       },
       {
         "command": "theBridge.startMailbox",
-        "title": "The Bridge: Start Mailbox Agent"
+        "title": "Mqaphi: Start Mailbox Agent"
       },
       {
         "command": "theBridge.stopMailbox",
-        "title": "The Bridge: Stop Mailbox Agent"
+        "title": "Mqaphi: Stop Mailbox Agent"
       },
       {
         "command": "theBridge.showStatus",
-        "title": "The Bridge: Show Status"
+        "title": "Mqaphi: Show Status"
       }
     ],
     "configuration": {
-      "title": "The Bridge",
+      "title": "Mqaphi",
       "properties": {
         "theBridge.mailboxRepo": {
           "type": "string",
           "default": "King23Melo/chatgpt-vscode-bridge",
-          "description": "Private GitHub repository used as the task mailbox."
+          "description": "Private GitHub repository used as the Mqaphi task mailbox."
         },
         "theBridge.mailboxActor": {
           "type": "string",
@@ -55,9 +55,9 @@
         },
         "theBridge.maxConcurrentTasks": {
           "type": "number",
-          "default": 5,
+          "default": 3,
           "minimum": 1,
-          "maximum": 5,
+          "maximum": 3,
           "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
         },
         "theBridge.maxConcurrentAssignments": {
@@ -85,7 +85,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json && npm run build --workspace=@the-bridge/mailbox-agent && node scripts/copy-agent.mjs",
-    "package": "npm run build && vsce package --no-dependencies"
+    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.9.0-rc.1.vsix"
   },
   "devDependencies": {
     "@types/vscode": "1.95.0",

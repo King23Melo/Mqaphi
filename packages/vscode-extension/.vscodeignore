@@ -4,3 +4,5 @@ scripts
 tsconfig.json
 *.map
 *.tsbuildinfo
+test/**
+agent/**/*.test.js

@@ -103,6 +103,8 @@ test("assignment preflight validates operation-specific arguments for every supp
     { id: "read", instruction: "Read source.", operation: "workspace.read", args: { path: "src/index.ts", startLine: 1, maxLines: 50 } },
     { id: "search", instruction: "Search source.", operation: "workspace.search", args: { query: "TODO" } },
     { id: "validate", instruction: "Run tests.", operation: "workspace.validate", args: { script: "test" } },
+    { id: "install", instruction: "Install project dependencies.", operation: "workspace.install", args: {} },
+    { id: "build", instruction: "Build the project.", operation: "workspace.validate", args: { script: "build" } },
     { id: "create", instruction: "Create source.", operation: "workspace.create", args: { path: "src/new.ts", content: "" } },
     { id: "write", instruction: "Write source.", operation: "workspace.write", args: { path: "src/existing.ts", content: "new", expectedSha256: "a".repeat(64) } },
     { id: "restore", instruction: "Restore backup.", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } },
@@ -118,7 +120,7 @@ test("assignment preflight rejects unsafe paths and invalid operation arguments 
   const base = { objective: "Reject unsafe late steps", guidelines: ["Preflight all steps."] };
   const invalidCases = [
     { operation: "workspace.read", args: { path: "../outside.txt" }, expected: /Path traversal/ },
-    { operation: "workspace.validate", args: { script: "deploy" }, expected: /script must be one of/ },
+    { operation: "workspace.validate", args: { script: "deploy && whoami" }, expected: /safe npm script name/ },
     { operation: "git.create_branch", args: { name: "-unsafe" }, expected: /Invalid branch name/ },
     { operation: "git.commit", args: { paths: [".env"], message: "Commit secret" }, expected: /Protected or sensitive/ }
   ];
@@ -129,4 +131,12 @@ test("assignment preflight rejects unsafe paths and invalid operation arguments 
     ];
     assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: `preflight-invalid-${index}`, operation: "assignment.execute", args: { ...base, steps } })), item.expected);
   }
+});
+
+
+test("accepts safe project-specific npm script names and rejects shell fragments", () => {
+  const valid = envelope({ schemaVersion: 1, taskId: "script-valid", operation: "workspace.validate", args: { script: "test:smoke" } });
+  assert.equal(parseTask(valid).operation, "workspace.validate");
+  const unsafe = envelope({ schemaVersion: 1, taskId: "script-unsafe", operation: "workspace.validate", args: { script: "test:smoke && whoami" } });
+  assert.throws(() => parseTask(unsafe), /safe npm script name/);
 });

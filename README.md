@@ -1,53 +1,64 @@
-# The Bridge
+# Mqaphi
 
-The Bridge is a private GitHub task mailbox and local Windows agent that lets ChatGPT work with a selected VS Code workspace without requiring the user to copy code between ChatGPT and the editor.
+Mqaphi is an autonomous local engineering agent for VS Code workspaces and software projects. ChatGPT acts as Lead Engineer: it defines architecture, work packages, dependencies and acceptance criteria. Mqaphi executes those bounded assignments in the selected local workspace and reports durable evidence back to ChatGPT.
 
 ## Architecture
-1. ChatGPT creates a structured task issue in this private repository using its existing authorised GitHub connection.
-2. The local VS Code extension starts the bundled mailbox agent on the user's computer.
-3. The agent polls GitHub Issues at a controlled interval and accepts only task issues from the configured GitHub actor.
-4. It runs a fixed set of workspace operations inside the selected local folder.
-5. Results and test logs are posted as issue comments for ChatGPT to read.
-6. Project scripts, file writes, Git commits, branch creation and pushes require a local VS Code approval prompt.
+1. ChatGPT creates an immutable, structured assignment in the private GitHub mailbox.
+2. The VS Code extension starts the bundled Mqaphi mailbox agent.
+3. Mqaphi polls GitHub Issues at a controlled interval and accepts only tasks from the configured GitHub actor.
+4. Mqaphi executes the supplied steps in order inside the selected workspace.
+5. Results, checkpoints, validation output and Git evidence are posted as issue comments for ChatGPT to review.
+6. The assignment envelope itself authorizes routine in-scope engineering actions; the user is not prompted for every file or command.
 
-## Operations
-- workspace.status, workspace.list, workspace.read, workspace.search
-- workspace.validate (typecheck, test, validate, lint only when defined in the selected workspace package.json; local approval required)
-- assignment.execute (up to three supervised parent assignments concurrently; each contains 1–20 explicit sequential steps, with no autonomous step generation or nested assignments)
-- workspace.write (existing files only, exact SHA-256 required, backup and audit)
-- git.diff, git.create_branch, git.commit, git.push (local approval required; push disabled until exact origin URL is configured)
+## Task-scoped autonomy
+Within an immutable assignment authored by the authorized user, Mqaphi may:
+- Inspect workspace files, search source, review Git state and diffs.
+- Create new files and replace specified files using expected-SHA-256 checks.
+- Install project dependencies using the fixed `npm install --no-audit --no-fund` operation when explicitly included in an assignment.
+- Run explicitly named project npm scripts that exist in `package.json`; script names are limited to letters, numbers, colon, period, underscore and hyphen.
+- Create local feature branches, stage only listed paths and commit only listed paths.
+- Push the current commit to the exact locally configured origin when the branch is non-protected and the origin, branch and commit SHA are revalidated. Force-push is never used.
 
-No arbitrary shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed. Concurrent assignments share one workspace: read-only operations may overlap, while validation, writes and Git mutations use a global exclusive lock. Human approvals are correlated per task; assignments do not receive isolated worktrees or independent Git branches.
+Interactive approval remains required for backup restoration, destructive/data-loss actions, and explicitly named npm scripts whose names indicate deployment, release/publication, migration, reset, drop, truncate, wipe or destruction. Protected-branch integration, release publication, production deployment, credential/permission changes and assignment-scope expansion remain outside autonomous scope.
 
-## Install for normal use
-1. Download the Windows VSIX artifact from the latest successful Bridge extension build.
-2. In VS Code, open Extensions → ... → Install from VSIX.
-3. Open the project workspace ChatGPT should work in.
-4. Run The Bridge: Connect GitHub Mailbox.
-5. Create a fine-grained GitHub token restricted to this repository only, with Issues read/write and Metadata read-only. Enter it in the local password prompt; it is stored in VS Code SecretStorage.
-6. Run The Bridge: Start Mailbox Agent.
+## Supported operations
+- `workspace.status`, `workspace.list`, `workspace.read`, `workspace.search`, `git.diff`
+- `workspace.validate` — run an explicitly named script defined in `package.json` using a safe script name; assignment-scoped execution is pre-authorized.
+- `workspace.install` — fixed npm dependency installation; assignment-scoped execution is pre-authorized and may update `package-lock.json` and `node_modules`.
+- `workspace.create`, `workspace.write` — bounded file operations; assignment-scoped execution is pre-authorized.
+- `workspace.restore` — backup restoration; interactive approval remains required.
+- `assignment.execute` — up to three parent assignments concurrently; each contains 1–20 explicit sequential steps. Mqaphi executes the plan; ChatGPT remains responsible for architecture and work breakdown.
+- `git.create_branch`, `git.commit`, `git.push` — assignment-scoped operations with explicit paths, exact origin allowlisting and protected-branch checks.
 
-The mailbox agent is bundled inside the VSIX. A separate Bridge source checkout, Node installation or copy/paste of source code is not required to install the extension. Git and Node/npm are still needed for local Git and project test commands.
+No unrestricted shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed. Concurrent assignments share one workspace and one Git working tree. Read-only operations may overlap; validation, writes and Git mutations use a global exclusive lock. Assignments do not receive isolated worktrees.
 
-See docs/WINDOWS_SETUP.md, docs/MAILBOX_PROTOCOL.md, and docs/THREAT_MODEL.md.
+## Install and start
+1. Install the final validated Mqaphi Windows VSIX after the consolidated engineering and qualification cycle.
+2. Open the project workspace Mqaphi should work in (Arvelo is the planned deployment workspace).
+3. Run **Mqaphi: Connect GitHub Mailbox** once and enter a fine-grained token restricted to the mailbox repository, with Issues read/write and Metadata read-only.
+4. The token is stored in VS Code SecretStorage. Connecting starts Mqaphi automatically.
+5. On later VS Code activations, Mqaphi automatically restarts mailbox polling when a workspace is open and the stored token is available.
+
+The mailbox agent is bundled inside the VSIX. A separate source checkout or copy/paste of code is not required. Git and Node/npm are still needed for local Git and project test commands.
+
+See `docs/WINDOWS_SETUP.md`, `docs/MAILBOX_PROTOCOL.md`, and `docs/THREAT_MODEL.md`.
 
 ## Developer build
 Requirements: Node.js 22+, npm 10+.
 
-From the repository root run:
-- npm install
-- npm run validate
-- npm run build --workspace=the-bridge-vscode
-- npm run package --workspace=the-bridge-vscode
+From the repository root:
+- `npm install`
+- `npm run validate`
+- `npm run build --workspace=the-bridge-vscode`
+- `npm run package --workspace=the-bridge-vscode`
 
-The build compiles the mailbox agent and bundles it inside the VSIX.
+The build compiles the mailbox agent and bundles it inside the VSIX. Internal package/workspace identifiers are retained for upgrade compatibility.
 
-## Limits and cost
-- Routine tests run on the local computer and do not consume GitHub Actions minutes.
-- The mailbox still uses GitHub REST API requests and is subject to GitHub API rate limits.
-- Polling defaults to once per minute; the agent uses ETags and does not poll continuously.
-- If the computer or agent is offline, tasks wait in GitHub until it reconnects.
+## Limits
+- Local task execution does not consume GitHub Actions minutes.
+- The mailbox uses GitHub REST API requests and is subject to GitHub API rate limits.
+- Polling uses ETags and a controlled interval; tasks wait in GitHub while the computer is offline.
 - No paid hosting or public inbound network listener is required.
 
-## Project boundary
-The Bridge is independent from Arvelo. It must never share production credentials or data. For Arvelo, select the Account B private testing workspace and configure the exact Account B origin before enabling pushes.
+## Arvelo deployment boundary
+Mqaphi is intended to work on the Arvelo project after the next consolidated installation. Open the intended Arvelo workspace in VS Code and configure the exact Account B testing origin before task-scoped pushes are used. Mqaphi and ChatGPT will continue development and qualification while Mqaphi works on Arvelo. Do not share production credentials or access data outside the selected workspace.

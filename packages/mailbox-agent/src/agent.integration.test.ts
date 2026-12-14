@@ -37,6 +37,8 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
+  private pauseReached = false;
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -69,6 +71,16 @@ class AgentHarness {
     this.failedStateWrites.set(issueNumber, count);
   }
 
+  pauseComment(issueNumber: number, marker: string): () => void {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    this.pauseRule = { issueNumber, marker, wait, release };
+    this.pauseReached = false;
+    return release;
+  }
+
+  get isPauseReached(): boolean { return this.pauseReached; }
+
   get remainingStateWriteFailures(): number {
     return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
   }
@@ -100,6 +112,12 @@ class AgentHarness {
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
+        const pause = this.pauseRule;
+        if (pause && pause.issueNumber === number && commentBody.includes(pause.marker)) {
+          this.pauseReached = true;
+          await pause.wait;
+          if (this.pauseRule === pause) this.pauseRule = undefined;
+        }
         if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
           const failures = this.failedStateWrites.get(number) ?? 0;
           if (failures > 0) {
@@ -198,7 +216,7 @@ test("actual mailbox-agent process polls a local API and completes a read-only t
 });
 
 
-test("rejection of an accepted prerequisite invalidates a live dependent before its approved mutation", async () => {
+test("rejection of an accepted prerequisite invalidates a live dependent before its next scoped mutation", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-reject-"));
   const rootArgs = {
     assignmentId: "root-assignment",
@@ -211,8 +229,11 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     assignmentId: "dependent-assignment",
     dependsOn: ["root-assignment"],
     objective: "Create a file only while prerequisite remains accepted",
-    guidelines: ["Respect prerequisite rejection"],
-    steps: [{ id: "create", instruction: "Create a test file", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }]
+    guidelines: ["Respect prerequisite rejection", "Do not begin a dependent mutation after prerequisite rejection"],
+    steps: [
+      { id: "inspect", instruction: "Inspect the isolated workspace before the dependent mutation", operation: "workspace.list", args: { directory: "." } },
+      { id: "create", instruction: "Create a test file only if the prerequisite remains accepted", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }
+    ]
   };
   const dependentTask = { taskId: "dependent-task", operation: "assignment.execute", args: dependentArgs };
   const rootIssue = makeIssue(703, taskBody(rootTask.taskId, rootTask.operation, rootArgs));
@@ -235,19 +256,24 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
   let stdout = "";
   try {
     await harness.start();
+    const releaseStepResult = harness.pauseComment(704, "<!-- bridge-step-result:dependent-task:inspect -->");
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
-    // Inject the transient write failure only after the dependent has initialized.
+    await waitFor(() => harness.isPauseReached, "dependent checkpoint before its mutation", 8_000, () => harness.diagnostics(child!));
+    // Inject the transient write failure only after the dependent has completed
+    // its read-only checkpoint but before it can begin the mutation step.
     harness.failNextDurableStateWrites(704, 1);
     harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
     await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
-    // Approve the already-pending mutation while durable propagation has
-    // failed once. The in-memory invalidation guard must still block the write.
-    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
-    assert.ok(approvalLine, "agent must publish a correlated approval request");
-    const approval = JSON.parse(approvalLine);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await waitFor(() => commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent durable invalidation after retry", 8_000, () => harness.diagnostics(child!));
+    // Release the paused result post. The next-step boundary must observe the
+    // durable/in-memory invalidation and prevent the scoped create operation.
+    releaseStepResult();
     await new Promise(resolve => setTimeout(resolve, 250));
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
     await waitFor(() => commentBodies(harness, 704)
@@ -377,7 +403,7 @@ test("actual agent restore preserves an external file replacement in a safety ba
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 721).some(body => body.includes("<!-- bridge-result:restore-seed -->")), "initial write result", 8_000, () => harness.diagnostics(child!));
     const writeComment = commentBodies(harness, 721).find(body => body.includes("<!-- bridge-result:restore-seed -->") )!;
-    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(writePayload.ok, true);
     const backupId = writePayload.result.backupId;
     assert.match(backupId, /^[0-9a-f-]{36}$/i);
@@ -399,7 +425,7 @@ test("actual agent restore preserves an external file replacement in a safety ba
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 722).some(body => body.includes("<!-- bridge-result:restore-external -->")), "restore result", 8_000, () => harness.diagnostics(child!));
     const restoreComment = commentBodies(harness, 722).find(body => body.includes("<!-- bridge-result:restore-external -->") )!;
-    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(restorePayload.ok, true);
     assert.equal(await fs.readFile(target, "utf8"), original);
     const safetyBackupId = restorePayload.result.safetyBackupId;
@@ -414,5 +440,366 @@ test("actual agent restore preserves an external file replacement in a safety ba
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
     await rm(localAppData, { recursive: true, force: true });
+  }
+});
+
+
+test("resuming a recovered assignment retries only the failed step and preserves completed checkpoints", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-resume-"));
+  const args = {
+    assignmentId: "resume-proof",
+    objective: "Prove restart recovery resumes at the failed step without replaying completed work",
+    guidelines: ["Preserve completed checkpoints", "Retry the failed step before advancing"],
+    steps: [
+      { id: "already-completed", instruction: "This step was completed before restart", operation: "workspace.status", args: {} },
+      { id: "retry-after-restart", instruction: "Retry this read-only step after restart", operation: "workspace.list", args: { directory: "." } },
+      { id: "post-restart-sentinel", instruction: "Run the sentinel after the retry succeeds", operation: "workspace.list", args: { directory: "." } }
+    ]
+  };
+  const task = { taskId: "resume-task", operation: "assignment.execute", args };
+  const issue = makeIssue(706, taskBody(task.taskId, task.operation, args));
+  const initial = makeDurableAssignment({
+    assignmentId: "resume-proof",
+    issueNumber: 706,
+    taskId: "resume-task",
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task)
+  });
+  const failed = transitionAssignment(initial, {
+    state: "failed-awaiting-resolution",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    completedStepIds: ["already-completed"],
+    nextStepIndex: 1,
+    failedStepId: "retry-after-restart",
+    error: "Simulated interrupted step; workspace was inspected and is safe to retry."
+  });
+  const stateComment: MockComment = {
+    id: 900,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(failed)}`
+  };
+  const resumeCommand: MockComment = {
+    id: 901,
+    user: { login: "King23Melo" },
+    body: "/bridge resolve resume-proof resume"
+  };
+  const harness = new AgentHarness([issue], new Map([[706, [stateComment, resumeCommand]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 706).some(body => body.includes("<!-- bridge-result:resume-task -->")),
+      "resumed assignment result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 706);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:already-completed -->")), false,
+      "completed pre-restart step must not be replayed");
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:retry-after-restart -->")), true,
+      "failed step must be retried");
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:post-restart-sentinel -->")), true,
+      "sentinel must run after the retry succeeds");
+    const states = bodies
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    const latest = states.at(-1);
+    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.slotHeld, false);
+    assert.equal(latest.nextStepIndex, 3);
+    assert.deepEqual(latest.completedStepIds, ["already-completed", "retry-after-restart", "post-restart-sentinel"]);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("standalone npm dependency installation still requires interactive approval", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-install-approval-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-install-approval-fixture",
+    version: "1.0.0",
+    private: true
+  }));
+  const issue = makeIssue(710, taskBody("standalone-install-task", "workspace.install", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "standalone install approval prompt", 8_000, () => harness.diagnostics(child!));
+    const event = stdout.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(item => item?.type === "approval_required" && item.taskId === "standalone-install-task");
+    assert.ok(event);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: event.approvalId, approved: false }) + "\n");
+    await waitFor(
+      () => commentBodies(harness, 710).some(body => body.includes("<!-- bridge-result:standalone-install-task -->")),
+      "standalone install denial result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 710).find(body => body.includes("<!-- bridge-result:standalone-install-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.match(JSON.stringify(payload), /denied|did not approve/i);
+    assert.equal(await fs.stat(path.join(workspace, "package-lock.json")).then(() => true, () => false), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("user-authored assignment scope authorizes bounded npm dependency installation without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-install-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-install-fixture",
+    version: "1.0.0",
+    private: true
+  }));
+  const args = {
+    assignmentId: "install-proof",
+    objective: "Install dependencies using the fixed npm install operation",
+    guidelines: ["Use only the fixed npm install operation", "Do not add or remove dependencies"],
+    steps: [{
+      id: "install-dependencies",
+      instruction: "Run npm install without adding or removing packages",
+      operation: "workspace.install",
+      args: {}
+    }]
+  };
+  const issue = makeIssue(709, taskBody("install-autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 709).some(body => body.includes("<!-- bridge-result:install-autonomy-task -->")),
+      "task-scoped dependency install result",
+      20_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 709).find(body => body.includes("<!-- bridge-result:install-autonomy-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "dependency installation explicitly listed in the immutable assignment must not request individual approval");
+    assert.equal(await fs.stat(path.join(workspace, "package-lock.json")).then(() => true, () => false), true,
+      "npm install must create the project lockfile even when the fixture has no external dependencies");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("user-authored assignment scope authorizes the named project build without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-build-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-build-fixture",
+    private: true,
+    scripts: { build: "node -p 12345" }
+  }));
+  const args = {
+    assignmentId: "build-proof",
+    objective: "Run the project's explicitly named build script without an individual approval prompt",
+    guidelines: ["Run only the named build script", "Do not modify project files"],
+    steps: [{
+      id: "build-project",
+      instruction: "Run the package build script",
+      operation: "workspace.validate",
+      args: { script: "build" }
+    }]
+  };
+  const issue = makeIssue(708, taskBody("build-autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 708).some(body => body.includes("<!-- bridge-result:build-autonomy-task -->")),
+      "task-scoped autonomous build result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 708).find(body => body.includes("<!-- bridge-result:build-autonomy-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true);
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.match(payload.result.completed[0].result.stdout, /12345/);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "a build explicitly named in the immutable assignment must not request individual approval");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("user-authored assignment scope can run an explicitly named project-specific npm script", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-custom-script-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-custom-script-fixture",
+    private: true,
+    scripts: { "test:smoke": "node -p 24680" }
+  }));
+  const args = {
+    assignmentId: "custom-script-proof",
+    objective: "Run a project-specific npm script that is explicitly named in this assignment",
+    guidelines: ["Run only test:smoke", "Do not modify project files"],
+    steps: [{
+      id: "run-project-specific-script",
+      instruction: "Run the exact test:smoke script from package.json",
+      operation: "workspace.validate",
+      args: { script: "test:smoke" }
+    }]
+  };
+  const issue = makeIssue(710, taskBody("custom-script-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 710).some(body => body.includes("<!-- bridge-result:custom-script-task -->")),
+      "project-specific npm script result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 710).find(body => body.includes("<!-- bridge-result:custom-script-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.match(payload.result.completed[0].result.stdout, /24680/);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "the exact project-specific script in the immutable assignment must not request individual approval");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("deployment scripts retain interactive approval inside an otherwise autonomous assignment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-deployment-gate-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-deployment-gate-fixture",
+    private: true,
+    scripts: { "deploy:staging": "node -p 13579" }
+  }));
+  const args = {
+    assignmentId: "deployment-gate-proof",
+    objective: "Verify that deployment-named scripts retain a consequential-action approval gate",
+    guidelines: ["Run only deploy:staging", "Do not change project files"],
+    steps: [{
+      id: "run-deploy-staging",
+      instruction: "Run the explicitly named deployment script after interactive approval",
+      operation: "workspace.validate",
+      args: { script: "deploy:staging" }
+    }]
+  };
+  const issue = makeIssue(712, taskBody("sensitive-script-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line => {
+        try { return JSON.parse(line).type === "approval_required"; } catch { return false; }
+      }),
+      "deployment script approval request",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const approvalEvent = stdout.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required");
+    assert.ok(approvalEvent);
+    assert.equal(approvalEvent.taskId, "sensitive-script-task-run-deploy-staging");
+    child.stdin?.write(JSON.stringify({
+      type: "approval_response", approvalId: approvalEvent.approvalId, approved: true
+    }) + "\n");
+    await waitFor(
+      () => commentBodies(harness, 712).some(body => body.includes("<!-- bridge-result:sensitive-script-task -->")),
+      "approved deployment script result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 712).find(body => body.includes("<!-- bridge-result:sensitive-script-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.match(payload.result.completed[0].result.stdout, /13579/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
+  const args = {
+    assignmentId: "autonomy-proof",
+    objective: "Create one explicitly scoped file without interrupting the user for per-file approval",
+    guidelines: ["Stay within the selected workspace", "Create only the named file"],
+    steps: [{
+      id: "create-scoped-file",
+      instruction: "Create the file explicitly named in this assignment",
+      operation: "workspace.create",
+      args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\\n" }
+    }]
+  };
+  const issue = makeIssue(707, taskBody("autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 707).some(body => body.includes("<!-- bridge-result:autonomy-task -->")),
+      "task-scoped autonomous file creation result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "routine assignment-scoped file creation must not request a separate approval");
+    const fs = await import("node:fs/promises");
+    assert.equal(await fs.readFile(path.join(workspace, "mqaphi-scoped-work.txt"), "utf8"),
+      "Created under task-scoped authorization.\\n");
+    const states = commentBodies(harness, 707)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review");
+    assert.equal(states.at(-1).slotHeld, false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
   }
 });

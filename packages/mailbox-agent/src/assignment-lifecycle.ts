@@ -27,7 +27,7 @@ export type LeadEngineerCommand =
   | { action: "resolve"; assignmentId: string; resolution: "resume" | "cancel"; reason?: string };
 
 export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | undefined {
-  const match = body.trim().match(/^\/bridge\s+(accept|reject|resolve)\s+([A-Za-z0-9._-]{1,80})(?:\s+(resume|cancel))?(?:\s+--([\s\S]{0,500}))?\s*$/i);
+  const match = body.trim().match(/^\/(?:mqaphi|bridge)\s+(accept|reject|resolve)\s+([A-Za-z0-9._-]{1,80})(?:\s+(resume|cancel))?(?:\s+--([\s\S]{0,500}))?\s*$/i);
   if (!match) return undefined;
   const action = match[1]!.toLowerCase(), assignmentId = match[2]!;
   const reason = match[4]?.trim();
@@ -223,7 +223,7 @@ export function recoverInterruptedAssignment(record: DurableAssignment): Durable
     ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
     activeStepId: undefined,
     error: interruptedStep
-      ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /bridge resolve <id> resume or cancel.`
+      ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /mqaphi resolve <id> resume or cancel.`
       : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
   });
 }

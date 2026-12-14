@@ -14,7 +14,7 @@ export interface AssignmentStep {
 }
 
 const ALLOWED_OPERATIONS = new Set([
-  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.create", "workspace.write", "workspace.restore",
+  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.install", "workspace.create", "workspace.write", "workspace.restore",
   "git.diff", "git.create_branch", "git.commit", "git.push", "assignment.execute"
 ]);
 const ASSIGNMENT_STEP_OPERATIONS = new Set([...ALLOWED_OPERATIONS].filter(operation => operation !== "assignment.execute"));
@@ -63,11 +63,15 @@ export function validateOperationArgs(operation: string, args: Record<string, un
     case "workspace.search":
       requireString(args, "query", { maxLength: 500 });
       return;
-    case "workspace.validate":
-      if (!["typecheck", "test", "validate", "lint"].includes(requireString(args, "script"))) {
-        throw new Error("script must be one of typecheck, test, validate, or lint.");
+    case "workspace.install":
+      return;
+    case "workspace.validate": {
+      const script = requireString(args, "script", { maxLength: 80 });
+      if (!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script)) {
+        throw new Error("script must be a safe npm script name defined in package.json.");
       }
       return;
+    }
     case "workspace.create":
       validateWorkspacePath(args, "path");
       requireString(args, "content", { nonEmpty: false });

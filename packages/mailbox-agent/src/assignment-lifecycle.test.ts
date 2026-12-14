@@ -26,8 +26,10 @@ test("durable records validate and reconstruct revisioned state", () => {
 });
 
 test("Lead Engineer commands parse strictly and reject incomplete reject/resolve", () => {
-  assert.deepEqual(parseLeadEngineerCommand("/bridge accept A"), { action: "accept", assignmentId: "A" });
+  assert.deepEqual(parseLeadEngineerCommand("/mqaphi accept A"), { action: "accept", assignmentId: "A" });
+  assert.deepEqual(parseLeadEngineerCommand("/bridge accept A"), { action: "accept", assignmentId: "A" }, "legacy /bridge alias remains supported");
   assert.deepEqual(parseLeadEngineerCommand("/bridge reject A -- evidence failed"), { action: "reject", assignmentId: "A", reason: "evidence failed" });
+  assert.deepEqual(parseLeadEngineerCommand("/mqaphi resolve A resume"), { action: "resolve", assignmentId: "A", resolution: "resume" });
   assert.deepEqual(parseLeadEngineerCommand("/bridge resolve A resume"), { action: "resolve", assignmentId: "A", resolution: "resume" });
   assert.throws(() => parseLeadEngineerCommand("/bridge reject A"), /requires a reason/);
   assert.throws(() => parseLeadEngineerCommand("/bridge resolve A"), /requires either/);

@@ -40,7 +40,7 @@ let etag: string | undefined;
 let stopping = false;
 
 if (!workspace || !token) {
-  console.error("The Bridge mailbox agent requires BRIDGE_WORKSPACE_ROOT and GITHUB_TOKEN.");
+  console.error("Mqaphi mailbox agent requires BRIDGE_WORKSPACE_ROOT and GITHUB_TOKEN.");
   process.exit(2);
 }
 
@@ -85,7 +85,7 @@ async function github<T>(route: string, init: RequestInit = {}): Promise<T> {
 
 async function ensureLabel(name: string, color: string) {
   try {
-    await github(`/repos/${repo}/labels`, { method: "POST", body: JSON.stringify({ name, color, description: "The Bridge local task mailbox state" }) });
+    await github(`/repos/${repo}/labels`, { method: "POST", body: JSON.stringify({ name, color, description: "Mqaphi local task mailbox state" }) });
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("422")) throw error;
   }
@@ -96,7 +96,7 @@ async function postComment(number: number, marker: string, payload: unknown) {
   const safe = json.length > maxResultChars ? JSON.stringify({ truncated: true, preview: json.slice(0, maxResultChars - 200), note: "Result exceeded the mailbox comment limit. Request a smaller range." }) : json;
   await github(`/repos/${repo}/issues/${number}/comments`, {
     method: "POST",
-    body: JSON.stringify({ body: `<!-- ${marker} -->\nThe Bridge result:\n\n${safe}` })
+    body: JSON.stringify({ body: `<!-- ${marker} -->\nMqaphi result:\n\n${safe}` })
   });
 }
 
@@ -225,19 +225,19 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
           ok: false,
           command: commandBody.slice(0, 700),
           error: message,
-          expectedSyntax: "/bridge reject <assignmentId> -- <reason>",
+          expectedSyntax: "/mqaphi reject <assignmentId> -- <reason> (legacy /bridge alias also accepted)",
           instruction: "Post a corrected command as a new issue comment. The original command was not applied."
         });
         handledLeadCommands.add(comment.id);
         continue;
       }
       if (!command) {
-        if (commandBody.startsWith("/bridge")) {
+        if (/^\/(?:mqaphi|bridge)\b/i.test(commandBody)) {
           await postComment(issue.number, `bridge-command-error:${comment.id}`, {
             ok: false,
             command: commandBody.slice(0, 700),
-            error: "Unrecognized Bridge command or invalid syntax.",
-            expectedSyntax: "/bridge accept <assignmentId> | /bridge reject <assignmentId> -- <reason> | /bridge resolve <assignmentId> resume|cancel",
+            error: "Unrecognized Mqaphi command or invalid syntax.",
+            expectedSyntax: "/mqaphi accept <assignmentId> | /mqaphi reject <assignmentId> -- <reason> | /mqaphi resolve <assignmentId> resume|cancel (legacy /bridge alias also accepted)",
             instruction: "Post a corrected command as a new issue comment. The original command was not applied."
           });
           handledLeadCommands.add(comment.id);
@@ -435,10 +435,30 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       await walk(workspace!, "", 0);
       return { matches: results, truncated: results.length >= 100 };
     }
+    case "workspace.install": {
+      const manifest = await readWorkspaceFile(workspace!, "package.json");
+      JSON.parse(manifest.content);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation,
+        "Run npm install --no-audit --no-fund in the selected workspace. This may update package-lock.json and node_modules and may execute package lifecycle scripts.");
+      if (!approved) throw new Error("Local user denied or did not approve dependency installation.");
+      try {
+        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
+        const npmArgs = process.platform === "win32"
+          ? ["/d", "/s", "/c", "npm.cmd install --no-audit --no-fund"]
+          : ["install", "--no-audit", "--no-fund"];
+        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
+          cwd: workspace, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+        });
+        return { command: "npm install --no-audit --no-fund", exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+      } catch (error) {
+        const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+        return { command: "npm install --no-audit --no-fund", exitCode: e.code ?? 1, stdout: (e.stdout ?? "").slice(0, maxResultChars), stderr: (e.stderr ?? e.message ?? "").slice(0, 10_000) };
+      }
+    }
     case "workspace.validate": {
       const script = a.script;
-      if (script !== "typecheck" && script !== "test" && script !== "validate" && script !== "lint") {
-        throw new Error("Only typecheck, test, validate, and lint are allowed.");
+      if (typeof script !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script)) {
+        throw new Error("A safe npm script name is required; the named script must exist in package.json.");
       }
       const manifest = await readWorkspaceFile(workspace!, "package.json");
       const packageJson = JSON.parse(manifest.content) as { scripts?: Record<string, unknown> };
@@ -527,7 +547,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return { output: output.split(approvalTarget.remote).join(displayGitRemote(approvalTarget.remote)) };
     }
     default:
-      throw new Error("Unsupported Bridge operation.");
+      throw new Error("Unsupported Mqaphi operation.");
   }
 }
 
@@ -590,8 +610,19 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         const detail = restoreSnapshot
           ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
           : await approvalDetails(childTask, gitPushTarget);
-        const approved = await approval(issue.number, childTask.taskId, childTask.operation,
-          `Assignment step ${step.id}: ${step.instruction} ${detail} `);
+        // The immutable, user-authored assignment envelope is the authorization
+        // for routine, bounded engineering work inside the selected workspace.
+        // Do not interrupt the user with per-file/per-command prompts. Keep
+        // interactive approval for destructive backup restoration. A Git push
+        // inside this immutable assignment is task-scoped, but remains restricted
+        // to the exact locally allowlisted origin, a non-protected branch, and a
+        // revalidated commit SHA; force-push is never used.
+        const requiresInteractiveApproval = childTask.operation === "workspace.restore" ||
+          (childTask.operation === "workspace.validate" && requiresInteractiveScriptApproval(childTask.args.script));
+        const approved = requiresInteractiveApproval
+          ? await approval(issue.number, childTask.taskId, childTask.operation,
+              `Assignment step ${step.id}: ${step.instruction} ${detail} `)
+          : true;
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         // Approval is obtained before taking the mutation lane. Re-check invalidation
         // and persist the active-step boundary inside the lane so a queued rejection
@@ -676,7 +707,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   });
 }
 
-const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
+const maxConcurrentTasks = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
 const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
 const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
@@ -685,8 +716,13 @@ const mutationLock = new MutationLock();
 const pendingInvalidations = new PendingInvalidations();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" ||
+  return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
     operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
+}
+
+function requiresInteractiveScriptApproval(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return /(^|[:._-])(deploy|deployment|publish|release|migrate|migration|dbreset|resetdb|drop|truncate|wipe|destroy)([:._-]|$)/i.test(value);
 }
 
 function approvalContentSummary(value: unknown): string {
@@ -700,6 +736,8 @@ function approvalContentSummary(value: unknown): string {
 async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget?: GitPushTarget): Promise<string> {
   const a = task.args;
   switch (task.operation) {
+    case "workspace.install":
+      return "Run npm install --no-audit --no-fund in the selected workspace. This may update package-lock.json and node_modules and may execute package lifecycle scripts.";
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.create":
@@ -936,7 +974,7 @@ async function main() {
   await ensureLabel("bridge-review", "0e8a16");
   await ensureLabel("bridge-blocked", "cfd3d7");
   await ensureLabel("bridge-invalidated", "b60205");
-  console.error(`The Bridge mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
+  console.error(`Mqaphi mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
   while (!stopping) {
     try { await poll(); }
     catch (error) { console.error(error instanceof Error ? error.message : "Mailbox poll error."); }

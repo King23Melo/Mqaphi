@@ -2,11 +2,15 @@ import * as vscode from "vscode";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
 let agentProcess: ChildProcess | undefined;
+let agentWorkspaceRoot: string | undefined;
+let startPromise: Promise<void> | undefined;
+let workspaceTransitionPromise: Promise<void> | undefined;
 let output: vscode.OutputChannel;
 let stdoutBuffer = "";
 
@@ -21,7 +25,7 @@ function config() {
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
-    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 5),
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3),
     maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 3),
     maxTextFileSizeMb: c.get<number>("maxTextFileSizeMb", 5)
   };
@@ -33,7 +37,7 @@ async function validateToken(token: string, repo: string): Promise<string> {
   if (!userResponse.ok) throw new Error("GitHub authentication failed. Check the token or VS Code sign-in.");
   const user = await userResponse.json() as { login?: string };
   const repoResponse = await fetch("https://api.github.com/repos/" + repo, { headers, signal: AbortSignal.timeout(15000) });
-  if (!repoResponse.ok) throw new Error("The connected GitHub account cannot access the private Bridge mailbox repository.");
+  if (!repoResponse.ok) throw new Error("The connected GitHub account cannot access the private Mqaphi mailbox repository.");
   const issuesResponse = await fetch("https://api.github.com/repos/" + repo + "/issues?state=open&per_page=1", { headers, signal: AbortSignal.timeout(15000) });
   if (!issuesResponse.ok) throw new Error("The GitHub token cannot read mailbox issues. Grant Issues read/write access to this repository.");
   return user.login ?? "unknown";
@@ -46,8 +50,8 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
     return;
   }
   const token = await vscode.window.showInputBox({
-    title: "The Bridge — GitHub mailbox access",
-    prompt: "Enter a fine-grained token stored only in VS Code SecretStorage. Select only the Bridge mailbox repository; grant Issues: Read and write and Metadata: Read-only. No Actions or Contents permission is needed.",
+    title: "Mqaphi — GitHub mailbox access",
+    prompt: "Enter a fine-grained token stored only in VS Code SecretStorage. Select only the Mqaphi mailbox repository; grant Issues: Read and write and Metadata: Read-only. No Actions or Contents permission is needed.",
     password: true,
     ignoreFocusOut: true
   });
@@ -56,6 +60,9 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
     const login = await validateToken(token.trim(), settings.mailboxRepo);
     await context.secrets.store(TOKEN_KEY, token.trim());
     vscode.window.showInformationMessage(`GitHub mailbox connected as ${login}. The token is stored in VS Code SecretStorage.`);
+    // Connecting the mailbox also starts Mqaphi; the user should not need a
+    // second manual start command after completing setup.
+    await startMailbox(context);
   } catch (error) {
     vscode.window.showErrorMessage(error instanceof Error ? error.message : "GitHub mailbox validation failed.");
   }
@@ -67,7 +74,7 @@ function handleAgentMessage(line: string): void {
     if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
     const child = agentProcess;
     void vscode.window.showWarningMessage(
-      `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 2800)}`,
+      `Mqaphi task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 2800)}`,
       { modal: true },
       "Approve",
       "Reject"
@@ -79,9 +86,9 @@ function handleAgentMessage(line: string): void {
   }
 }
 
-async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
+async function startMailboxInternal(context: vscode.ExtensionContext): Promise<void> {
   if (agentProcess && agentProcess.exitCode === null) {
-    vscode.window.showInformationMessage("The Bridge mailbox agent is already running.");
+    vscode.window.showInformationMessage("Mqaphi mailbox agent is already running.");
     return;
   }
   const workspace = workspaceRoot();
@@ -93,7 +100,7 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
   }
   const agentEntry = path.join(context.extensionPath, "agent", "agent.js");
   if (!fs.existsSync(agentEntry)) {
-    vscode.window.showErrorMessage("The bundled mailbox agent is missing. Reinstall the latest Bridge VSIX.");
+    vscode.window.showErrorMessage("The bundled mailbox agent is missing. Reinstall the latest Mqaphi VSIX.");
     return;
   }
   if (!token) {
@@ -108,36 +115,56 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote,
-    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(5, Math.max(1, settings.maxConcurrentTasks))),
+    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(3, Math.max(1, settings.maxConcurrentTasks))),
     BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(Math.min(3, Math.max(1, settings.maxConcurrentAssignments))),
     BRIDGE_MAX_TEXT_FILE_BYTES: String(Math.round(Math.min(50, Math.max(1, settings.maxTextFileSizeMb)) * 1024 * 1024))
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
-  agentProcess = spawn(process.execPath, [agentEntry], {
+  const child = spawn(process.execPath, [agentEntry], {
     cwd: context.extensionPath,
     env,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"]
   });
-  agentProcess.stdout?.on("data", chunk => {
+  agentProcess = child;
+  agentWorkspaceRoot = workspace;
+  child.stdout?.on("data", chunk => {
+    if (agentProcess !== child) return;
     stdoutBuffer += chunk.toString();
-    const lines = stdoutBuffer.split(/\r?\n/);
-    stdoutBuffer = lines.pop() ?? "";
-    for (const line of lines) if (line.trim()) handleAgentMessage(line);
+    const parsed = splitCompleteLines(stdoutBuffer);
+    stdoutBuffer = parsed.remainder;
+    for (const line of parsed.lines) if (line.trim()) handleAgentMessage(line);
   });
-  agentProcess.stderr?.on("data", chunk => output.appendLine(chunk.toString().trimEnd()));
-  agentProcess.on("error", error => output.appendLine(`Mailbox agent process error: ${error.message}`));
-  agentProcess.on("exit", (code, signal) => {
+  child.stderr?.on("data", chunk => {
+    if (agentProcess === child) output.appendLine(chunk.toString().trimEnd());
+  });
+  child.on("error", error => {
+    if (agentProcess === child) output.appendLine(`Mailbox agent process error: ${error.message}`);
+  });
+  child.on("exit", (code, signal) => {
     output.appendLine(`Mailbox agent exited (code=${code ?? "null"}, signal=${signal ?? "none"}).`);
-    agentProcess = undefined;
-    stdoutBuffer = "";
+    if (agentProcess === child) {
+      agentProcess = undefined;
+      agentWorkspaceRoot = undefined;
+      stdoutBuffer = "";
+    }
   });
   await new Promise(resolve => setTimeout(resolve, 1000));
-  if (!agentProcess || agentProcess.exitCode !== null) {
-    vscode.window.showErrorMessage("Mailbox agent did not stay running. Check The Bridge output channel.");
+  if (agentProcess !== child || child.exitCode !== null) {
+    vscode.window.showErrorMessage("Mailbox agent did not stay running. Check Mqaphi output channel.");
     return;
   }
-  vscode.window.showInformationMessage("The Bridge mailbox agent is running. ChatGPT tasks will be picked up from the private GitHub repository.");
+
+}
+
+function startMailbox(context: vscode.ExtensionContext): Promise<void> {
+  if (startPromise) return startPromise;
+  const pending = startMailboxInternal(context);
+  const tracked = pending.finally(() => {
+    if (startPromise === tracked) startPromise = undefined;
+  });
+  startPromise = tracked;
+  return tracked;
 }
 
 async function requestAgentShutdown(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
@@ -166,17 +193,47 @@ async function requestAgentShutdown(child: ChildProcess, timeoutMs = 5_000): Pro
 
 async function stopMailbox(): Promise<void> {
   if (!agentProcess) {
-    vscode.window.showInformationMessage("The Bridge mailbox agent is not running.");
+    vscode.window.showInformationMessage("Mqaphi mailbox agent is not running.");
     return;
   }
   const child = agentProcess;
   output.appendLine("Mailbox agent graceful shutdown requested.");
   await requestAgentShutdown(child);
-  if (agentProcess === child) agentProcess = undefined;
+  if (agentProcess === child) {
+    agentProcess = undefined;
+    agentWorkspaceRoot = undefined;
+    stdoutBuffer = "";
+  }
+}
+
+function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Promise<void> {
+  if (workspaceTransitionPromise) return workspaceTransitionPromise;
+  const pending = (async () => {
+    const workspace = workspaceRoot();
+    if (!workspace) {
+      output.appendLine("Automatic startup deferred: no workspace folder is open yet.");
+      return;
+    }
+    const token = await context.secrets.get(TOKEN_KEY);
+    if (!token) {
+      output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
+      return;
+    }
+    if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
+      output.appendLine("Workspace changed. Draining the previous Mqaphi process before binding to the newly selected workspace.");
+      await stopMailbox();
+    }
+    if (!agentProcess) await startMailbox(context);
+  })();
+  const tracked = pending.finally(() => {
+    if (workspaceTransitionPromise === tracked) workspaceTransitionPromise = undefined;
+  });
+  workspaceTransitionPromise = tracked;
+  return tracked;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  output = vscode.window.createOutputChannel("The Bridge");
+  output = vscode.window.createOutputChannel("Mqaphi");
   context.subscriptions.push(output);
   context.subscriptions.push(
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
@@ -184,13 +241,26 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
     vscode.commands.registerCommand("theBridge.showStatus", () => {
       output.show(true);
-      vscode.window.showInformationMessage(`The Bridge mailbox agent: ${agentProcess ? "running" : "stopped"}; workspace: ${workspaceRoot() ?? "not open"}`);
+      vscode.window.showInformationMessage(`Mqaphi mailbox agent: ${agentProcess ? "running" : "stopped"}; workspace: ${workspaceRoot() ?? "not open"}`);
     })
   );
+
+  // Restore polling after restart and when a workspace is opened after VS Code.
+  // A single transition guard prevents duplicate processes; changing workspace
+  // drains the old process before Mqaphi binds to the new selected root.
+  const ensureStarted = () => {
+    void ensureMailboxForCurrentWorkspace(context).catch(error => {
+      output.appendLine(`Automatic startup failed: ${error instanceof Error ? error.message : "unknown error"}`);
+    });
+  };
+  ensureStarted();
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(ensureStarted));
 }
 
 export async function deactivate(): Promise<void> {
   const child = agentProcess;
   agentProcess = undefined;
+  agentWorkspaceRoot = undefined;
+  stdoutBuffer = "";
   if (child) await requestAgentShutdown(child);
 }
