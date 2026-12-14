@@ -9,6 +9,7 @@ import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, type DurableAssignment } from "./assignment-lifecycle.js";
+import { assertWorkspaceIdentity } from "./workspace-identity.js";
 
 const execFileAsync = promisify(execFile);
 const API = (() => {
@@ -28,6 +29,7 @@ const API = (() => {
 const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/chatgpt-vscode-bridge";
 const allowedActor = (process.env.BRIDGE_MAILBOX_ACTOR || "King23Melo").toLowerCase();
 const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
+let activeWorkspaceRoot: string | undefined = workspace;
 const token = process.env.GITHUB_TOKEN;
 const requestedPollMs = Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000);
 const pollMs = process.env.BRIDGE_TEST_MODE === "1"
@@ -47,8 +49,10 @@ if (!workspace || !token) {
 const input = createInterface({ input: process.stdin });
 input.on("line", line => {
   try {
-    const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean };
-    if (message.type === "approval_response" && message.approvalId) {
+    const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean; workspaceRoot?: string | null };
+    if (message.type === "workspace_identity") {
+      activeWorkspaceRoot = typeof message.workspaceRoot === "string" ? message.workspaceRoot : undefined;
+    } else if (message.type === "approval_response" && message.approvalId) {
       pendingApprovals.resolve(message.approvalId, message.approved === true);
     } else if (message.type === "shutdown") {
       // IPC shutdown is portable across Windows, where SIGTERM cannot be
@@ -138,6 +142,9 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
       const parsed = validateDurableAssignment(JSON.parse(stateJson));
       // Return the issue's existing record even if the current task envelope was edited.
       // ensureAssignmentState will convert identity drift into a held failure.
+      if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
+        throw new Error(`Conflicting durable assignment records share revision ${parsed.revision} on issue #${issueNumber}.`);
+      }
       if (!latest || parsed.revision > latest.revision) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
@@ -164,6 +171,13 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
   }
 }
 
+async function assertTaskWorkspaceIdentity(task: ReturnType<typeof parseTask>): Promise<string> {
+  if (task.operation !== "assignment.execute") throw new Error("Workspace identity binding is required for assignment execution.");
+  const expected = task.args.expectedWorkspaceRoot;
+  if (typeof expected !== "string") throw new Error("Assignment expectedWorkspaceRoot is missing.");
+  return await assertWorkspaceIdentity(expected, workspace!, activeWorkspaceRoot);
+}
+
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
   // Serialize identity/fingerprint checks with execution checkpoints and Lead Engineer decisions.
   return await withMutationLock(async () => {
@@ -174,11 +188,13 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
   if (!record) {
     const labels = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : String(label.name ?? ""));
     assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels);
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256 });
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
     if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
-        JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
+        JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn) ||
+        record.expectedWorkspaceRoot !== task.args.expectedWorkspaceRoot ||
+        record.envelopeRevision !== task.args.assignmentRevision) {
       const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
       const updated = markAssignmentIntegrityFailure(record, reason);
       if (updated !== record) {
@@ -373,7 +389,8 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
   return { branch, remote, commitSha };
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget) {
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
+  if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -582,8 +599,12 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
 
+  const expectedWorkspaceRoot = String(task.args.expectedWorkspaceRoot);
+  const workspacePath = await assertTaskWorkspaceIdentity(task);
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
-    status: "started", objective, guidelines, totalSteps: steps.length,
+    status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+    assignmentRevision: task.args.assignmentRevision, checkpoint: startIndex, executionState: "running",
+    objective, guidelines, totalSteps: steps.length,
     executionModel: "sequential; explicit instructions only; no autonomous step generation"
   });
 
@@ -593,9 +614,12 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     steps,
     startIndex,
     async (step, index) => {
+      const verifiedWorkspace = await assertTaskWorkspaceIdentity(task);
       await assertAssignmentNotInvalidated(issue, task);
       await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
-        status: "started", step: index + 1, totalSteps: steps.length,
+        status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+        workspaceRoot: verifiedWorkspace, assignmentRevision: task.args.assignmentRevision, checkpoint: index,
+        executionState: "running", step: index + 1, totalSteps: steps.length,
         instruction: step.instruction, operation: step.operation
       });
       const childTask = {
@@ -628,25 +652,28 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         // and persist the active-step boundary inside the lane so a queued rejection
         // cannot slip between approval and the side effect.
         return await withMutationLock(async () => {
+          await assertTaskWorkspaceIdentity(task);
           await assertAssignmentNotInvalidated(issue, task);
           durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
           await persistAssignmentState(issue, durable);
-          return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget);
+          return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget, expectedWorkspaceRoot);
         });
       }
       // Even read-only steps persist their active boundary under the same short
       // state lock, preventing a stale write from overwriting a concurrent rejection.
       await withMutationLock(async () => {
+        await assertTaskWorkspaceIdentity(task);
         await assertAssignmentNotInvalidated(issue, task);
         durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
         await persistAssignmentState(issue, durable);
       });
-      return await execute(issue.number, childTask);
+      return await execute(issue.number, childTask, false, undefined, undefined, expectedWorkspaceRoot);
     },
     async (step, index, result) => {
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
+      await assertTaskWorkspaceIdentity(task);
       await withMutationLock(async () => {
         const latest = await readAssignmentState(issue.number, task);
         if (latest) durable = latest;
@@ -659,7 +686,9 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       completed.push({ id: step.id, operation: step.operation, result });
       try {
         await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-          ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
+          ok: true, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+        assignmentRevision: task.args.assignmentRevision, checkpoint: index + 1, executionState: "step-completed",
+        step: index + 1, totalSteps: steps.length, operation: step.operation, result
         });
       } catch (error) {
         // Progress comments are informational; the durable checkpoint is authoritative.
@@ -681,7 +710,9 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         }
       });
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
+        ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+        assignmentRevision: task.args.assignmentRevision, checkpoint: index, executionState: "step-failed",
+        step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
     }
   );
@@ -699,7 +730,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   return await withMutationLock(async () => {
     await assertAssignmentNotInvalidated(issue, task);
     const report = {
-      status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
+      status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+      workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
+      checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
+      objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
       guidelinesApplied: guidelines, completed
     };
     await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
@@ -771,13 +805,16 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     if (task.operation === "assignment.execute") {
+      await assertTaskWorkspaceIdentity(task);
       durable = await ensureAssignmentState(issue, task);
       isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
       const assignmentSteps = task.args.steps as Array<{ id: string; operation: string; args: Record<string, unknown> }>;
+      await assertTaskWorkspaceIdentity(task);
       await preflightAssignmentWorkspace(workspace!, assignmentSteps.slice(durable.nextStepIndex));
       await withMutationLock(async () => {
+        await assertTaskWorkspaceIdentity(task!);
         await assertAssignmentEnvelopeUnchanged(issue, task!);
         const latest = await readAssignmentState(issue.number, task!);
         if (!latest) throw new Error("Assignment durable state disappeared before execution.");
@@ -837,7 +874,9 @@ async function processIssue(issue: any): Promise<void> {
         // as the durable terminal transition. A rejection cannot land between
         // state persistence and a stale success result comment.
         await postComment(issue.number, `bridge-result:${task!.taskId}`, {
-          ok: !assignmentFailed, taskId: task!.taskId, operation: task!.operation, result
+          ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId ?? task!.taskId),
+          workspaceRoot: await assertTaskWorkspaceIdentity(task!), assignmentRevision: task!.args.assignmentRevision,
+          executionState: durable!.state, checkpoint: durable!.nextStepIndex, operation: task!.operation, result
         });
       });
     } else {
@@ -861,7 +900,13 @@ async function processIssue(issue: any): Promise<void> {
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
     try {
-      await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, { ok: false, taskId: task?.taskId, operation: task?.operation, error: message });
+      await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
+        ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
+        workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+        assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
+        executionState: durable?.state ?? "rejected-before-execution", checkpoint: durable?.nextStepIndex ?? 0,
+        phase: task ? "execution" : "envelope-validation", operation: task?.operation, error: message
+      });
       await updateLabels(issue, "failed");
     } catch (reportError) {
       console.error(`Could not report issue #${issue.number}: ${reportError instanceof Error ? reportError.message : "unknown reporting error"}`);
