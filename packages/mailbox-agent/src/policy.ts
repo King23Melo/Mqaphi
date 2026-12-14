@@ -87,10 +87,26 @@ async function createBackup(root: string, relativePath: string, bytes: Buffer): 
 }
 
 async function atomicWrite(target: string, bytes: Buffer): Promise<void> {
-  const temp = path.join(path.dirname(target), "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
+  const parentPath = path.dirname(target);
+  const parentInfo = await lstat(parentPath);
+  const canonicalParent = await realpath(parentPath);
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || canonicalParent !== parentPath) {
+    throw new Error("Workspace parent changed or is linked; refusing atomic replacement.");
+  }
+  const targetInfo = await lstat(target);
+  if (!targetInfo.isFile() || targetInfo.isSymbolicLink() || targetInfo.nlink > 1) {
+    throw new Error("Workspace target is not a regular, unlinked file; refusing atomic replacement.");
+  }
+  const temp = path.join(parentPath, "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
   try {
+    // Recheck the parent immediately before creating the sibling temporary file.
+    const parentAgain = await realpath(parentPath);
+    if (parentAgain !== canonicalParent) throw new Error("Workspace parent changed during atomic replacement.");
     await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
     await rename(temp, target);
+    if (await realpath(parentPath) !== canonicalParent) {
+      throw new Error("Workspace parent changed during atomic replacement; verify the target manually.");
+    }
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
