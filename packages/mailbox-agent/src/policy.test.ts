@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -342,5 +342,63 @@ test("restore rejects backup metadata changed after the approval snapshot was pr
     if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
     await rm(root, { recursive: true, force: true });
     await rm(audit, { recursive: true, force: true });
+  }
+});
+
+
+test("assignment workspace preflight rejects a stale later write before an earlier create mutates", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-stale-"));
+  try {
+    await writeFile(path.join(root, "existing.txt"), "original");
+    const steps = [
+      { id: "create-first", operation: "workspace.create", args: { path: "new-file.txt", content: "new" } },
+      { id: "write-second", operation: "workspace.write", args: {
+        path: "existing.txt", content: "updated", expectedSha256: createHash("sha256").update("stale").digest("hex")
+      } }
+    ];
+    await assert.rejects(preflightAssignmentWorkspace(root, steps), /expected SHA-256 does not match/);
+    await assert.rejects(readFile(path.join(root, "new-file.txt")), { code: "ENOENT" });
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "original");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("assignment workspace preflight rejects existing create targets and duplicate mutation targets", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-targets-"));
+  try {
+    await writeFile(path.join(root, "existing.txt"), "original");
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "create-existing", operation: "workspace.create", args: { path: "existing.txt", content: "overwrite" } }
+    ]), /target already exists/);
+
+    const digest = createHash("sha256").update("original").digest("hex");
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "write-first", operation: "workspace.write", args: { path: "existing.txt", content: "first", expectedSha256: digest } },
+      { id: "write-again", operation: "workspace.write", args: { path: "existing.txt", content: "second", expectedSha256: digest } }
+    ]), /already scheduled for mutation/);
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "original");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("assignment workspace preflight accepts distinct valid file targets", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-valid-"));
+  try {
+    await writeFile(path.join(root, "one.txt"), "one");
+    await writeFile(path.join(root, "two.txt"), "two");
+    await preflightAssignmentWorkspace(root, [
+      { id: "write-one", operation: "workspace.write", args: {
+        path: "one.txt", content: "ONE", expectedSha256: createHash("sha256").update("one").digest("hex")
+      } },
+      { id: "write-two", operation: "workspace.write", args: {
+        path: "two.txt", content: "TWO", expectedSha256: createHash("sha256").update("two").digest("hex")
+      } }
+    ]);
+    assert.equal(await readFile(path.join(root, "one.txt"), "utf8"), "one");
+    assert.equal(await readFile(path.join(root, "two.txt"), "utf8"), "two");
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
