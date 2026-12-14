@@ -7,7 +7,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -140,11 +140,43 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
   const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const dependsOn = Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [];
+  const planSha256 = assignmentPlanFingerprint(task);
   let record = await readAssignmentState(issue.number, task);
   if (!record) {
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId,
-      dependsOn: Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [] });
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256 });
     await persistAssignmentState(issue, record);
+  } else {
+    if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
+        JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
+      throw new Error("Assignment identity or dependency metadata changed; refusing to reuse its durable state.");
+    }
+    try {
+      const bound = bindAssignmentPlan(record, planSha256);
+      if (bound !== record) {
+        record = bound;
+        await persistAssignmentState(issue, record);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Assignment plan integrity check failed.";
+      // A mismatch on an executable assignment becomes a durable held failure,
+      // so poll/restart reconstruction cannot accidentally free its execution slot.
+      if (record.state === "failed-awaiting-resolution" && record.error?.includes("plan integrity")) {
+        return record;
+      }
+      if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+          record.state === "failed-awaiting-resolution") {
+        record = transitionAssignment(record, {
+          state: "failed-awaiting-resolution",
+          slotHeld: true,
+          activeStepId: undefined,
+          error: `Assignment plan integrity failure: ${reason}`.slice(0, 3000)
+        });
+        await persistAssignmentState(issue, record);
+      } else {
+        throw error;
+      }
+    }
   }
   stateCache.set(assignmentId, record);
   return record;
