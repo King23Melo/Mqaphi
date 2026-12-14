@@ -70,19 +70,17 @@ function storageRoot(): string {
 }
 function backupRoot(): string { return path.join(storageRoot(), "backups"); }
 
-function sameResolvedPath(left: string, right: string): boolean {
-  const a = path.resolve(left), b = path.resolve(right);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
 async function validatedBackupRoot(): Promise<string> {
   const appRoot = storageRoot();
   const backups = backupRoot();
   await mkdir(backups, { recursive: true, mode: 0o700 });
+  // lstat is intentional: realpath follows junctions/symlinks and can return
+  // platform-specific canonical spellings (notably Windows extended paths).
+  // Reject a link at either Bridge-owned directory boundary without comparing
+  // those platform-specific path strings.
   for (const directory of [appRoot, backups]) {
     const info = await lstat(directory);
-    const canonical = await realpath(directory);
-    if (!info.isDirectory() || info.isSymbolicLink() || !sameResolvedPath(canonical, directory)) {
+    if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup access.");
     }
   }
