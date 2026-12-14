@@ -117,7 +117,11 @@ export async function resolveWorkspaceFile(root: string, relativePath: string): 
   const canonicalRel = path.relative(canonicalRoot, canonical);
   if (canonicalRel.startsWith("..") || path.isAbsolute(canonicalRel)) throw new Error("Symlink target escapes the configured workspace.");
   assertSafeRelativePath(canonicalRel);
-  if (!(await stat(canonical)).isFile()) throw new Error("Only regular files are supported.");
+  const info = await stat(canonical);
+  if (!info.isFile()) throw new Error("Only regular files are supported.");
+  // A hard link inside the workspace can alias the same inode as a file outside
+  // the workspace; realpath alone cannot reveal that boundary crossing.
+  if (info.nlink > 1) throw new Error("Hard-linked files are not supported because they may alias content outside the workspace.");
   return canonical;
 }
 
