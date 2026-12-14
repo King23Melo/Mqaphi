@@ -76,7 +76,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.list | directory (optional) | List one safe directory |
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
-| workspace.validate | script: typecheck/test/validate/lint | Run one fixed npm script; pre-authorized inside an assignment |
+| workspace.validate | script: typecheck/test/validate/lint/build | Run one fixed npm script; pre-authorized inside an assignment |
 | workspace.create | path, content | Create a new UTF-8 text file only; fail if it already exists; pre-authorized inside an assignment; standalone task requires approval |
 | workspace.write | path, content, expectedSha256 | Replace existing file after expected-hash check; pre-authorized inside an assignment; standalone task requires approval |
 | workspace.restore | backupId | Restore a same-workspace backup after interactive approval; current contents are preserved in a safety backup |
