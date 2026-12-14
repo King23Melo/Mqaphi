@@ -44,14 +44,30 @@ export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | un
 export function validateDurableAssignment(value: unknown): DurableAssignment {
   if (!value || typeof value !== "object") throw new Error("Invalid durable assignment record.");
   const record = value as DurableAssignment;
-  if (record.schemaVersion !== 1 || !/^[A-Za-z0-9._-]{1,80}$/.test(record.assignmentId) ||
+  const validId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(id);
+  const validTimestamp = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
+  const validLeadEngineer = record.leadEngineer === undefined ||
+    (!!record.leadEngineer && typeof record.leadEngineer === "object" &&
+      ["accepted","rejected","resumed","cancelled"].includes(record.leadEngineer.decision) &&
+      typeof record.leadEngineer.actor === "string" && /^[A-Za-z0-9-]{1,39}$/.test(record.leadEngineer.actor) &&
+      validTimestamp(record.leadEngineer.at) &&
+      (record.leadEngineer.reason === undefined || typeof record.leadEngineer.reason === "string"));
+  if (record.schemaVersion !== 1 || !validId(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
-      !/^[A-Za-z0-9._-]{1,80}$/.test(record.taskId) || !Array.isArray(record.dependsOn) ||
-      !Array.isArray(record.completedStepIds) || (record.activeStepId !== undefined && !/^[A-Za-z0-9._-]{1,80}$/.test(record.activeStepId)) ||
+      !validId(record.taskId) || !Array.isArray(record.dependsOn) || !record.dependsOn.every(validId) ||
+      new Set(record.dependsOn).size !== record.dependsOn.length ||
+      !Array.isArray(record.completedStepIds) || !record.completedStepIds.every(validId) ||
+      new Set(record.completedStepIds).size !== record.completedStepIds.length ||
+      (record.activeStepId !== undefined && !validId(record.activeStepId)) ||
+      (record.failedStepId !== undefined && !validId(record.failedStepId)) ||
+      (record.slotHeld !== undefined && typeof record.slotHeld !== "boolean") ||
+      (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
+      (record.error !== undefined && typeof record.error !== "string") ||
+      !validLeadEngineer ||
       (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
-      Number.isNaN(Date.parse(record.updatedAt))) throw new Error("Durable assignment record failed schema validation.");
+      !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
   return record;
 }
 
