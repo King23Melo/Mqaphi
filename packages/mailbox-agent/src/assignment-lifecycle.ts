@@ -83,6 +83,23 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   return next;
 }
 
+/** Fail closed when an assignment's issue identity or executable plan changes. */
+export function markAssignmentIntegrityFailure(record: DurableAssignment, reason: string): DurableAssignment {
+  if (record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
+  const completed = record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted";
+  if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+      record.state === "failed-awaiting-resolution" || completed) {
+    if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
+    return transitionAssignment(record, {
+      state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
+      slotHeld: completed ? false : true,
+      activeStepId: undefined,
+      error: `Assignment integrity failure: ${reason}`.slice(0, 3000)
+    });
+  }
+  throw new Error(reason);
+}
+
 export function applyLeadEngineerCommand(record: DurableAssignment, command: LeadEngineerCommand, actor: string): DurableAssignment {
   if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
   if (command.action === "accept") {
