@@ -223,7 +223,7 @@ export function recoverInterruptedAssignment(record: DurableAssignment): Durable
     ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
     activeStepId: undefined,
     error: interruptedStep
-      ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /bridge resolve <id> resume or cancel.`
+      ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /mqaphi resolve <id> resume or cancel.`
       : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
   });
 }
