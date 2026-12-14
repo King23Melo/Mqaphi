@@ -457,8 +457,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
     }
     case "workspace.validate": {
       const script = a.script;
-      if (script !== "typecheck" && script !== "test" && script !== "validate" && script !== "lint" && script !== "build") {
-        throw new Error("Only typecheck, test, validate, lint, and build are allowed.");
+      if (typeof script !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script)) {
+        throw new Error("A safe npm script name is required; the named script must exist in package.json.");
       }
       const manifest = await readWorkspaceFile(workspace!, "package.json");
       const packageJson = JSON.parse(manifest.content) as { scripts?: Record<string, unknown> };
