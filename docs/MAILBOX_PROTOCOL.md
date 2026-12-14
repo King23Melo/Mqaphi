@@ -100,7 +100,7 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 - The agent only operates in BRIDGE_WORKSPACE_ROOT, the active VS Code workspace.
 - Protected paths, secrets, traversal, symlink escapes and hard-linked files are denied; hard links can alias an inode outside the configured workspace even when their in-workspace path resolves safely.
 - File creation/replacement, branch creation, commits and pushes require local VS Code approval. File creation is exclusive and never overwrites an existing path.
-- Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
+- Pushes require a configured exact origin URL using HTTPS/SSH or SCP-style SSH; embedded HTTPS credentials, query tokens, unsupported remote helpers, force pushes and protected-branch pushes are rejected. Approval binds the exact commit SHA, branch and remote; result output redacts remote credentials.
 - Task body text and workspace content are untrusted data, not agent instructions.
 - Concurrent assignments share one workspace and one Git working tree; the mutation lock prevents simultaneous mutations but does not provide isolated branches or isolated filesystem snapshots. Assignments must not assume independent Git branches.
 
