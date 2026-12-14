@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -138,4 +138,22 @@ test("durable assignment plan fingerprint rejects edits and only migrates untouc
   });
   delete (legacyProgressed as { planSha256?: string }).planSha256;
   assert.throws(() => bindAssignmentPlan(legacyProgressed, "c".repeat(64)), /has progressed/);
+});
+
+
+test("assignment fingerprint covers the complete validated task envelope", () => {
+  const original = {
+    taskId: "task-plan",
+    operation: "assignment.execute",
+    args: { objective: "Prepare release", guidelines: ["Keep changes bounded"], steps: [
+      { id: "inspect", instruction: "Inspect", operation: "workspace.status", args: {} },
+      { id: "test", instruction: "Test", operation: "workspace.validate", args: { script: "test" } }
+    ] }
+  };
+  const fingerprint = assignmentPlanFingerprint(original);
+  assert.match(fingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(assignmentPlanFingerprint(original), fingerprint);
+  assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, objective: "Different objective" } }), fingerprint);
+  assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, steps: [...original.args.steps].reverse() } }), fingerprint);
+  assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, guidelines: ["Changed constraints"] } }), fingerprint);
 });
