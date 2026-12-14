@@ -70,6 +70,25 @@ function storageRoot(): string {
 }
 function backupRoot(): string { return path.join(storageRoot(), "backups"); }
 
+function sameResolvedPath(left: string, right: string): boolean {
+  const a = path.resolve(left), b = path.resolve(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+async function validatedBackupRoot(): Promise<string> {
+  const appRoot = storageRoot();
+  const backups = backupRoot();
+  await mkdir(backups, { recursive: true, mode: 0o700 });
+  for (const directory of [appRoot, backups]) {
+    const info = await lstat(directory);
+    const canonical = await realpath(directory);
+    if (!info.isDirectory() || info.isSymbolicLink() || !sameResolvedPath(canonical, directory)) {
+      throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup access.");
+    }
+  }
+  return backups;
+}
+
 async function createBackup(root: string, relativePath: string, bytes: Buffer): Promise<{ backupId: string; sha256: string }> {
   const canonicalRoot = await realpath(root);
   const backupId = randomUUID();
@@ -80,9 +99,9 @@ async function createBackup(root: string, relativePath: string, bytes: Buffer): 
     sha256: digest, createdAt: createdAt.toISOString(),
     expiresAt: new Date(createdAt.getTime() + BACKUP_TTL_MS).toISOString()
   };
-  await mkdir(backupRoot(), { recursive: true });
-  await writeFile(path.join(backupRoot(), backupId + ".bak"), bytes, { flag: "wx", mode: 0o600 });
-  await writeFile(path.join(backupRoot(), backupId + ".json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
+  const directory = await validatedBackupRoot();
+  await writeFile(path.join(directory, backupId + ".bak"), bytes, { flag: "wx", mode: 0o600 });
+  await writeFile(path.join(directory, backupId + ".json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
   return { backupId, sha256: digest };
 }
 
@@ -346,7 +365,8 @@ export async function replaceWorkspaceFile(root: string, relativePath: string, c
 export async function inspectWorkspaceBackup(root: string, backupId: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(backupId)) throw new Error("Invalid backup ID.");
   const canonicalRoot = await realpath(root);
-  const metaPath = path.join(backupRoot(), backupId + ".json");
+  const directory = await validatedBackupRoot();
+  const metaPath = path.join(directory, backupId + ".json");
   let metadata: BackupMetadata;
   try { const metadataBytes = await readBoundedFile(metaPath, MAX_BACKUP_METADATA_BYTES, "Backup metadata"); assertUtf8Text(metadataBytes, "Backup metadata"); metadata = JSON.parse(metadataBytes.toString("utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
@@ -364,7 +384,7 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   if (metadata.workspacePath !== canonicalRoot) throw new Error("Backup belongs to a different workspace.");
   assertSafeRelativePath(metadata.relativePath);
   const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
-  const backupBytes = await readBoundedFile(path.join(backupRoot(), backupId + ".bak"), maxTextFileBytes(), "Backup");
+  const backupBytes = await readBoundedFile(path.join(directory, backupId + ".bak"), maxTextFileBytes(), "Backup");
   assertUtf8Text(backupBytes, "Backup");
   if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
   return { metadata, target, backupBytes };
