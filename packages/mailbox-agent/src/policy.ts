@@ -96,7 +96,7 @@ export function assertSafeRelativePath(value: string): void {
     const name = segment.toLowerCase();
     if (process.platform === "win32" && (
       segment.includes(":") || /[. ]$/.test(segment) ||
-      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(segment)
+      /^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i.test(segment)
     )) {
       throw new Error("Windows drive, alternate-stream, trailing-dot/space and reserved device paths are not permitted.");
     }
