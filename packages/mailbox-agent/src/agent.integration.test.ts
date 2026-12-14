@@ -557,7 +557,8 @@ test("user-authored assignment scope authorizes bounded npm dependency installat
     assert.equal(payload.result.completed[0].result.exitCode, 0);
     assert.equal(stdout.includes('"type":"approval_required"'), false,
       "dependency installation explicitly listed in the immutable assignment must not request individual approval");
-    assert.equal(await fs.stat(path.join(workspace, "node_modules")).then(() => true, () => false), true);
+    assert.equal(await fs.stat(path.join(workspace, "package-lock.json")).then(() => true, () => false), true,
+      "npm install must create the project lockfile even when the fixture has no external dependencies");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
