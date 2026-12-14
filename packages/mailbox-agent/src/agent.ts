@@ -296,7 +296,21 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata) {
+type GitPushTarget = { branch: string; remote: string };
+
+async function inspectGitPushTarget(): Promise<GitPushTarget> {
+  const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
+  if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
+  const remote = (await runGit(["remote", "get-url", "origin"])).trim();
+  if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
+  const branch = (await runGit(["branch", "--show-current"])).trim();
+  if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
+    throw new Error("Push from protected branch is blocked.");
+  }
+  return { branch, remote };
+}
+
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget) {
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -434,13 +448,13 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return { output: await runGit(["commit", "-m", message]) };
     }
     case "git.push": {
-      const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
-      if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
-      const remote = (await runGit(["remote", "get-url", "origin"])).trim();
-      if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
-      const branch = (await runGit(["branch", "--show-current"])).trim();
-      if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) throw new Error("Push from protected branch is blocked.");
-      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
+      const approvalTarget = approvedGitPushTarget ?? await inspectGitPushTarget();
+      const currentTarget = await inspectGitPushTarget();
+      if (currentTarget.branch !== approvalTarget.branch || currentTarget.remote.toLowerCase() !== approvalTarget.remote.toLowerCase()) {
+        throw new Error("Git branch or origin changed after approval; push was rejected. Review and approve the new target.");
+      }
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation,
+        `Push local branch ${approvalTarget.branch} to origin ${approvalTarget.remote}. Force push is not used.`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
       return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
     }
@@ -491,9 +505,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       if (isMutating(childTask.operation)) {
         const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
           ? (await inspectWorkspaceBackup(workspace!, childTask.args.backupId)).metadata : undefined;
+        const gitPushTarget = childTask.operation === "git.push" ? await inspectGitPushTarget() : undefined;
         const detail = restoreSnapshot
           ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
-          : await approvalDetails(childTask);
+          : await approvalDetails(childTask, gitPushTarget);
         const approved = await approval(issue.number, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
@@ -504,7 +519,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
           await assertAssignmentNotInvalidated(issue, task);
           durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
           await persistAssignmentState(issue, durable);
-          return await execute(issue.number, childTask, true, restoreSnapshot);
+          return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget);
         });
       }
       // Even read-only steps persist their active boundary under the same short
@@ -586,7 +601,7 @@ function isMutating(operation: string): boolean {
     operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
-async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
+async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget?: GitPushTarget): Promise<string> {
   const a = task.args;
   switch (task.operation) {
     case "workspace.validate":
@@ -605,15 +620,8 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
     case "git.commit":
       return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
     case "git.push": {
-      const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
-      if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
-      const remote = (await runGit(["remote", "get-url", "origin"])).trim();
-      if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
-      const branch = (await runGit(["branch", "--show-current"])).trim();
-      if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
-        throw new Error("Push from protected branch is blocked.");
-      }
-      return `Push local branch ${branch} to origin ${remote}. The exact origin allowlist is configured locally; force push is not used.`;
+      const target = gitPushTarget ?? await inspectGitPushTarget();
+      return `Push local branch ${target.branch} to origin ${target.remote}. The exact origin allowlist is configured locally; force push is not used.`;
     }
     default:
       return `Approve mailbox operation ${task.operation}.`;
@@ -664,12 +672,13 @@ async function processIssue(issue: any): Promise<void> {
         // Never hold the global mutation lane while waiting for human approval.
         const restoreSnapshot = task!.operation === "workspace.restore" && typeof task!.args.backupId === "string"
           ? (await inspectWorkspaceBackup(workspace!, task!.args.backupId)).metadata : undefined;
+        const gitPushTarget = task!.operation === "git.push" ? await inspectGitPushTarget() : undefined;
         const details = restoreSnapshot
           ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
-          : await approvalDetails(task!);
+          : await approvalDetails(task!, gitPushTarget);
         const approved = await approval(issue.number, task!.taskId, task!.operation, details);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        return await withMutationLock(() => execute(issue.number, task!, true, restoreSnapshot));
+        return await withMutationLock(() => execute(issue.number, task!, true, restoreSnapshot, gitPushTarget));
       }
       return await execute(issue.number, task!);
     };
