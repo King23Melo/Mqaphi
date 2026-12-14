@@ -450,7 +450,6 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
-      completed.push({ id: step.id, operation: step.operation, result });
       const checkpointed = transitionAssignment(durable, {
         state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined,
         nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id]
@@ -458,9 +457,15 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       // Advance the in-memory checkpoint only after durable persistence succeeds.
       await persistAssignmentState(issue, checkpointed);
       durable = checkpointed;
-      await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
-      });
+      completed.push({ id: step.id, operation: step.operation, result });
+      try {
+        await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
+          ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
+        });
+      } catch (error) {
+        // Progress comments are informational; the durable checkpoint is authoritative.
+        console.error(`Could not post success result for assignment step ${step.id}: ${error instanceof Error ? error.message : "unknown"}`);
+      }
     },
     async (step, index, error) => {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
