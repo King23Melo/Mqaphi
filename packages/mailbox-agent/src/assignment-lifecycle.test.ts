@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -424,3 +424,28 @@ test("terminal success publication and rejection have one serialized lifecycle o
   assert.deepEqual(durable.completedStepIds, ["final"]);
 });
 
+
+test("durable assignment identity rejects stale task IDs, assignment IDs, workspace roots and envelope revisions", () => {
+  const bound = makeDurableAssignment({
+    assignmentId: "identity-assignment",
+    issueNumber: 44,
+    taskId: "identity-task",
+    dependsOn: [],
+    planSha256: "d".repeat(64),
+    expectedWorkspaceRoot: "C:\\Arvelo",
+    envelopeRevision: 3
+  });
+  const expected = {
+    assignmentId: "identity-assignment",
+    issueNumber: 44,
+    taskId: "identity-task",
+    dependsOn: [],
+    expectedWorkspaceRoot: "C:\\Arvelo",
+    envelopeRevision: 3
+  };
+  assert.doesNotThrow(() => assertAssignmentEnvelopeIdentity(bound, expected));
+  assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, taskId: "stale-task" }), /identity.*changed/);
+  assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, assignmentId: "unrelated-assignment" }), /identity.*changed/);
+  assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, expectedWorkspaceRoot: "C:\\Other" }), /identity.*changed/);
+  assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, envelopeRevision: 4 }), /identity.*changed/);
+});
