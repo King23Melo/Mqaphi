@@ -263,6 +263,13 @@ export async function replaceWorkspaceFile(root: string, relativePath: string, c
   const previousSha256 = sha256(previous);
   if (previousSha256.toLowerCase() !== expectedSha256.toLowerCase()) throw new Error("File changed since it was read. Re-read and prepare a new change.");
   const backup = await createBackup(root, relativePath, previous);
+  // Recheck the optimistic precondition after backup creation and immediately
+  // before replacement so an external edit during backup preparation is not lost.
+  const latestBeforeWrite = await readBoundedFile(absolute, maxTextFileBytes(), "Existing file before replacement");
+  assertUtf8Text(latestBeforeWrite, "Existing file before replacement");
+  if (sha256(latestBeforeWrite) !== previousSha256) {
+    throw new Error(`File changed during replacement preparation. No replacement was applied. Safety backup retained: ${backup.backupId}.`);
+  }
   await atomicWrite(absolute, bytes);
   const newSha256 = sha256(bytes);
   try {
@@ -361,6 +368,13 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
     // The restore is not committed until both verification and audit persistence succeed.
     // Roll back to the exact pre-restore bytes preserved in the safety backup.
     try {
+      // Do not overwrite an external edit made after restoration. Roll back only
+      // while the target still contains the exact restored bytes from this operation.
+      const latestDuringRollback = await readBoundedFile(target, maxTextFileBytes(), "Restored file during rollback");
+      assertUtf8Text(latestDuringRollback, "Restored file during rollback");
+      if (sha256(latestDuringRollback) !== metadata.sha256) {
+        throw new Error("Target changed after restore; refusing to overwrite newer content during rollback.");
+      }
       await atomicWrite(target, current);
       const rolledBack = await readBoundedFile(target, maxTextFileBytes(), "Rolled-back file");
       assertUtf8Text(rolledBack, "Rolled-back file");
