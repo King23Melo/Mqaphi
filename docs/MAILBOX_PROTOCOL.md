@@ -87,7 +87,7 @@ The local agent does not decide its own engineering scope or permission level.
 No shell command is accepted in the task schema.
 
 ## Result handling
-Local VS Code approval is required for workspace.validate, workspace.create, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.
+Local VS Code approval is required for workspace.validate, workspace.create, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt. File create/replace approvals include the destination, expected prior hash where applicable, new-content SHA-256, UTF-8 byte count and a bounded content preview. Git push approval is bound to the exact local branch, origin URL and commit SHA shown in the prompt; immediately before pushing, all three are rechecked and the push uses an explicit commit-to-branch refspec without force.
 
 The agent comments with markers:
 - bridge-started:task-id
