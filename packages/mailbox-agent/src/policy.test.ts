@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir, link } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, atomicWrite } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -528,3 +528,45 @@ test("backup inspection rejects redirected backup storage directories", async ()
   }
 });
 
+
+
+test("atomic replacement detects and preserves a target replaced after temp preparation", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-atomic-target-race-"));
+  try {
+    const target = path.join(root, "target.txt");
+    await writeFile(target, "original");
+    const canonicalTarget = await realpath(target);
+    await assert.rejects(
+      atomicWrite(canonicalTarget, Buffer.from("bridge replacement"), async () => {
+        // Model an external process replacing the target after the Bridge
+        // prepared its temporary file but before the final rename.
+        await rm(target);
+        await writeFile(target, "external replacement");
+      }),
+      /identity or content metadata changed immediately before atomic replacement/
+    );
+    assert.equal(await readFile(target, "utf8"), "external replacement");
+    const entries = await import("node:fs/promises").then(fs => fs.readdir(root));
+    assert.deepEqual(entries, ["target.txt"], "temporary replacement file is cleaned up after rejection");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("atomic replacement detects in-place external edits before rename", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-atomic-inplace-race-"));
+  try {
+    const target = path.join(root, "target.txt");
+    await writeFile(target, "before");
+    const canonicalTarget = await realpath(target);
+    await assert.rejects(
+      atomicWrite(canonicalTarget, Buffer.from("bridge"), async () => {
+        await writeFile(target, "external");
+      }),
+      /identity or content metadata changed immediately before atomic replacement/
+    );
+    assert.equal(await readFile(target, "utf8"), "external");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
