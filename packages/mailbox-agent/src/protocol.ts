@@ -129,7 +129,7 @@ export function validateAssignmentSteps(value: unknown): AssignmentStep[] {
     if (typeof step.instruction !== "string" || !step.instruction.trim() || step.instruction.length > 1000) {
       throw new Error("Each assignment step requires an explicit instruction of at most 1000 characters.");
     }
-    if (/\\b(?:do what(?:ever)?(?:'s| is) needed|fix it|handle this|as appropriate|whatever is necessary|etc\\.?)\\b/i.test(step.instruction)) {
+    if (/\b(?:do what(?:ever)?(?:'s| is) needed|fix it|handle this|as appropriate|whatever is necessary|etc\.?)\b/i.test(step.instruction)) {
       throw new Error(`Assignment step "${step.id}" has ambiguous or non-actionable instructions; specify the exact operation and intended result.`);
     }
     if (typeof step.operation !== "string" || !ASSIGNMENT_STEP_OPERATIONS.has(step.operation)) {
