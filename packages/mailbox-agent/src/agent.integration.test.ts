@@ -535,11 +535,11 @@ test("standalone npm dependency installation still requires interactive approval
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(() => stdout.includes('"type":"approval_required"'), "standalone install approval prompt", 8_000, () => harness.diagnostics(child!));
-    const event = stdout.split(/\\r?\\n/).map(line => {
+    const event = stdout.split(/\r?\n/).map(line => {
       try { return JSON.parse(line); } catch { return undefined; }
     }).find(item => item?.type === "approval_required" && item.taskId === "standalone-install");
     assert.ok(event);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: event.approvalId, approved: false }) + "\\n");
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: event.approvalId, approved: false }) + "\n");
     await waitFor(
       () => commentBodies(harness, 710).some(body => body.includes("<!-- bridge-result:standalone-install-task -->")),
       "standalone install denial result",
