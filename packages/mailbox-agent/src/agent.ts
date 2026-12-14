@@ -686,7 +686,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   });
 }
 
-const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
+const maxConcurrentTasks = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
 const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
 const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
