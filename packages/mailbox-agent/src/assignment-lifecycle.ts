@@ -18,6 +18,9 @@ export interface DurableAssignment {
   activeStepId?: string | undefined;
   /** SHA-256 of the immutable task envelope used to create this assignment. */
   planSha256?: string;
+  /** Immutable identity copied from the current GitHub task envelope. */
+  expectedWorkspaceRoot?: string;
+  envelopeRevision?: number;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
 }
@@ -64,7 +67,10 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
       (record.error !== undefined && typeof record.error !== "string") ||
       !validLeadEngineer ||
-      (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) ||
+      (record.expectedWorkspaceRoot !== undefined && (typeof record.expectedWorkspaceRoot !== "string" || !record.expectedWorkspaceRoot.trim())) ||
+      (record.envelopeRevision !== undefined && (!Number.isSafeInteger(record.envelopeRevision) || record.envelopeRevision < 1)) ||
+      !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
@@ -86,7 +92,7 @@ export function assignmentPlanFingerprint(task: { taskId: string; operation: str
   return createHash("sha256").update(JSON.stringify(canonicalizePlanValue(task))).digest("hex");
 }
 
-export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string }): DurableAssignment {
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
   return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
 }
 
