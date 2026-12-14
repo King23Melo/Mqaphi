@@ -518,6 +518,53 @@ test("resuming a recovered assignment retries only the failed step and preserves
 });
 
 
+test("user-authored assignment scope authorizes the named project build without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-build-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-build-fixture",
+    private: true,
+    scripts: { build: "node -e \\"process.stdout.write('mqaphi-build-ok')\\"" }
+  }));
+  const args = {
+    assignmentId: "build-proof",
+    objective: "Run the project's explicitly named build script without an individual approval prompt",
+    guidelines: ["Run only the named build script", "Do not modify project files"],
+    steps: [{
+      id: "build-project",
+      instruction: "Run the package build script",
+      operation: "workspace.validate",
+      args: { script: "build" }
+    }]
+  };
+  const issue = makeIssue(708, taskBody("build-autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 708).some(body => body.includes("<!-- bridge-result:build-autonomy-task -->")),
+      "task-scoped autonomous build result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 708).find(body => body.includes("<!-- bridge-result:build-autonomy-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true);
+    assert.equal(payload.result.exitCode, 0);
+    assert.match(payload.result.stdout, /mqaphi-build-ok/);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "a build explicitly named in the immutable assignment must not request individual approval");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
   const args = {
