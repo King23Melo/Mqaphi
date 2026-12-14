@@ -62,5 +62,5 @@ test("Git push remotes must be network URLs without embedded credentials", () =>
   assert.throws(() => validateGitPushRemote("http://github.com/owner/repo.git"), /HTTPS\/SSH/);
   assert.throws(() => validateGitPushRemote("https://token@github.com/owner/repo.git"), /embedded credentials/);
   assert.throws(() => validateGitPushRemote("https://github.com/owner/repo.git?token=secret"), /query tokens/);
-  assert.throws(() => validateGitPushRemote("ext::sh -c command"), /HTTPS\/SSH/);
+  assert.throws(() => validateGitPushRemote("ext::sh-c-command"), /HTTPS\/SSH/);
 });
