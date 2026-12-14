@@ -44,3 +44,8 @@ export function validateGitPushRemote(remote: string): void {
     throw new Error("Git push remote must use HTTPS/SSH without embedded credentials, query tokens or fragments.");
   }
 }
+
+/** Build a diff command that treats the selected filename as a literal path. */
+export function gitDiffArguments(path: string): string[] {
+  return ["--literal-pathspecs", "diff", "--no-ext-diff", "--", path];
+}
