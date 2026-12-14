@@ -271,7 +271,7 @@ async function approval(issueNumber: number, taskId: string, action: string, det
   // Register before notifying the extension so even an immediate response cannot
   // arrive before the correlation ID is ready to resolve.
   const decision = pendingApprovals.request(approvalId, 5 * 60_000);
-  process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
+  process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 3000) }) + "\n");
   return await decision;
 }
 
