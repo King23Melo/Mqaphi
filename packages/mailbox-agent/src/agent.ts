@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -621,15 +622,23 @@ function isMutating(operation: string): boolean {
     operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
+function approvalContentSummary(value: unknown): string {
+  const content = typeof value === "string" ? value : "";
+  const bytes = Buffer.from(content, "utf8");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const preview = content.slice(0, 1_000);
+  return `New content: ${bytes.byteLength} UTF-8 bytes; SHA-256 ${sha256}. Preview:\n${preview}${content.length > preview.length ? "\n[preview truncated]" : ""}`;
+}
+
 async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget?: GitPushTarget): Promise<string> {
   const a = task.args;
   switch (task.operation) {
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.create":
-      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten.`;
+      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten. ${approvalContentSummary(a.content)}`;
     case "workspace.write":
-      return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+      return `Replace existing workspace file ${String(a.path)} only if its current SHA-256 is ${String(a.expectedSha256)}. ${approvalContentSummary(a.content)}`;
     case "workspace.restore": {
       if (typeof a.backupId !== "string") throw new Error("backupId is required.");
       const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
