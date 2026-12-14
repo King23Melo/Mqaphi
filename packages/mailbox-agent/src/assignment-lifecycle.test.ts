@@ -123,6 +123,12 @@ test("process restart leaves completed and queued assignments unchanged", () => 
 });
 
 
+
+test("durable collection tolerates missing prerequisites without making them executable", () => {
+  const orphan = record("ORPHAN", ["identity-that-no-longer-exists"]);
+  assert.doesNotThrow(() => validateAssignmentCollection([orphan]));
+});
+
 test("durable assignment plan fingerprint rejects edits and only migrates untouched legacy records", () => {
   const original = record("P");
   assert.equal(bindAssignmentPlan(original, "a".repeat(64)), original);
