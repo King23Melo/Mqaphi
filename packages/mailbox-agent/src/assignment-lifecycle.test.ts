@@ -8,6 +8,7 @@ test("durable records validate and reconstruct revisioned state", () => {
   const a = transitionAssignment(record("A"), { state: "running", startedAt: new Date().toISOString(), nextStepIndex: 2, completedStepIds: ["one","two"] });
   assert.equal(validateDurableAssignment(JSON.parse(JSON.stringify(a))).nextStepIndex, 2);
   assert.throws(() => validateDurableAssignment({ ...a, revision: 0 }));
+  assert.throws(() => validateDurableAssignment({ ...a, planSha256: "not-a-sha256" }));
   assert.throws(() => validateAssignmentCollection([a, a]), /Duplicate durable assignment/);
 });
 
