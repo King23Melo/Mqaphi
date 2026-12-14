@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -157,4 +157,28 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, objective: "Different objective" } }), fingerprint);
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, steps: [...original.args.steps].reverse() } }), fingerprint);
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, guidelines: ["Changed constraints"] } }), fingerprint);
+});
+
+
+test("integrity drift holds executable assignments and sends completed assignments to review", () => {
+  const queued = record("IQ");
+  const held = markAssignmentIntegrityFailure(queued, "task plan changed");
+  assert.equal(held.state, "failed-awaiting-resolution");
+  assert.equal(held.slotHeld, true);
+  assert.match(held.error ?? "", /integrity failure/);
+  assert.equal(countOccupiedSlots([held]), 1);
+  assert.equal(markAssignmentIntegrityFailure(held, "task plan changed"), held);
+
+  const completed = transitionAssignment(record("IC"), {
+    state: "lead-engineer-accepted", slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const review = markAssignmentIntegrityFailure(completed, "accepted task body was edited");
+  assert.equal(review.state, "invalidated-dependency-review");
+  assert.equal(review.slotHeld, false);
+  assert.equal(countOccupiedSlots([review]), 0);
+  assert.match(review.error ?? "", /integrity failure/);
+
+  const cancelled = transitionAssignment(record("IX"), { state: "cancelled", slotHeld: false });
+  assert.equal(markAssignmentIntegrityFailure(cancelled, "edited after cancellation"), cancelled);
 });
