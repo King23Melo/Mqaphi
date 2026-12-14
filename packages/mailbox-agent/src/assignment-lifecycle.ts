@@ -13,8 +13,8 @@ export interface DurableAssignment {
   completedStepIds: string[];
   nextStepIndex: number;
   slotHeld?: boolean;
-  failedStepId?: string;
-  activeStepId?: string;
+  failedStepId?: string | undefined;
+  activeStepId?: string | undefined;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
 }
