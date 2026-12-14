@@ -6,7 +6,7 @@ import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
@@ -296,7 +296,20 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
 }
 
-type GitPushTarget = { branch: string; remote: string };
+type GitPushTarget = { branch: string; remote: string; commitSha: string };
+
+function displayGitRemote(remote: string): string {
+  try {
+    const parsed = new URL(remote);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return remote.replace(/\\/\\/[^/@]+@/, "//[credentials-redacted]@");
+  }
+}
 
 async function inspectGitPushTarget(): Promise<GitPushTarget> {
   const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
@@ -307,7 +320,11 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
   if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
     throw new Error("Push from protected branch is blocked.");
   }
-  return { branch, remote };
+  await runGit(["check-ref-format", "--branch", branch]);
+  const commitSha = (await runGit(["rev-parse", "HEAD"])).trim();
+  // Validate the exact branch/commit pair before asking for approval.
+  gitPushRefspec(branch, commitSha);
+  return { branch, remote, commitSha };
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget) {
@@ -450,13 +467,16 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
     case "git.push": {
       const approvalTarget = approvedGitPushTarget ?? await inspectGitPushTarget();
       const currentTarget = await inspectGitPushTarget();
-      if (currentTarget.branch !== approvalTarget.branch || currentTarget.remote.toLowerCase() !== approvalTarget.remote.toLowerCase()) {
-        throw new Error("Git branch or origin changed after approval; push was rejected. Review and approve the new target.");
+      if (currentTarget.branch !== approvalTarget.branch ||
+          currentTarget.remote.toLowerCase() !== approvalTarget.remote.toLowerCase() ||
+          currentTarget.commitSha !== approvalTarget.commitSha) {
+        throw new Error("Git branch, origin or commit changed after approval; push was rejected. Review and approve the new target.");
       }
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation,
-        `Push local branch ${approvalTarget.branch} to origin ${approvalTarget.remote}. Force push is not used.`);
+        `Push exact commit ${approvalTarget.commitSha} from local branch ${approvalTarget.branch} to ${displayGitRemote(approvalTarget.remote)}. Force push is not used.`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
-      return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
+      const refspec = gitPushRefspec(approvalTarget.branch, approvalTarget.commitSha);
+      return { output: await runGit(["push", approvalTarget.remote, refspec], 5 * 60_000) };
     }
     default:
       throw new Error("Unsupported Bridge operation.");
@@ -621,7 +641,7 @@ async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget
       return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
     case "git.push": {
       const target = gitPushTarget ?? await inspectGitPushTarget();
-      return `Push local branch ${target.branch} to origin ${target.remote}. The exact origin allowlist is configured locally; force push is not used.`;
+      return `Push exact commit ${target.commitSha} from local branch ${target.branch} to ${displayGitRemote(target.remote)}. The exact origin allowlist is configured locally; force push is not used.`;
     }
     default:
       return `Approve mailbox operation ${task.operation}.`;
