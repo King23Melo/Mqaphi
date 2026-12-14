@@ -774,11 +774,18 @@ async function processIssue(issue: any): Promise<void> {
           // never convert it into agent success after the executor returns.
           assignmentFailed = true;
         }
+        // Keep the externally visible terminal result in the same lifecycle lane
+        // as the durable terminal transition. A rejection cannot land between
+        // state persistence and a stale success result comment.
+        await postComment(issue.number, `bridge-result:${task!.taskId}`, {
+          ok: !assignmentFailed, taskId: task!.taskId, operation: task!.operation, result
+        });
+      });
+    } else {
+      await postComment(issue.number, `bridge-result:${task.taskId}`, {
+        ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
       });
     }
-    await postComment(issue.number, `bridge-result:${task.taskId}`, {
-      ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
-    });
     if (task.operation !== "assignment.execute") await updateLabels(issue, assignmentFailed ? "failed" : "complete");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
