@@ -427,3 +427,20 @@ test("replacement rolls back the target when audit persistence fails", async () 
     await rm(audit, { recursive: true, force: true });
   }
 });
+
+
+test("assignment preflight validates commit paths against earlier planned creates", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-commit-"));
+  try {
+    await preflightAssignmentWorkspace(root, [
+      { id: "create-source", operation: "workspace.create", args: { path: "src/new.ts", content: "export const value = 1;" } },
+      { id: "commit-source", operation: "git.commit", args: { paths: ["src/new.ts"], message: "Add new source" } }
+    ]);
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "commit-before-create", operation: "git.commit", args: { paths: ["src/later.ts"], message: "Commit future file" } },
+      { id: "create-later", operation: "workspace.create", args: { path: "src/later.ts", content: "export {};" } }
+    ]), /ENOENT|no such file|cannot find/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
