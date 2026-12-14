@@ -1,17 +1,57 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
+import { TextDecoder } from "node:util";
 import path from "node:path";
 import os from "node:os";
 
 const BLOCKED_DIRS = new Set([".git", "node_modules", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
 const BLOCKED_FILES = new Set([".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa"]);
-const MAX_FILE_BYTES = 256 * 1024;
+const DEFAULT_MAX_TEXT_FILE_BYTES = 5 * 1024 * 1024;
+const HARD_MAX_TEXT_FILE_BYTES = 50 * 1024 * 1024;
+
+function maxTextFileBytes(): number {
+  const configured = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  if (!configured) return DEFAULT_MAX_TEXT_FILE_BYTES;
+  const parsed = Number(configured);
+  return Number.isSafeInteger(parsed) && parsed >= 1024 * 1024 && parsed <= HARD_MAX_TEXT_FILE_BYTES
+    ? parsed
+    : DEFAULT_MAX_TEXT_FILE_BYTES;
+}
 const BACKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type BackupMetadata = {
   schemaVersion: 1; backupId: string; workspacePath: string; relativePath: string;
   sha256: string; createdAt: string; expiresAt: string;
 };
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const MAX_BACKUP_METADATA_BYTES = 64 * 1024;
+
+async function readBoundedFile(filePath: string, limit: number, label: string): Promise<Buffer> {
+  const handle = await open(filePath, "r");
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error(`${label} is not a regular file.`);
+    if (info.size > limit) throw new Error(`${label} exceeds the configured text-file limit.`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit - total + 1));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) throw new Error(`${label} exceeds the configured text-file limit.`);
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total);
+  } finally { await handle.close(); }
+}
+
+function assertUtf8Text(bytes: Buffer, label: string): void {
+  if (bytes.includes(0)) throw new Error(`${label}: binary files are not supported.`);
+  try { UTF8_DECODER.decode(bytes); }
+  catch { throw new Error(`${label}: file is not valid UTF-8 text.`); }
+}
 
 function sha256(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
@@ -77,19 +117,60 @@ export async function resolveWorkspaceFile(root: string, relativePath: string): 
 
 export async function readWorkspaceFile(root: string, relativePath: string) {
   const absolute = await resolveWorkspaceFile(root, relativePath);
-  const buffer = await readFile(absolute);
-  if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("File exceeds the 256 KB limit.");
-  if (buffer.includes(0)) throw new Error("Binary files are not supported.");
+  const buffer = await readBoundedFile(absolute, maxTextFileBytes(), "Workspace file");
+  assertUtf8Text(buffer, "Workspace file");
   return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
+}
+
+export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
+  assertSafeRelativePath(relativePath);
+  if (content.includes(String.fromCharCode(0))) throw new Error("Binary files are not supported.");
+  const bytes = Buffer.from(content, "utf8");
+  if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
+  const canonicalRoot = await realpath(root);
+  const candidate = path.resolve(canonicalRoot, relativePath);
+  const parentPath = path.dirname(candidate);
+  const parent = await realpath(parentPath);
+  const parentRel = path.relative(canonicalRoot, parent);
+  if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
+  if (parentRel) assertSafeRelativePath(parentRel);
+  const target = path.join(parent, path.basename(candidate));
+  // Revalidate immediately before the path-based create to narrow (but not eliminate)
+  // the parent-directory TOCTOU window. Node does not expose portable openat-style
+  // directory-relative creation on all supported Windows/macOS/Linux platforms.
+  const parentAgain = await realpath(parentPath);
+  if (parentAgain !== parent) throw new Error("Parent directory changed during file-creation validation; creation was rejected.");
+  // wx is an exclusive create: it fails if the target already exists, including a dangling symlink.
+  await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
+  const newSha256 = sha256(bytes);
+  try {
+    const created = await readBoundedFile(target, maxTextFileBytes(), "Created file");
+    assertUtf8Text(created, "Created file");
+    if (sha256(created) !== newSha256) throw new Error("Created file failed post-write integrity verification.");
+    await mkdir(storageRoot(), { recursive: true });
+    await writeFile(path.join(storageRoot(), "audit.jsonl"),
+      JSON.stringify({ at: new Date().toISOString(), action: "create_file", path: relativePath, newSha256 }) + "\n",
+      { flag: "a", mode: 0o600 });
+  } catch (failure) {
+    // Remove only the exact bytes this operation created; never remove a subsequently changed file.
+    try {
+      const current = await readBoundedFile(target, maxTextFileBytes(), "Created file during cleanup");
+      if (sha256(current) === newSha256) await unlink(target);
+    } catch { /* Preserve the original failure and any file whose state is uncertain. */ }
+    throw failure;
+  }
+  return { path: relativePath, newSha256, created: true };
 }
 
 export async function replaceWorkspaceFile(root: string, relativePath: string, content: string, expectedSha256: string) {
   assertSafeRelativePath(relativePath);
+  if (content.includes(String.fromCharCode(0))) throw new Error("Binary files are not supported.");
   const bytes = Buffer.from(content, "utf8");
-  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Write exceeds the 256 KB limit.");
+  if (bytes.byteLength > maxTextFileBytes()) throw new Error(`Write exceeds the configured text-file limit of ${Math.floor(maxTextFileBytes() / (1024 * 1024))} MB.`);
   if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) throw new Error("A valid expected SHA-256 is required.");
   const absolute = await resolveWorkspaceFile(root, relativePath);
-  const previous = await readFile(absolute);
+  const previous = await readBoundedFile(absolute, maxTextFileBytes(), "Existing file");
+  assertUtf8Text(previous, "Existing file");
   const previousSha256 = sha256(previous);
   if (previousSha256.toLowerCase() !== expectedSha256.toLowerCase()) throw new Error("File changed since it was read. Re-read and prepare a new change.");
   const backup = await createBackup(root, relativePath, previous);
@@ -107,7 +188,7 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   const canonicalRoot = await realpath(root);
   const metaPath = path.join(backupRoot(), backupId + ".json");
   let metadata: BackupMetadata;
-  try { metadata = JSON.parse(await readFile(metaPath, "utf8")) as BackupMetadata; }
+  try { const metadataBytes = await readBoundedFile(metaPath, MAX_BACKUP_METADATA_BYTES, "Backup metadata"); assertUtf8Text(metadataBytes, "Backup metadata"); metadata = JSON.parse(metadataBytes.toString("utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
   if (!metadata || typeof metadata !== "object" || metadata.schemaVersion !== 1 ||
       metadata.backupId !== backupId || typeof metadata.workspacePath !== "string" || !metadata.workspacePath ||
@@ -123,7 +204,8 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   if (metadata.workspacePath !== canonicalRoot) throw new Error("Backup belongs to a different workspace.");
   assertSafeRelativePath(metadata.relativePath);
   const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
-  const backupBytes = await readFile(path.join(backupRoot(), backupId + ".bak"));
+  const backupBytes = await readBoundedFile(path.join(backupRoot(), backupId + ".bak"), maxTextFileBytes(), "Backup");
+  assertUtf8Text(backupBytes, "Backup");
   if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
   return { metadata, target, backupBytes };
 }
@@ -141,19 +223,21 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
   )) {
     throw new Error("Backup metadata changed after approval; restoration was rejected and no target-file changes were made.");
   }
-  const current = await readFile(target);
-  if (current.byteLength > MAX_FILE_BYTES) throw new Error("Current file exceeds the 256 KB safety-backup limit.");
+  const current = await readBoundedFile(target, maxTextFileBytes(), "Current file");
+  assertUtf8Text(current, "Current file");
   const preRestoreSha256 = sha256(current);
   const safetyBackup = await createBackup(root, metadata.relativePath, current);
   // Re-check immediately before replacement so a concurrent external edit is not silently overwritten.
-  const latest = await readFile(target);
+  const latest = await readBoundedFile(target, maxTextFileBytes(), "Current file");
   if (sha256(latest) !== preRestoreSha256) {
     throw new Error("Target changed during restore preparation; no restoration was applied. The safety backup was retained.");
   }
   await atomicWrite(target, backupBytes);
   let restoredSha256: string;
   try {
-    restoredSha256 = sha256(await readFile(target));
+    const restored = await readBoundedFile(target, maxTextFileBytes(), "Restored file");
+    assertUtf8Text(restored, "Restored file");
+    restoredSha256 = sha256(restored);
     if (restoredSha256 !== metadata.sha256) throw new Error("Post-restore integrity verification failed.");
     await mkdir(storageRoot(), { recursive: true });
     await writeFile(path.join(storageRoot(), "audit.jsonl"),
@@ -164,7 +248,9 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
     // Roll back to the exact pre-restore bytes preserved in the safety backup.
     try {
       await atomicWrite(target, current);
-      const rollbackSha256 = sha256(await readFile(target));
+      const rolledBack = await readBoundedFile(target, maxTextFileBytes(), "Rolled-back file");
+      assertUtf8Text(rolledBack, "Rolled-back file");
+      const rollbackSha256 = sha256(rolledBack);
       if (rollbackSha256 !== preRestoreSha256) throw new Error("Rollback hash verification failed.");
       throw new Error(
         `Restore did not commit because verification/audit failed; the original target was atomically restored and verified (SHA-256 ${rollbackSha256}). Safety backup retained: ${safetyBackup.backupId}. Cause: ${failure instanceof Error ? failure.message : "unknown failure"}`

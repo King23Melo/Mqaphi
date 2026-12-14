@@ -1,7 +1,9 @@
 export type AssignmentState = "queued" | "blocked" | "running" | "agent-succeeded-awaiting-review" | "lead-engineer-accepted" | "failed-awaiting-resolution" | "reopened-ready-to-resume" | "invalidated-dependency-review";
 export interface AssignmentRecord { id: string; dependsOn: string[]; state: AssignmentState; }
 export interface AssignmentDecision { id: string; eligible: boolean; reason: string; blockedBy: string[]; }
-const SUCCESS = new Set<AssignmentState>(["agent-succeeded-awaiting-review", "lead-engineer-accepted"]);
+// A dependency is a governance gate, not merely an execution-completion gate.
+// Work is eligible only after every prerequisite has been explicitly accepted by the Lead Engineer.
+const SUCCESS = new Set<AssignmentState>(["lead-engineer-accepted"]);
 
 export function validateDependencyGraph(records: readonly AssignmentRecord[]): void {
   const byId = new Map<string, AssignmentRecord>();
@@ -36,8 +38,8 @@ export function evaluateAssignment(record: AssignmentRecord, all: readonly Assig
   if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") return { id: record.id, eligible: false, reason: `Assignment is in state ${record.state}.`, blockedBy: [] };
   const blockedBy = record.dependsOn.filter(id => !SUCCESS.has(byId.get(id)!.state));
   return blockedBy.length
-    ? { id: record.id, eligible: false, reason: "One or more prerequisites have not passed.", blockedBy }
-    : { id: record.id, eligible: true, reason: "All prerequisites have passed.", blockedBy: [] };
+    ? { id: record.id, eligible: false, reason: "Every prerequisite must be Lead Engineer accepted before dependent work can start.", blockedBy }
+    : { id: record.id, eligible: true, reason: "All prerequisites are Lead Engineer accepted.", blockedBy: [] };
 }
 export function selectEligibleAssignments(records: readonly AssignmentRecord[], availableSlots: number): AssignmentRecord[] {
   if (!Number.isInteger(availableSlots) || availableSlots < 0 || availableSlots > 3) throw new Error("Available assignment slots must be an integer from 0 to 3.");

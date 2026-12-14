@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
+import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
@@ -151,9 +151,34 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
     for (const comment of comments) {
       if (handledLeadCommands.has(comment.id) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
       let command;
-      try { command = parseLeadEngineerCommand(String(comment.body ?? "")); }
-      catch (error) { console.error(`Invalid Lead Engineer command on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); handledLeadCommands.add(comment.id); continue; }
-      if (!command) continue;
+      const commandBody = String(comment.body ?? "").trim();
+      try { command = parseLeadEngineerCommand(commandBody); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : "Invalid command.";
+        console.error(`Invalid Lead Engineer command on issue #${issue.number}: ${message}`);
+        await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+          ok: false,
+          command: commandBody.slice(0, 700),
+          error: message,
+          expectedSyntax: "/bridge reject <assignmentId> -- <reason>",
+          instruction: "Post a corrected command as a new issue comment. The original command was not applied."
+        });
+        handledLeadCommands.add(comment.id);
+        continue;
+      }
+      if (!command) {
+        if (commandBody.startsWith("/bridge")) {
+          await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+            ok: false,
+            command: commandBody.slice(0, 700),
+            error: "Unrecognized Bridge command or invalid syntax.",
+            expectedSyntax: "/bridge accept <assignmentId> | /bridge reject <assignmentId> -- <reason> | /bridge resolve <assignmentId> resume|cancel",
+            instruction: "Post a corrected command as a new issue comment. The original command was not applied."
+          });
+          handledLeadCommands.add(comment.id);
+        }
+        continue;
+      }
       const target = byId.get(command.assignmentId);
       if (!target) continue;
       if (target.issueNumber !== issue.number) {
@@ -291,6 +316,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
         return { script, exitCode: e.code ?? 1, stdout: (e.stdout ?? "").slice(0, maxResultChars), stderr: (e.stderr ?? e.message ?? "").slice(0, 10_000) };
       }
+    }
+    case "workspace.create": {
+      if (typeof a.path !== "string" || typeof a.content !== "string") throw new Error("path and content are required.");
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Create new workspace file ${a.path}; existing files will never be overwritten.`);
+      if (!approved) throw new Error("Local user denied or did not approve the file creation.");
+      return await createWorkspaceFile(workspace!, a.path, a.content);
     }
     case "workspace.write": {
       if (typeof a.path !== "string" || typeof a.content !== "string" || typeof a.expectedSha256 !== "string") throw new Error("path, content and expectedSha256 are required.");
@@ -453,7 +484,7 @@ const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
 }
 
 async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
@@ -461,6 +492,8 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
   switch (task.operation) {
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
+    case "workspace.create":
+      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten.`;
     case "workspace.write":
       return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
     case "workspace.restore": {

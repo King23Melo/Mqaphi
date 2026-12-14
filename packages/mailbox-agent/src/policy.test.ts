@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -23,6 +23,115 @@ test("read returns exact SHA-256 and content", async () => {
     assert.equal(result.sha256, createHash("sha256").update("sample").digest("hex"));
     assert.equal(result.path, "sample.txt");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("workspace reads and replacement reject invalid UTF-8", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-invalid-utf8-"));
+  try {
+    const file = path.join(root, "invalid.txt");
+    await writeFile(file, Buffer.from([0xc3, 0x28]));
+    await assert.rejects(readWorkspaceFile(root, "invalid.txt"), /not valid UTF-8 text/);
+    const hash = createHash("sha256").update(Buffer.from([0xc3, 0x28])).digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "invalid.txt", "replacement", hash), /not valid UTF-8 text/);
+    assert.deepEqual(await readFile(file), Buffer.from([0xc3, 0x28]));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("workspace reads enforce the byte limit with bounded reads", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-bounded-read-"));
+  const old = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
+    await writeFile(path.join(root, "large.txt"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    await assert.rejects(readWorkspaceFile(root, "large.txt"), /text-file limit/);
+  } finally {
+    if (old === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = old;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("create writes a new file, audits it, and never overwrites an existing file", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-create-audit-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const result = await createWorkspaceFile(root, "README.md", "# Bridge test workspace\n");
+    assert.equal(result.created, true);
+    assert.equal(result.path, "README.md");
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\n");
+    const auditText = await readFile(path.join(audit, "TheBridge", "audit.jsonl"), "utf8");
+    assert.match(auditText, /"action":"create_file"/);
+    await assert.rejects(createWorkspaceFile(root, "README.md", "overwrite"), /already exists|EEXIST/);
+    assert.equal(await readFile(path.join(root, "README.md"), "utf8"), "# Bridge test workspace\n");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("create and replace reject NUL-containing binary content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-binary-"));
+  try {
+    await assert.rejects(createWorkspaceFile(root, "binary.txt", "text" + String.fromCharCode(0) + "binary"), /Binary files/);
+    await writeFile(path.join(root, "existing.txt"), "old");
+    const hash = createHash("sha256").update("old").digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "existing.txt", "text" + String.fromCharCode(0) + "binary", hash), /Binary files/);
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "old");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("default text-file limit is 5 MB and invalid configuration falls back to 5 MB", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-default-limit-"));
+  const old = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+    await assert.rejects(createWorkspaceFile(root, "default-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = "not-a-number";
+    await assert.rejects(createWorkspaceFile(root, "invalid-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(51 * 1024 * 1024);
+    await assert.rejects(createWorkspaceFile(root, "out-of-range-too-large.txt", "x".repeat(5 * 1024 * 1024 + 1)), /configured text-file limit/);
+  } finally {
+    if (old === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = old;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("replace rejects an oversized existing file before creating a backup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-oversized-"));
+  const oldLimit = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  try {
+    const contents = "x".repeat(1024 * 1024 + 1);
+    const file = path.join(root, "large.txt");
+    await writeFile(file, contents);
+    process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
+    const hash = createHash("sha256").update(contents).digest("hex");
+    await assert.rejects(replaceWorkspaceFile(root, "large.txt", "small", hash), /Existing file exceeds/);
+    assert.equal(await readFile(file, "utf8"), contents);
+  } finally {
+    if (oldLimit === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = oldLimit;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("create rejects traversal, protected paths, symlinked parents and content above the configured limit", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-create-policy-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-create-outside-"));
+  const oldLimit = process.env.BRIDGE_MAX_TEXT_FILE_BYTES;
+  process.env.BRIDGE_MAX_TEXT_FILE_BYTES = String(1024 * 1024);
+  try {
+    await symlink(outside, path.join(root, "escape"));
+    await assert.rejects(createWorkspaceFile(root, "../outside.txt", "x"), /traversal/);
+    await assert.rejects(createWorkspaceFile(root, ".env", "x"), /Protected/);
+    await assert.rejects(createWorkspaceFile(root, "escape/new.txt", "x"), /escapes/);
+    await assert.rejects(createWorkspaceFile(root, "large.txt", "x".repeat(1024 * 1024 + 1)), /configured text-file limit/);
+    await assert.rejects(createWorkspaceFile(root, "missing-dir/new.txt", "x"));
+  } finally {
+    if (oldLimit === undefined) delete process.env.BRIDGE_MAX_TEXT_FILE_BYTES; else process.env.BRIDGE_MAX_TEXT_FILE_BYTES = oldLimit;
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("replace requires current hash, backs up old bytes, and blocks stale writes", async () => {
@@ -138,6 +247,26 @@ test("restore rejects traversal and symlink escapes recorded in backup metadata"
   } finally {
     if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
     await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); await rm(audit, { recursive: true, force: true });
+  }
+});
+
+test("restore rejects invalid UTF-8 backup metadata before parsing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-invalid-metadata-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-restore-invalid-metadata-audit-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const metadataPath = path.join(audit, "TheBridge", "backups", created.backupId + ".json");
+    await writeFile(metadataPath, Buffer.from([0xc3, 0x28]));
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /Unknown backup ID/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
   }
 });
 
