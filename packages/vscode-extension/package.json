@@ -55,9 +55,9 @@
         },
         "theBridge.maxConcurrentTasks": {
           "type": "number",
-          "default": 5,
+          "default": 3,
           "minimum": 1,
-          "maximum": 5,
+          "maximum": 3,
           "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
         },
         "theBridge.maxConcurrentAssignments": {
