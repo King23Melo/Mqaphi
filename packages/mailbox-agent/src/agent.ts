@@ -639,6 +639,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     };
   }
 
+  // Rejection may arrive after the final step checkpoint but before the report.
+  // Revalidate durable state so an invalidated assignment is never reported as successful.
+  await assertAssignmentNotInvalidated(issue, task);
+
   const report = {
     status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
     guidelinesApplied: guidelines, completed
