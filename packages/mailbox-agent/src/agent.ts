@@ -141,6 +141,8 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
 }
 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
+  // Serialize identity/fingerprint checks with execution checkpoints and Lead Engineer decisions.
+  return await withMutationLock(async () => {
   const assignmentId = String(task.args.assignmentId ?? task.taskId);
   const dependsOn = Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [];
   const planSha256 = assignmentPlanFingerprint(task);
@@ -178,6 +180,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
   }
   stateCache.set(assignmentId, record);
   return record;
+  });
 }
 
 async function applyLeadEngineerCommands(issues: any[], records: DurableAssignment[]): Promise<DurableAssignment[]> {
