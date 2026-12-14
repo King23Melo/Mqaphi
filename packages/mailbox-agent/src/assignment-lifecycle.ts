@@ -177,7 +177,7 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
   const graph = records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as AssignmentState }));
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
   return records.map(record => {
-    if (!invalidated.has(record.assignmentId) || record.state === "invalidated-dependency-review") return record;
+    if (!invalidated.has(record.assignmentId) || record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
     return transitionAssignment(record, {
       state: "invalidated-dependency-review",
       slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
