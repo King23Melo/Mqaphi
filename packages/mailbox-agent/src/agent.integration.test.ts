@@ -57,6 +57,12 @@ class AgentHarness {
     await once(this.server, "close");
   }
 
+  addComment(issueNumber: number, body: string): void {
+    const list = this.comments.get(issueNumber) ?? [];
+    list.push({ id: this.nextCommentId++, user: { login: "King23Melo" }, body });
+    this.comments.set(issueNumber, list);
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
     this.requests.push(`${request.method} ${url.pathname}`);
@@ -146,6 +152,94 @@ test("actual mailbox-agent process polls a local API and completes a read-only t
     const result = commentBodies(harness, 701).find(body => body.includes("<!-- bridge-result:integration-list -->")) ?? "";
     assert.match(result, /"ok":true/);
     assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("rejection of an accepted prerequisite invalidates a live dependent before its approved mutation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-reject-"));
+  const rootArgs = {
+    assignmentId: "root-assignment",
+    objective: "Prerequisite already completed",
+    guidelines: ["Do not rerun completed work"],
+    steps: [{ id: "root-inspect", instruction: "Inspect workspace", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const rootTask = { taskId: "root-task", operation: "assignment.execute", args: rootArgs };
+  const dependentArgs = {
+    assignmentId: "dependent-assignment",
+    dependsOn: ["root-assignment"],
+    objective: "Create a file only while prerequisite remains accepted",
+    guidelines: ["Respect prerequisite rejection"],
+    steps: [{ id: "create", instruction: "Create a test file", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }]
+  };
+  const dependentTask = { taskId: "dependent-task", operation: "assignment.execute", args: dependentArgs };
+  const rootIssue = makeIssue(703, taskBody(rootTask.taskId, rootTask.operation, rootArgs));
+  const dependentIssue = makeIssue(704, taskBody(dependentTask.taskId, dependentTask.operation, dependentArgs));
+  const rootBase = makeDurableAssignment({
+    assignmentId: "root-assignment", issueNumber: 703, taskId: "root-task", dependsOn: [],
+    planSha256: assignmentPlanFingerprint(rootTask)
+  });
+  const rootSucceeded = transitionAssignment(rootBase, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const rootAccepted = transitionAssignment(rootSucceeded, {
+    state: "lead-engineer-accepted", slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const rootSeed: MockComment = {
+    id: 910, user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(rootAccepted)}`
+  };
+  const harness = new AgentHarness([rootIssue, dependentIssue], new Map([[703, [rootSeed]]]));
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request");
+    harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
+    await waitFor(() => commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent durable invalidation");
+    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
+    assert.ok(approvalLine, "agent must publish a correlated approval request");
+    const approval = JSON.parse(approvalLine);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result");
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+    const latest = commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim())).at(-1);
+    assert.equal(latest.state, "invalidated-dependency-review");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("shutdown denies a pending approval and drains the actual mailbox-agent process", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-shutdown-"));
+  const issue = makeIssue(705, taskBody("shutdown-task", "workspace.create", { path: "should-not-exist.txt", content: "no write" }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "pending approval before shutdown");
+    await stopAgent(child);
+    await waitFor(() => commentBodies(harness, 705).some(body => body.includes("<!-- bridge-result:shutdown-task -->")), "shutdown failure result");
+    const result = commentBodies(harness, 705).find(body => body.includes("<!-- bridge-result:shutdown-task -->")) ?? "";
+    assert.match(result, /denied|did not approve/i);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "should-not-exist.txt"))));
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
