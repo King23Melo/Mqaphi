@@ -323,7 +323,7 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
   const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
   if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
   const remote = (await runGit(["remote", "get-url", "origin"])).trim();
-  if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
+  if (remote !== expectedRemote) throw new Error("Origin does not exactly match the locally configured allowed repository.");
   const branch = (await runGit(["branch", "--show-current"])).trim();
   if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
     throw new Error("Push from protected branch is blocked.");
@@ -476,7 +476,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const approvalTarget = approvedGitPushTarget ?? await inspectGitPushTarget();
       const currentTarget = await inspectGitPushTarget();
       if (currentTarget.branch !== approvalTarget.branch ||
-          currentTarget.remote.toLowerCase() !== approvalTarget.remote.toLowerCase() ||
+          currentTarget.remote !== approvalTarget.remote ||
           currentTarget.commitSha !== approvalTarget.commitSha) {
         throw new Error("Git branch, origin or commit changed after approval; push was rejected. Review and approve the new target.");
       }
