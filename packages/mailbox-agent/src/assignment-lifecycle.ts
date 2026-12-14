@@ -248,3 +248,9 @@ export function assertAssignmentCanInitialize(
     throw new Error("Durable assignment state is missing despite an existing lifecycle marker; refusing to reinitialize and replay work.");
   }
 }
+
+/** Progress comments prove an assignment entered execution even if its state comment disappears. */
+export function hasAssignmentProgressMarker(commentBodies: readonly string[]): boolean {
+  const marker = /<!--\\s*bridge-(?:started|assignment-started|step-started|step-result|result|assignment-report):/;
+  return commentBodies.some(body => marker.test(body));
+}
