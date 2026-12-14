@@ -60,6 +60,24 @@ test("rejection invalidates all transitive dependents", () => {
   assert.equal(countOccupiedSlots(result), 1);
 });
 
+test("rejection propagation can resume idempotently after a partial durable write", () => {
+  const reason = "Dependency evidence was rejected.";
+  const command = { action: "reject" as const, assignmentId: "A", reason };
+  const completed = transitionAssignment(record("A"), { state: "agent-succeeded-awaiting-review" });
+  const rejected = applyLeadEngineerCommand(completed, command, "King23Melo");
+  const firstRevision = rejected.revision;
+
+  // Simulate a crash after the root rejection was persisted but before its child.
+  const resumed = invalidateDurableDependents([rejected, record("B", ["A"])], "A", "King23Melo", reason);
+  assert.equal(resumed[0]!.revision, firstRevision, "already persisted root rejection is not rewritten");
+  assert.equal(resumed[0]!.leadEngineer?.decision, "rejected");
+  assert.equal(resumed[1]!.state, "invalidated-dependency-review");
+
+  const replayed = applyLeadEngineerCommand(resumed[0]!, command, "King23Melo");
+  assert.equal(replayed.revision, firstRevision);
+  assert.throws(() => applyLeadEngineerCommand(resumed[0]!, { ...command, reason: "Different decision" }, "King23Melo"), /Only completed assignments/);
+});
+
 test("resume only changes lifecycle state; checkpoints remain intact", () => {
   const failed = transitionAssignment(record("A"), { state: "failed-awaiting-resolution", nextStepIndex: 2, completedStepIds: ["s1","s2"], failedStepId: "s3" });
   const resumed = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: "A", resolution: "resume" }, "King23Melo");
