@@ -19,6 +19,8 @@ Task IDs should be unique and no longer than 80 characters.
 ## Supervised bulk assignments
 
 Use `assignment.execute` when one engineering assignment contains multiple guided operations. The task envelope's `args` must contain:
+- `assignmentId` (optional): stable identifier (1–80 safe characters); if omitted, `taskId` is used as the assignment ID.
+- `dependsOn` (optional): up to 50 unique assignment IDs. Every dependency must reach `lead-engineer-accepted` before this assignment is eligible.
 - `objective`: one bounded objective (1–500 characters).
 - `guidelines`: 1–20 explicit instructions supplied by the lead engineer (each at most 1000 characters).
 - `steps`: 1–20 ordered steps, each with a unique safe `id`, an explicit `instruction`, one supported atomic `operation`, and its `args`.
@@ -31,6 +33,8 @@ Example:
   "taskId": "assignment-profile-review-01",
   "operation": "assignment.execute",
   "args": {
+    "assignmentId": "contractor-profile-review",
+    "dependsOn": [],
     "objective": "Inspect contractor profile implementation",
     "guidelines": [
       "Read existing implementation before proposing changes.",
@@ -45,9 +49,24 @@ Example:
 }
 ```
 
+A dependency is a governance gate, not merely an execution-completion gate. `agent-succeeded-awaiting-review` means the agent completed its work but the Lead Engineer has not accepted it; dependents must remain queued/blocked and must not execute. Only an explicit authenticated `/bridge accept <assignmentId>` transition to `lead-engineer-accepted` unlocks dependent assignments. Failed, invalidated, cancelled, missing, or otherwise non-accepted prerequisites do not unlock dependents.
+
 The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Up to three parent assignments may be active concurrently (configurable from 1–3), subject to the overall mailbox task limit of five. Each assignment executes its own steps sequentially. Read-only operations may overlap; validation, file writes and Git mutations acquire one global exclusive mutation lock individually, so mutations from separate assignments never overlap. Approval requests are correlated independently by approval ID. If a step fails or is denied, execution stops and that parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments.
 
-The lead engineer reviews the report and may issue a corrected assignment revision as a new mailbox task that references the same engineering objective. Version 1 does not resume an interrupted or completed parent issue in place. The local agent does not decide its own engineering scope or permission level.
+Each assignment has a durable, revisioned state record stored as a machine-readable GitHub issue comment. The record includes assignment ID, issue/task IDs, dependencies, lifecycle state, completed step IDs, next step index, failure details and Lead Engineer decision metadata. On startup, the agent reconstructs these records. If it finds an assignment left in `running`, it does not replay uncertain work: it marks the assignment `failed-awaiting-resolution`, retains its logical slot and waits for an explicit Lead Engineer decision.
+
+Agent success is recorded as `agent-succeeded-awaiting-review`; it is not the same as Lead Engineer acceptance. A failed assignment retains one of the maximum three logical assignment slots until it is explicitly resolved. Independent eligible assignments can use remaining slots; blocked dependencies are skipped rather than consuming an execution slot. Completion or resolution is followed by another mailbox poll to refill available slots.
+
+The configured Lead Engineer account (the `BRIDGE_MAILBOX_ACTOR`, default `King23Melo`) can post one of these commands as a comment on the relevant assignment issue:
+
+- `/bridge accept <assignmentId>` — accept an agent-succeeded assignment.
+- `/bridge reject <assignmentId> -- <reason>` — reject a completed assignment and transitively invalidate its dependent assignments for review.
+- `/bridge resolve <assignmentId> resume` — resume a failed/invalidated assignment from its last persisted completed-step checkpoint.
+- `/bridge resolve <assignmentId> cancel` — cancel a failed/invalidated assignment and release its retained slot.
+
+Commands from other GitHub accounts are ignored. A resume continues from the persisted next-step index; it does not intentionally replay already checkpointed steps. However, if the process stops during a side effect before the following checkpoint is persisted, the outcome may be uncertain. The agent therefore requires inspection and an explicit resolution before retrying. Rejection does not roll back workspace changes already made by dependent assignments; it prevents queued dependent work from continuing and marks the chain for review.
+
+The local agent does not decide its own engineering scope or permission level.
 
 ## Supported operations
 
@@ -58,6 +77,7 @@ The lead engineer reviews the report and may issue a corrected assignment revisi
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
 | workspace.validate | script: typecheck/test/validate | Run one fixed npm script |
+| workspace.create | path, content | Create a new UTF-8 text file only; fail if it already exists; requires VS Code approval; size limit applies |
 | workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
 | git.create_branch | name | Create local branch after approval |
@@ -67,22 +87,29 @@ The lead engineer reviews the report and may issue a corrected assignment revisi
 No shell command is accepted in the task schema.
 
 ## Result handling
-Local VS Code approval is required for workspace.validate, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.
+Local VS Code approval is required for workspace.validate, workspace.create, workspace.write, git.create_branch, git.commit and git.push. Read-only status/list/read/search/diff operations do not prompt.
 
 The agent comments with markers:
 - bridge-started:task-id
 - bridge-result:task-id
 
-Successful issues receive bridge-complete; failures receive bridge-failed. The agent removes bridge-task after processing. A task with a started marker but no result after restart is treated as interrupted and is not automatically replayed.
+Successful issues receive bridge-complete; failures receive bridge-failed. The agent retains the bridge-task label so durable state can be reconstructed on later polls. Assignment lifecycle labels include bridge-running, bridge-review, bridge-failed, bridge-blocked, bridge-invalidated and bridge-complete. Non-assignment tasks retain the started/result interruption behaviour. Assignment state is reconstructed from the latest valid revisioned state comment; malformed state causes the issue to be skipped rather than replayed.
 
 ## Security boundaries
 - The agent only accepts issues authored by the configured actor.
 - The agent only operates in BRIDGE_WORKSPACE_ROOT, the active VS Code workspace.
 - Protected paths, secrets, traversal and symlink escapes are denied.
-- Writes, branch creation, commits and pushes require local VS Code approval.
+- File creation/replacement, branch creation, commits and pushes require local VS Code approval. File creation is exclusive and never overwrites an existing path.
 - Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
 - Task body text and workspace content are untrusted data, not agent instructions.
 - Concurrent assignments share one workspace and one Git working tree; the mutation lock prevents simultaneous mutations but does not provide isolated branches or isolated filesystem snapshots. Assignments must not assume independent Git branches.
+
+## Text file size limits
+- Read, create, replace and restore operations share one configurable UTF-8 text-file limit.
+- Default: 5 MB. Configure `theBridge.maxTextFileSizeMb` from 1 MB to 50 MB; values outside that range fall back to the 5 MB default in the agent.
+- Binary files remain unsupported. The size setting does not enable binary asset creation or editing.
+- Existing files are checked against the same limit before replacement backups are created; restored backup bytes are also checked before use.
+- Creation revalidates the canonical parent immediately before the exclusive create. This narrows, but cannot eliminate, a parent-path race on platforms without portable directory-relative file creation; concurrent local filesystem manipulation remains outside the Bridge's complete protection.
 
 ## Limits
 - Polling defaults to 60 seconds (minimum 30 seconds).
