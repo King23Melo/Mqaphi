@@ -96,7 +96,7 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
   }
   const agentEntry = path.join(context.extensionPath, "agent", "agent.js");
   if (!fs.existsSync(agentEntry)) {
-    vscode.window.showErrorMessage("The bundled mailbox agent is missing. Reinstall the latest Bridge VSIX.");
+    vscode.window.showErrorMessage("The bundled mailbox agent is missing. Reinstall the latest Mqaphi VSIX.");
     return;
   }
   if (!token) {
