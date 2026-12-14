@@ -23,3 +23,8 @@ export function gitPushRefspec(branch: string, commitSha: string): string {
   if (!/^[a-f0-9]{40,64}$/i.test(commitSha)) throw new Error("Invalid Git push commit SHA.");
   return `${commitSha}:refs/heads/${branch}`;
 }
+
+/** Build a staging command that treats every approved filename as a literal path, not Git pathspec syntax. */
+export function gitAddArguments(paths: readonly string[]): string[] {
+  return ["--literal-pathspecs", "add", "--", ...paths];
+}
