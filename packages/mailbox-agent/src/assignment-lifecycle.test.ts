@@ -167,6 +167,12 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
 
 
 test("integrity drift holds executable assignments and sends completed assignments to review", () => {
+  const blocked = transitionAssignment(record("IB"), { state: "blocked" });
+  const blockedHold = markAssignmentIntegrityFailure(blocked, "blocked task plan changed");
+  assert.equal(blockedHold.state, "failed-awaiting-resolution");
+  assert.equal(blockedHold.slotHeld, true);
+  assert.equal(countOccupiedSlots([blockedHold]), 1);
+
   const queued = record("IQ");
   const held = markAssignmentIntegrityFailure(queued, "task plan changed");
   assert.equal(held.state, "failed-awaiting-resolution");
