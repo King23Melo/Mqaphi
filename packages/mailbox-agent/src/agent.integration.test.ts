@@ -653,6 +653,95 @@ test("user-authored assignment scope authorizes the named project build without 
   }
 });
 
+test("user-authored assignment scope can run an explicitly named project-specific npm script", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-custom-script-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-custom-script-fixture",
+    private: true,
+    scripts: { "test:smoke": "node -p 24680" }
+  }));
+  const args = {
+    assignmentId: "custom-script-proof",
+    objective: "Run a project-specific npm script that is explicitly named in this assignment",
+    guidelines: ["Run only test:smoke", "Do not modify project files"],
+    steps: [{
+      id: "run-project-specific-script",
+      instruction: "Run the exact test:smoke script from package.json",
+      operation: "workspace.validate",
+      args: { script: "test:smoke" }
+    }]
+  };
+  const issue = makeIssue(710, taskBody("custom-script-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 710).some(body => body.includes("<!-- bridge-result:custom-script-task -->")),
+      "project-specific npm script result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 710).find(body => body.includes("<!-- bridge-result:custom-script-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.match(payload.result.completed[0].result.stdout, /24680/);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "the exact project-specific script in the immutable assignment must not request individual approval");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("workspace validation rejects shell metacharacters in project script names", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-unsafe-script-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-unsafe-script-fixture",
+    private: true,
+    scripts: { "test:smoke": "node -p 24680" }
+  }));
+  const args = {
+    assignmentId: "unsafe-script-proof",
+    objective: "Reject shell syntax where an npm script name is expected",
+    guidelines: ["Do not execute shell fragments", "Do not modify project files"],
+    steps: [{
+      id: "reject-shell-fragment",
+      instruction: "Attempt an invalid script name and confirm it is rejected",
+      operation: "workspace.validate",
+      args: { script: "test:smoke && whoami" }
+    }]
+  };
+  const issue = makeIssue(711, taskBody("unsafe-script-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 711).some(body => body.includes("<!-- bridge-result:unsafe-script-task -->")),
+      "unsafe script name rejection",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 711).find(body => body.includes("<!-- bridge-result:unsafe-script-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.match(JSON.stringify(payload), /safe npm script name/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
   const args = {
