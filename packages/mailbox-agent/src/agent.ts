@@ -884,7 +884,9 @@ async function processIssue(issue: any): Promise<void> {
       });
     } else {
       await postComment(issue.number, `bridge-result:${task.taskId}`, {
-        ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
+        ok: !assignmentFailed, taskId: task.taskId, operation: task.operation,
+        workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+        executionState: assignmentFailed ? "failed" : "completed", checkpoint: null, result
       });
     }
     if (task.operation !== "assignment.execute") await updateLabels(issue, assignmentFailed ? "failed" : "complete");
