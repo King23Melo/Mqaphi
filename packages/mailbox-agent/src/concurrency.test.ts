@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -28,6 +28,19 @@ test("assignment slot release is idempotent and invalid limits are rejected", ()
   const release = slots.acquire()!;
   release(); release();
   assert.equal(slots.size, 0);
+});
+
+test("pending dependency invalidations hold assignments until the whole decision is persisted", () => {
+  const guard = new PendingInvalidations();
+  guard.hold(["A", "B"]);
+  assert.equal(guard.has("A"), true);
+  assert.equal(guard.has("B"), true);
+  assert.equal(guard.has("C"), false);
+  guard.release(["A"]);
+  assert.equal(guard.has("A"), false);
+  assert.equal(guard.has("B"), true);
+  guard.release(["B"]);
+  assert.equal(guard.size, 0);
 });
 
 test("mutation critical sections never overlap across assignments", async () => {
