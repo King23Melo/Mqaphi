@@ -154,7 +154,7 @@ async function stopAgent(child: ChildProcess): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Agent did not shut down within 5 seconds.")), 5_000);
     child.once("exit", () => { clearTimeout(timer); resolve(); });
-    child.kill("SIGTERM");
+    child.stdin?.write(JSON.stringify({ type: "shutdown" }) + "\n");
     child.stdin?.end();
   });
 }
