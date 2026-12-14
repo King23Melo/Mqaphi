@@ -37,7 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
-  private pauseRule?: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void };
+  private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
