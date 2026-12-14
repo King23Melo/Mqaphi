@@ -7,7 +7,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -224,16 +224,29 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
       try {
         let updated = applyLeadEngineerCommand(target, command, comment.user.login);
         if (command.action === "reject") {
-          const affected = invalidateDurableDependents(records, command.assignmentId, comment.user.login, command.reason);
-          for (const item of affected) {
-            const original = byId.get(item.assignmentId);
-            if (original && item.revision > original.revision) {
-              const issueForItem = issues.find(x => x.number === item.issueNumber);
-              if (issueForItem) await persistAssignmentState(issueForItem, item);
-              byId.set(item.assignmentId, item);
+          // Serialize rejection with mutation execution and durable step checkpoints.
+          // A rejection cannot race a side effect or be overwritten by its checkpoint.
+          await withMutationLock(async () => {
+            const latestRecords: DurableAssignment[] = [];
+            for (const record of byId.values()) {
+              const issueForRecord = issues.find(x => x.number === record.issueNumber);
+              if (!issueForRecord) { latestRecords.push(record); continue; }
+              const latest = await readAssignmentState(record.issueNumber, parseTask(issueForRecord.body));
+              latestRecords.push(latest ?? record);
             }
-          }
-          updated = byId.get(command.assignmentId)!;
+            const affected = invalidateDurableDependents(latestRecords, command.assignmentId, comment.user.login, command.reason);
+            for (const item of affected) {
+              const original = byId.get(item.assignmentId);
+              if (original && item.revision > original.revision) {
+                const issueForItem = issues.find(x => x.number === item.issueNumber);
+                if (issueForItem) await persistAssignmentState(issueForItem, item);
+                byId.set(item.assignmentId, item);
+              } else if (original && item.revision === original.revision) {
+                byId.set(item.assignmentId, item);
+              }
+            }
+            updated = byId.get(command.assignmentId)!;
+          });
         } else {
           await persistAssignmentState(issue, updated);
           byId.set(command.assignmentId, updated);
@@ -466,27 +479,38 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         const approved = await approval(issue.number, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
+        // Approval is obtained before taking the mutation lane. Re-check invalidation
+        // and persist the active-step boundary inside the lane so a queued rejection
+        // cannot slip between approval and the side effect.
+        return await withMutationLock(async () => {
+          await assertAssignmentNotInvalidated(issue, task);
+          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+          await persistAssignmentState(issue, durable);
+          return await execute(issue.number, childTask, true, restoreSnapshot);
+        });
+      }
+      // Even read-only steps persist their active boundary under the same short
+      // state lock, preventing a stale write from overwriting a concurrent rejection.
+      await withMutationLock(async () => {
         await assertAssignmentNotInvalidated(issue, task);
-        // Persist after approval, immediately before entering the side-effect boundary.
         durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
         await persistAssignmentState(issue, durable);
-        return await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
-      }
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
-      await persistAssignmentState(issue, durable);
+      });
       return await execute(issue.number, childTask);
     },
     async (step, index, result) => {
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
-      const checkpointed = transitionAssignment(durable, {
-        state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined,
-        nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id]
+      await withMutationLock(async () => {
+        const latest = await readAssignmentState(issue.number, task);
+        if (latest) durable = latest;
+        const checkpointed = checkpointAssignmentStep(durable, step.id, index + 1);
+        // Advance the in-memory checkpoint only after durable persistence succeeds.
+        // The helper preserves invalidation if Lead Engineer rejection won the lock.
+        await persistAssignmentState(issue, checkpointed);
+        durable = checkpointed;
       });
-      // Advance the in-memory checkpoint only after durable persistence succeeds.
-      await persistAssignmentState(issue, checkpointed);
-      durable = checkpointed;
       completed.push({ id: step.id, operation: step.operation, result });
       try {
         await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
@@ -500,15 +524,17 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     async (step, index, error) => {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
-      const latest = await readAssignmentState(issue.number, task);
-      if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
-      else {
-        durable = transitionAssignment(durable, {
-          state: "failed-awaiting-resolution", slotHeld: true,
-          activeStepId: undefined, failedStepId: step.id, error: failureMessage.slice(0, 3000)
-        });
-        await persistAssignmentState(issue, durable);
-      }
+      await withMutationLock(async () => {
+        const latest = await readAssignmentState(issue.number, task);
+        if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
+        else {
+          durable = transitionAssignment(durable, {
+            state: "failed-awaiting-resolution", slotHeld: true,
+            activeStepId: undefined, failedStepId: step.id, error: failureMessage!.slice(0, 3000)
+          });
+          await persistAssignmentState(issue, durable);
+        }
+      });
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
