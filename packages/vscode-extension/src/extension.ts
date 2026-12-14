@@ -119,31 +119,41 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     BRIDGE_MAX_TEXT_FILE_BYTES: String(Math.round(Math.min(50, Math.max(1, settings.maxTextFileSizeMb)) * 1024 * 1024))
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);
-  agentProcess = spawn(process.execPath, [agentEntry], {
+  const child = spawn(process.execPath, [agentEntry], {
     cwd: context.extensionPath,
     env,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"]
   });
-  agentProcess.stdout?.on("data", chunk => {
+  agentProcess = child;
+  agentWorkspaceRoot = workspace;
+  child.stdout?.on("data", chunk => {
+    if (agentProcess !== child) return;
     stdoutBuffer += chunk.toString();
-    const lines = stdoutBuffer.split(/\r?\n/);
+    const lines = stdoutBuffer.split(/\\r?\\n/);
     stdoutBuffer = lines.pop() ?? "";
     for (const line of lines) if (line.trim()) handleAgentMessage(line);
   });
-  agentProcess.stderr?.on("data", chunk => output.appendLine(chunk.toString().trimEnd()));
-  agentProcess.on("error", error => output.appendLine(`Mailbox agent process error: ${error.message}`));
-  agentProcess.on("exit", (code, signal) => {
+  child.stderr?.on("data", chunk => {
+    if (agentProcess === child) output.appendLine(chunk.toString().trimEnd());
+  });
+  child.on("error", error => {
+    if (agentProcess === child) output.appendLine(`Mailbox agent process error: ${error.message}`);
+  });
+  child.on("exit", (code, signal) => {
     output.appendLine(`Mailbox agent exited (code=${code ?? "null"}, signal=${signal ?? "none"}).`);
-    agentProcess = undefined;
-    stdoutBuffer = "";
+    if (agentProcess === child) {
+      agentProcess = undefined;
+      agentWorkspaceRoot = undefined;
+      stdoutBuffer = "";
+    }
   });
   await new Promise(resolve => setTimeout(resolve, 1000));
-  if (!agentProcess || agentProcess.exitCode !== null) {
+  if (agentProcess !== child || child.exitCode !== null) {
     vscode.window.showErrorMessage("Mailbox agent did not stay running. Check Mqaphi output channel.");
     return;
   }
-  vscode.window.showInformationMessage("Mqaphi mailbox agent is running. ChatGPT tasks will be picked up from the private GitHub repository.");
+
 }
 
 function startMailbox(context: vscode.ExtensionContext): Promise<void> {
