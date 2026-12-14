@@ -20,43 +20,20 @@ Task IDs should be unique and no longer than 80 characters.
 
 Use `assignment.execute` when one engineering assignment contains multiple guided operations. The task envelope's `args` must contain:
 - `assignmentId` (optional): stable identifier (1–80 safe characters); if omitted, `taskId` is used as the assignment ID.
-- `dependsOn` (optional): up to 50 unique assignment IDs that must reach agent success before this assignment is eligible.
+- `dependsOn` (optional): up to 50 unique assignment IDs. Every dependency must reach `lead-engineer-accepted` before this assignment is eligible.
 - `objective`: one bounded objective (1–500 characters).
 - `guidelines`: 1–20 explicit instructions supplied by the lead engineer (each at most 1000 characters).
 - `steps`: 1–20 ordered steps, each with a unique safe `id`, an explicit `instruction`, one supported atomic `operation`, and its `args`.
 
-Example:
-
-```json
-{
-  "schemaVersion": 1,
-  "taskId": "assignment-profile-review-01",
-  "operation": "assignment.execute",
-  "args": {
-    "assignmentId": "contractor-profile-review",
-    "dependsOn": [],
-    "objective": "Inspect contractor profile implementation",
-    "guidelines": [
-      "Read existing implementation before proposing changes.",
-      "Do not modify files or database schemas.",
-      "Stop and report if a required fact is unavailable."
-    ],
-    "steps": [
-      { "id": "read-manifest", "instruction": "Inspect project scripts.", "operation": "workspace.read", "args": { "path": "package.json", "startLine": 1, "maxLines": 100 } },
-      { "id": "git-status", "instruction": "Report the current working tree.", "operation": "workspace.status", "args": {} }
-    ]
-  }
-}
-```
+A dependency is a governance gate, not merely an execution-completion gate. `agent-succeeded-awaiting-review` means the agent completed its work but the Lead Engineer has not accepted it; dependents must remain queued/blocked and must not execute. Only an explicit authenticated `/bridge accept <assignmentId>` transition to `lead-engineer-accepted` unlocks dependent assignments. Failed, invalidated, cancelled, missing, or otherwise non-accepted prerequisites do not unlock dependents.
 
 The agent executes only the supplied steps, in the supplied order. It does not invent, expand, reorder or parallelise steps. Up to three parent assignments may be active concurrently (configurable from 1–3), subject to the overall mailbox task limit of five. Each assignment executes its own steps sequentially. Read-only operations may overlap; validation, file writes and Git mutations acquire one global exclusive mutation lock individually, so mutations from separate assignments never overlap. Approval requests are correlated independently by approval ID. If a step fails or is denied, execution stops and that parent assignment is marked failed with completed-step evidence. Progress and the final report are posted as issue comments.
 
 Each assignment has a durable, revisioned state record stored as a machine-readable GitHub issue comment. The record includes assignment ID, issue/task IDs, dependencies, lifecycle state, completed step IDs, next step index, failure details and Lead Engineer decision metadata. On startup, the agent reconstructs these records. If it finds an assignment left in `running`, it does not replay uncertain work: it marks the assignment `failed-awaiting-resolution`, retains its logical slot and waits for an explicit Lead Engineer decision.
 
-Agent success is recorded as `agent-succeeded-awaiting-review`; it is not the same as Lead Engineer acceptance. Dependencies unlock on agent success, while the review state remains visible. A failed assignment retains one of the maximum three logical assignment slots until it is explicitly resolved. Independent eligible assignments can use remaining slots; blocked dependencies are skipped rather than consuming an execution slot. Completion or resolution is followed by another mailbox poll to refill available slots.
+Agent success is recorded as `agent-succeeded-awaiting-review`; it is not the same as Lead Engineer acceptance. A failed assignment retains one of the maximum three logical assignment slots until it is explicitly resolved. Independent eligible assignments can use remaining slots; blocked dependencies are skipped rather than consuming an execution slot. Completion or resolution is followed by another mailbox poll to refill available slots.
 
 The configured Lead Engineer account (the `BRIDGE_MAILBOX_ACTOR`, default `King23Melo`) can post one of these commands as a comment on the relevant assignment issue:
-
 - `/bridge accept <assignmentId>` — accept an agent-succeeded assignment.
 - `/bridge reject <assignmentId> -- <reason>` — reject a completed assignment and transitively invalidate its dependent assignments for review.
 - `/bridge resolve <assignmentId> resume` — resume a failed/invalidated assignment from its last persisted completed-step checkpoint.
@@ -78,7 +55,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.create | path, content | Create a new UTF-8 text file only; fail if it already exists; requires VS Code approval; size limit applies |
 | workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
-| git.create_branch | name | Create local branch after approval |
+| git.create_branch | name | Create local Git branch after approval |
 | git.commit | paths[], message | Stage named files and commit after approval |
 | git.push | {} | Push current non-protected branch after approval and exact origin allowlist check |
 
