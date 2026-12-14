@@ -421,6 +421,9 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
+      // Persist the exact in-flight step immediately before any operation can have side effects.
+      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+      await persistAssignmentState(issue, durable);
       let result: unknown;
       if (isMutating(childTask.operation)) {
         const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
@@ -440,7 +443,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
       completed.push({ id: step.id, operation: step.operation, result });
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
+      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined, nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
       await persistAssignmentState(issue, durable);
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
@@ -452,7 +455,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       const latest = await readAssignmentState(issue.number, task);
       if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
       else {
-        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, failedStepId: step.id, error: failureMessage.slice(0, 3000) });
+        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, failedStepId: step.id, error: failureMessage.slice(0, 3000) });
         await persistAssignmentState(issue, durable);
       }
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
