@@ -882,6 +882,22 @@ async function poll() {
   }
 }
 
+let wakeMainLoop: (() => void) | undefined;
+
+function waitForNextPoll(): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      wakeMainLoop = undefined;
+      resolve();
+    }, pollMs);
+    wakeMainLoop = () => {
+      clearTimeout(timer);
+      wakeMainLoop = undefined;
+      resolve();
+    };
+  });
+}
+
 async function main() {
   await ensureLabel("bridge-task", "0e8a16");
   await ensureLabel("bridge-complete", "1d76db");
@@ -894,7 +910,7 @@ async function main() {
   while (!stopping) {
     try { await poll(); }
     catch (error) { console.error(error instanceof Error ? error.message : "Mailbox poll error."); }
-    await new Promise(resolve => setTimeout(resolve, pollMs));
+    if (!stopping) await waitForNextPoll();
   }
 }
 
@@ -903,6 +919,8 @@ let shutdownPromise: Promise<void> | undefined;
 async function shutdown(): Promise<void> {
   if (shutdownPromise) return await shutdownPromise;
   stopping = true;
+  // Wake an idle poll loop immediately rather than waiting up to one full interval.
+  wakeMainLoop?.();
   // An approval that cannot be answered after shutdown must fail closed, not
   // leave a worker waiting for the five-minute approval timeout.
   pendingApprovals.rejectAll();
