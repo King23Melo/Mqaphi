@@ -14,7 +14,7 @@ export interface AssignmentStep {
 }
 
 const ALLOWED_OPERATIONS = new Set([
-  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.create", "workspace.write", "workspace.restore",
+  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.install", "workspace.create", "workspace.write", "workspace.restore",
   "git.diff", "git.create_branch", "git.commit", "git.push", "assignment.execute"
 ]);
 const ASSIGNMENT_STEP_OPERATIONS = new Set([...ALLOWED_OPERATIONS].filter(operation => operation !== "assignment.execute"));
@@ -62,6 +62,8 @@ export function validateOperationArgs(operation: string, args: Record<string, un
       return;
     case "workspace.search":
       requireString(args, "query", { maxLength: 500 });
+      return;
+    case "workspace.install":
       return;
     case "workspace.validate":
       if (!["typecheck", "test", "validate", "lint", "build"].includes(requireString(args, "script"))) {
