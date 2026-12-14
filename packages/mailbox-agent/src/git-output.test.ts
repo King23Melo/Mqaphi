@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGitNameOnlyResult } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec } from "./git-output.js";
 
 test("keeps stderr warnings separate from changed paths", () => {
   const stdout = "bridge-check.txt.txt\r\n";
@@ -24,4 +24,13 @@ test("omits empty output lines without trimming valid paths", () => {
 
   assert.deepEqual(result.files, ["src/a.ts", "README.md"]);
   assert.equal(result.diagnostics, undefined);
+});
+
+test("binds Git push to the exact approved commit and destination branch", () => {
+  const sha = "a".repeat(40);
+  assert.equal(gitPushRefspec("feature/safe-change", sha), `${sha}:refs/heads/feature/safe-change`);
+  assert.throws(() => gitPushRefspec("main", sha), /invalid Git push branch/i);
+  assert.throws(() => gitPushRefspec("feature/../main", sha), /invalid Git push branch/i);
+  assert.throws(() => gitPushRefspec("feature/name:other", sha), /invalid Git push branch/i);
+  assert.throws(() => gitPushRefspec("feature/safe-change", "not-a-sha"), /invalid Git push commit SHA/i);
 });
