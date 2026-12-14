@@ -65,11 +65,13 @@ export function validateOperationArgs(operation: string, args: Record<string, un
       return;
     case "workspace.install":
       return;
-    case "workspace.validate":
-      if (!["typecheck", "test", "validate", "lint", "build"].includes(requireString(args, "script"))) {
-        throw new Error("script must be one of typecheck, test, validate, lint, or build.");
+    case "workspace.validate": {
+      const script = requireString(args, "script", { maxLength: 80 });
+      if (!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script)) {
+        throw new Error("script must be a safe npm script name defined in package.json.");
       }
       return;
+    }
     case "workspace.create":
       validateWorkspacePath(args, "path");
       requireString(args, "content", { nonEmpty: false });
