@@ -9,6 +9,10 @@ test("durable records validate and reconstruct revisioned state", () => {
   assert.equal(validateDurableAssignment(JSON.parse(JSON.stringify(a))).nextStepIndex, 2);
   assert.throws(() => validateDurableAssignment({ ...a, revision: 0 }));
   assert.throws(() => validateDurableAssignment({ ...a, planSha256: "not-a-sha256" }));
+  assert.throws(() => validateDurableAssignment({ ...a, dependsOn: ["valid", 42] }));
+  assert.throws(() => validateDurableAssignment({ ...a, completedStepIds: ["same", "same"] }));
+  assert.throws(() => validateDurableAssignment({ ...a, slotHeld: "yes" }));
+  assert.throws(() => validateDurableAssignment({ ...a, updatedAt: 123 }));
   assert.throws(() => validateAssignmentCollection([a, a]), /Duplicate durable assignment/);
 });
 
