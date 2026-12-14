@@ -63,3 +63,35 @@ export async function runSequentially<T>(
   }
   return -1;
 }
+
+
+export type CheckpointedStepResult<T, R> = {
+  item: T;
+  index: number;
+  result: R;
+};
+
+export async function runCheckpointedSequentially<T, R>(
+  items: readonly T[],
+  startIndex: number,
+  execute: (item: T, index: number) => Promise<R>,
+  checkpoint: (item: T, index: number, result: R) => Promise<void>,
+  onFailure: (item: T, index: number, error: unknown) => Promise<void>
+): Promise<{ failedIndex: number; completed: Array<CheckpointedStepResult<T, R>> }> {
+  if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex > items.length) {
+    throw new Error("Checkpoint start index is outside the assignment step range.");
+  }
+  const completed: Array<CheckpointedStepResult<T, R>> = [];
+  for (let index = startIndex; index < items.length; index++) {
+    const item = items[index]!;
+    try {
+      const result = await execute(item, index);
+      await checkpoint(item, index, result);
+      completed.push({ item, index, result });
+    } catch (error) {
+      await onFailure(item, index, error);
+      return { failedIndex: index, completed };
+    }
+  }
+  return { failedIndex: -1, completed };
+}
