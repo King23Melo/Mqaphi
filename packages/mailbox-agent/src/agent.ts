@@ -635,8 +635,17 @@ async function processIssue(issue: any): Promise<void> {
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
       const assignmentSteps = task.args.steps as Array<{ id: string; operation: string; args: Record<string, unknown> }>;
       await preflightAssignmentWorkspace(workspace!, assignmentSteps.slice(durable.nextStepIndex));
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, startedAt: durable.startedAt ?? new Date().toISOString() });
-      await persistAssignmentState(issue, durable);
+      await withMutationLock(async () => {
+        const latest = await readAssignmentState(issue.number, task!);
+        if (!latest) throw new Error("Assignment durable state disappeared before execution.");
+        if (latest.planSha256 !== assignmentPlanFingerprint(task!)) throw new Error("Assignment plan changed before execution; refusing to start.");
+        if (latest.state !== "queued" && latest.state !== "reopened-ready-to-resume") {
+          durable = latest;
+          throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
+        }
+        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? new Date().toISOString() });
+        await persistAssignmentState(issue, durable);
+      });
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
     if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && isResuming)) {
@@ -667,17 +676,19 @@ async function processIssue(issue: any): Promise<void> {
     const result: unknown = await executeTask();
     let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
-      durable = await readAssignmentState(issue.number, task) ?? durable;
-      if (durable.state === "running") {
-        durable = transitionAssignment(durable, assignmentFailed
-          ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-          : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task.args.steps as unknown[]).length });
-        await persistAssignmentState(issue, durable);
-      } else {
-        // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
-        // never convert it into agent success after the executor returns.
-        assignmentFailed = true;
-      }
+      await withMutationLock(async () => {
+        durable = await readAssignmentState(issue.number, task!) ?? durable;
+        if (durable!.state === "running") {
+          durable = transitionAssignment(durable!, assignmentFailed
+            ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
+            : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task!.args.steps as unknown[]).length });
+          await persistAssignmentState(issue, durable!);
+        } else {
+          // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
+          // never convert it into agent success after the executor returns.
+          assignmentFailed = true;
+        }
+      });
     }
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
       ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
@@ -687,11 +698,13 @@ async function processIssue(issue: any): Promise<void> {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
     if (task?.operation === "assignment.execute" && durable) {
       try {
-        durable = await readAssignmentState(issue.number, task) ?? durable;
-        if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
-          durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, error: message.slice(0, 3000) });
-          await persistAssignmentState(issue, durable);
-        }
+        await withMutationLock(async () => {
+          durable = await readAssignmentState(issue.number, task!) ?? durable;
+          if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
+              durable!.state === "failed-awaiting-resolution") return;
+          durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
+          await persistAssignmentState(issue, durable!);
+        });
       }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
