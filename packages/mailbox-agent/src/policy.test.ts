@@ -16,6 +16,9 @@ test("workspace paths reject traversal and secret locations", () => {
     assert.throws(() => assertSafeRelativePath("file.txt:secret-stream"), /alternate-stream/);
     assert.throws(() => assertSafeRelativePath("trailing-dot."), /trailing-dot/);
     assert.throws(() => assertSafeRelativePath("CON.txt"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("CONIN$"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("COM¹.log"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("LPT³"), /reserved device/);
     assert.throws(() => assertSafeRelativePath("trailing-space "), /trailing-dot/);
   }
 });
