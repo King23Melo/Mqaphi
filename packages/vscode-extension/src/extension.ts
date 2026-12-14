@@ -189,7 +189,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {
-  agentProcess?.kill();
+export async function deactivate(): Promise<void> {
+  const child = agentProcess;
   agentProcess = undefined;
+  if (child) await requestAgentShutdown(child);
 }
