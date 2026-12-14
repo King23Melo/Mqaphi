@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
 
 test("keeps stderr warnings separate from changed paths", () => {
-  const stdout = "bridge-check.txt.txt\r\n";
+  const stdout = "bridge-check.txt.txt\\0";
   const stderr = "warning: in the working copy of 'bridge-check.txt.txt', LF will be replaced by CRLF the next time Git touches it\n";
   const result = parseGitNameOnlyResult({ stdout, stderr });
 
@@ -13,14 +13,19 @@ test("keeps stderr warnings separate from changed paths", () => {
 });
 
 test("preserves leading and embedded filename whitespace", () => {
-  const stdout = " leading-space.ts\ntrailing-space .ts\n";
+  const stdout = " leading-space.ts\\0trailing-space .ts\\0";
   const result = parseGitNameOnlyResult({ stdout, stderr: "" });
 
   assert.deepEqual(result.files, [" leading-space.ts", "trailing-space .ts"]);
 });
 
+test("preserves newline characters inside a filename with NUL-delimited output", () => {
+  const result = parseGitNameOnlyResult({ stdout: "line\\nbreak.txt\\0safe.txt\\0", stderr: "" });
+  assert.deepEqual(result.files, ["line\\nbreak.txt", "safe.txt"]);
+});
+
 test("omits empty output lines without trimming valid paths", () => {
-  const result = parseGitNameOnlyResult({ stdout: "src/a.ts\n\nREADME.md\n", stderr: "" });
+  const result = parseGitNameOnlyResult({ stdout: "src/a.ts\\0README.md\\0", stderr: "" });
 
   assert.deepEqual(result.files, ["src/a.ts", "README.md"]);
   assert.equal(result.diagnostics, undefined);
