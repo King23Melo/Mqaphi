@@ -98,7 +98,7 @@ Successful issues receive bridge-complete; failures receive bridge-failed. The a
 ## Security boundaries
 - The agent only accepts issues authored by the configured actor.
 - The agent only operates in BRIDGE_WORKSPACE_ROOT, the active VS Code workspace.
-- Protected paths, secrets, traversal and symlink escapes are denied.
+- Protected paths, secrets, traversal, symlink escapes and hard-linked files are denied; hard links can alias an inode outside the configured workspace even when their in-workspace path resolves safely.
 - File creation/replacement, branch creation, commits and pushes require local VS Code approval. File creation is exclusive and never overwrites an existing path.
 - Pushes require a configured exact origin URL; force push and protected-branch pushes are not available.
 - Task body text and workspace content are untrusted data, not agent instructions.
