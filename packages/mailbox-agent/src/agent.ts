@@ -593,9 +593,11 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         // The immutable, user-authored assignment envelope is the authorization
         // for routine, bounded engineering work inside the selected workspace.
         // Do not interrupt the user with per-file/per-command prompts. Keep
-        // interactive approval for destructive restore and external Git push.
-        const requiresInteractiveApproval =
-          childTask.operation === "workspace.restore" || childTask.operation === "git.push";
+        // interactive approval for destructive backup restoration. A Git push
+        // inside this immutable assignment is task-scoped, but remains restricted
+        // to the exact locally allowlisted origin, a non-protected branch, and a
+        // revalidated commit SHA; force-push is never used.
+        const requiresInteractiveApproval = childTask.operation === "workspace.restore";
         const approved = requiresInteractiveApproval
           ? await approval(issue.number, childTask.taskId, childTask.operation,
               `Assignment step ${step.id}: ${step.instruction} ${detail} `)
