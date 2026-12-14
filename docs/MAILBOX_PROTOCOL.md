@@ -81,7 +81,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.write | path, content, expectedSha256 | Replace existing file after VS Code approval |
 | git.diff | {} | Read unstaged diff |
 | git.create_branch | name | Create local branch after approval |
-| git.commit | paths[], message | Stage named files and commit after approval |
+| git.commit | paths[], message | Stage the exact approved literal file paths (Git pathspec magic disabled) and commit after approval |
 | git.push | {} | Push current non-protected branch after approval and exact origin allowlist check |
 
 No shell command is accepted in the task schema.
