@@ -435,6 +435,26 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       await walk(workspace!, "", 0);
       return { matches: results, truncated: results.length >= 100 };
     }
+    case "workspace.install": {
+      const manifest = await readWorkspaceFile(workspace!, "package.json");
+      JSON.parse(manifest.content);
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation,
+        "Run npm install --no-audit --no-fund in the selected workspace. This may update package-lock.json and node_modules and may execute package lifecycle scripts.");
+      if (!approved) throw new Error("Local user denied or did not approve dependency installation.");
+      try {
+        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
+        const npmArgs = process.platform === "win32"
+          ? ["/d", "/s", "/c", "npm.cmd install --no-audit --no-fund"]
+          : ["install", "--no-audit", "--no-fund"];
+        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
+          cwd: workspace, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+        });
+        return { command: "npm install --no-audit --no-fund", exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+      } catch (error) {
+        const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+        return { command: "npm install --no-audit --no-fund", exitCode: e.code ?? 1, stdout: (e.stdout ?? "").slice(0, maxResultChars), stderr: (e.stderr ?? e.message ?? "").slice(0, 10_000) };
+      }
+    }
     case "workspace.validate": {
       const script = a.script;
       if (script !== "typecheck" && script !== "test" && script !== "validate" && script !== "lint" && script !== "build") {
@@ -695,7 +715,7 @@ const mutationLock = new MutationLock();
 const pendingInvalidations = new PendingInvalidations();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" ||
+  return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
     operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
@@ -710,6 +730,8 @@ function approvalContentSummary(value: unknown): string {
 async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget?: GitPushTarget): Promise<string> {
   const a = task.args;
   switch (task.operation) {
+    case "workspace.install":
+      return "Run npm install --no-audit --no-fund in the selected workspace. This may update package-lock.json and node_modules and may execute package lifecycle scripts.";
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.create":
