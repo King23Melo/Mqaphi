@@ -227,3 +227,24 @@ export function recoverInterruptedAssignment(record: DurableAssignment): Durable
       : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
   });
 }
+
+const ASSIGNMENT_LIFECYCLE_LABELS = new Set([
+  "bridge-blocked", "bridge-running", "bridge-failed", "bridge-review",
+  "bridge-complete", "bridge-invalidated"
+]);
+
+/**
+ * A missing durable comment must not silently reset an assignment that has
+ * already entered the lifecycle. Labels and the in-process cache are secondary
+ * tamper/deletion indicators; if either exists, recovery fails closed.
+ */
+export function assertAssignmentCanInitialize(
+  hasDurableRecord: boolean,
+  hasCachedRecord: boolean,
+  labels: readonly string[]
+): void {
+  if (hasDurableRecord) return;
+  if (hasCachedRecord || labels.some(label => ASSIGNMENT_LIFECYCLE_LABELS.has(label))) {
+    throw new Error("Durable assignment state is missing despite an existing lifecycle marker; refusing to reinitialize and replay work.");
+  }
+}
