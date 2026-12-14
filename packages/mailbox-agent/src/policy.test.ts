@@ -505,3 +505,26 @@ test("backup inspection rejects symlink substitutions for metadata and backup by
   }
 });
 
+test("backup inspection rejects redirected backup storage directories", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-root-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-audit-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-outside-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupDir = path.join(audit, "TheBridge", "backups");
+    await rm(backupDir, { recursive: true, force: true });
+    await symlink(outside, backupDir, process.platform === "win32" ? "junction" : "dir");
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /linked or redirected directory/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
