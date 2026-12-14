@@ -554,8 +554,8 @@ test("user-authored assignment scope authorizes the named project build without 
     const resultComment = commentBodies(harness, 708).find(body => body.includes("<!-- bridge-result:build-autonomy-task -->"))!;
     const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(payload.ok, true);
-    assert.equal(payload.result.exitCode, 0);
-    assert.match(payload.result.stdout, /12345/);
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.match(payload.result.completed[0].result.stdout, /12345/);
     assert.equal(stdout.includes('"type":"approval_required"'), false,
       "a build explicitly named in the immutable assignment must not request individual approval");
   } finally {
