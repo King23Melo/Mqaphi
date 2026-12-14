@@ -112,7 +112,13 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
       const parsed = JSON.parse(stateJson) as DurableAssignment;
-      if (parsed.assignmentId === String(task.args.assignmentId ?? task.taskId) && (!latest || parsed.revision > latest.revision)) latest = parsed;
+      const expectedAssignmentId = String(task.args.assignmentId ?? task.taskId);
+      // One issue owns one durable assignment identity. Editing taskId/assignmentId
+      // must not orphan the old checkpoint and create a fresh execution record.
+      if (parsed.assignmentId !== expectedAssignmentId || parsed.taskId !== task.taskId || parsed.issueNumber !== issueNumber) {
+        throw new Error(`Assignment identity changed on issue #${issueNumber}; refusing to create or reuse another checkpoint.`);
+      }
+      if (!latest || parsed.revision > latest.revision) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
   return latest;
