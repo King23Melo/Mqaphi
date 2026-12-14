@@ -489,7 +489,16 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   }
 }
 
+async function assertAssignmentEnvelopeUnchanged(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  const liveIssue = await github<any>(`/repos/${repo}/issues/${issue.number}`);
+  const liveTask = parseTask(liveIssue.body);
+  if (assignmentPlanFingerprint(liveTask) !== assignmentPlanFingerprint(task)) {
+    throw new Error("Assignment task envelope changed after polling; refusing to start or continue work from a stale approval.");
+  }
+}
+
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  await assertAssignmentEnvelopeUnchanged(issue, task);
   const latest = await readAssignmentState(issue.number, task);
   if (!latest) throw new Error("Assignment durable state is missing; refusing to execute without a checkpoint.");
   if (latest.state !== "running") {
@@ -678,6 +687,7 @@ async function processIssue(issue: any): Promise<void> {
       const assignmentSteps = task.args.steps as Array<{ id: string; operation: string; args: Record<string, unknown> }>;
       await preflightAssignmentWorkspace(workspace!, assignmentSteps.slice(durable.nextStepIndex));
       await withMutationLock(async () => {
+        await assertAssignmentEnvelopeUnchanged(issue, task!);
         const latest = await readAssignmentState(issue.number, task!);
         if (!latest) throw new Error("Assignment durable state disappeared before execution.");
         if (latest.planSha256 !== assignmentPlanFingerprint(task!)) throw new Error("Assignment plan changed before execution; refusing to start.");
@@ -720,6 +730,7 @@ async function processIssue(issue: any): Promise<void> {
     let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
       await withMutationLock(async () => {
+        await assertAssignmentEnvelopeUnchanged(issue, task!);
         durable = await readAssignmentState(issue.number, task!) ?? durable;
         if (durable!.state === "running") {
           durable = transitionAssignment(durable!, assignmentFailed
