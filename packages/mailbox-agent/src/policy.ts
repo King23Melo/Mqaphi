@@ -94,6 +94,12 @@ export function assertSafeRelativePath(value: string): void {
   if (segments.some(s => s === "..")) throw new Error("Path traversal is not permitted.");
   for (const segment of segments) {
     const name = segment.toLowerCase();
+    if (process.platform === "win32" && (
+      segment.includes(":") || /[. ]$/.test(segment) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\..*)?$/i.test(segment)
+    )) {
+      throw new Error("Windows drive, alternate-stream, trailing-dot/space and reserved device paths are not permitted.");
+    }
     if (BLOCKED_DIRS.has(name) || BLOCKED_FILES.has(name) || name.startsWith(".env") ||
         name.endsWith(".pem") || name.endsWith(".key") || name.endsWith(".p12") || name.endsWith(".pfx")) {
       throw new Error("Protected or sensitive files and directories cannot be accessed.");
