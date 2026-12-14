@@ -159,7 +159,7 @@ class AgentHarness {
         envelope.args.expectedWorkspaceRoot ??= workspace;
         envelope.args.assignmentRevision ??= 1;
         issue.body = marker + "\n" + JSON.stringify(envelope);
-        const fingerprint = assignmentPlanFingerprint(envelope);
+        const fingerprint = assignmentPlanFingerprint({ taskId: envelope.taskId, operation: envelope.operation, args: envelope.args });
         for (const comment of this.comments.get(issue.number) ?? []) {
           const stateMarker = "<!-- bridge-assignment-state:v1 -->";
           const stateIndex = comment.body.indexOf(stateMarker);
