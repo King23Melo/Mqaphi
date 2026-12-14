@@ -268,8 +268,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
 
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
+  // Register before notifying the extension so even an immediate response cannot
+  // arrive before the correlation ID is ready to resolve.
+  const decision = pendingApprovals.request(approvalId, 5 * 60_000);
   process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
-  return await pendingApprovals.request(approvalId, 5 * 60_000);
+  return await decision;
 }
 
 async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
