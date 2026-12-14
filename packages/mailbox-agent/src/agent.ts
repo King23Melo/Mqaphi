@@ -735,7 +735,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     const report = {
       status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
       workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
-      checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
+      operation: "assignment.execute", checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
       objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
       guidelinesApplied: guidelines, completed
     };
@@ -906,6 +906,7 @@ async function processIssue(issue: any): Promise<void> {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
         ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
         workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+        expectedWorkspaceRoot: task?.operation === "assignment.execute" ? task.args.expectedWorkspaceRoot : undefined,
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
         executionState: durable?.state ?? "rejected-before-execution", checkpoint: durable?.nextStepIndex ?? 0,
         phase: task ? "execution" : "envelope-validation", operation: task?.operation, error: message
