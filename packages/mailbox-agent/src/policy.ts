@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
+import { mkdir, open, realpath, rename, rm, stat, lstat, writeFile, unlink } from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import path from "node:path";
 import os from "node:os";
@@ -120,6 +120,77 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
   const buffer = await readBoundedFile(absolute, maxTextFileBytes(), "Workspace file");
   assertUtf8Text(buffer, "Workspace file");
   return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
+}
+
+/**
+ * Check every pending file mutation against the same workspace snapshot before
+ * an assignment begins changing files. Per-operation checks still run at the
+ * point of mutation to catch races after this preflight.
+ */
+export async function preflightAssignmentWorkspace(
+  root: string,
+  steps: readonly { id: string; operation: string; args: Record<string, unknown> }[]
+): Promise<void> {
+  const canonicalRoot = await realpath(root);
+  const claimedTargets = new Set<string>();
+
+  const claimTarget = (target: string, stepId: string): void => {
+    const key = process.platform === "win32" ? target.toLowerCase() : target;
+    if (claimedTargets.has(key)) {
+      throw new Error(`Assignment step "${stepId}" targets a file already scheduled for mutation; each file may be mutated only once per assignment.`);
+    }
+    claimedTargets.add(key);
+  };
+
+  for (const step of steps) {
+    if (step.operation === "workspace.create") {
+      const relativePath = step.args.path;
+      if (typeof relativePath !== "string") throw new Error(`Assignment step "${step.id}" requires a create path.`);
+      assertSafeRelativePath(relativePath);
+      const candidate = path.resolve(canonicalRoot, relativePath);
+      const parentPath = path.dirname(candidate);
+      const parent = await realpath(parentPath);
+      const parentRel = path.relative(canonicalRoot, parent);
+      if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
+      if (parentRel) assertSafeRelativePath(parentRel);
+      const target = path.join(parent, path.basename(candidate));
+      try {
+        await lstat(target);
+        throw new Error(`Assignment step "${step.id}" cannot create "${relativePath}" because the target already exists.`);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          // Missing target is the expected state for an exclusive create.
+        } else {
+          throw error;
+        }
+      }
+      const parentAgain = await realpath(parentPath);
+      if (parentAgain !== parent) throw new Error("Parent directory changed during assignment preflight.");
+      claimTarget(target, step.id);
+      continue;
+    }
+
+    if (step.operation === "workspace.write") {
+      const relativePath = step.args.path;
+      const expectedSha256 = step.args.expectedSha256;
+      if (typeof relativePath !== "string" || typeof expectedSha256 !== "string") {
+        throw new Error(`Assignment step "${step.id}" has an incomplete write precondition.`);
+      }
+      const current = await readWorkspaceFile(canonicalRoot, relativePath);
+      if (current.sha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+        throw new Error(`Assignment step "${step.id}" expected SHA-256 does not match the current file "${relativePath}". No assignment files were changed.`);
+      }
+      claimTarget(await resolveWorkspaceFile(canonicalRoot, relativePath), step.id);
+      continue;
+    }
+
+    if (step.operation === "workspace.restore") {
+      const backupId = step.args.backupId;
+      if (typeof backupId !== "string") throw new Error(`Assignment step "${step.id}" requires a backup ID.`);
+      const inspected = await inspectWorkspaceBackup(canonicalRoot, backupId);
+      claimTarget(inspected.target, step.id);
+    }
+  }
 }
 
 export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
