@@ -21,7 +21,7 @@ function config() {
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
-    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 5),
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3),
     maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 3),
     maxTextFileSizeMb: c.get<number>("maxTextFileSizeMb", 5)
   };
@@ -111,7 +111,7 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote,
-    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(5, Math.max(1, settings.maxConcurrentTasks))),
+    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(3, Math.max(1, settings.maxConcurrentTasks))),
     BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(Math.min(3, Math.max(1, settings.maxConcurrentAssignments))),
     BRIDGE_MAX_TEXT_FILE_BYTES: String(Math.round(Math.min(50, Math.max(1, settings.maxTextFileSizeMb)) * 1024 * 1024))
   };
