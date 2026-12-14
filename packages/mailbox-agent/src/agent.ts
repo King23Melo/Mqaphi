@@ -6,7 +6,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
@@ -231,6 +231,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         // Do not accept or reopen an assignment while its prior process is still unwinding.
         // Leave the command unhandled; the next poll will apply it after that task exits.
         if ((command.action === "resolve" || command.action === "accept") && activeTasks.has(issue.number)) continue;
+        let rejectionPropagationPending = false;
         if (command.action === "reject") {
           // Serialize rejection with mutation execution and durable step checkpoints.
           // A rejection cannot race a side effect or be overwritten by its checkpoint.
@@ -246,6 +247,13 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
             if (!latestTarget) throw new Error("Assignment durable state is unavailable.");
             applyLeadEngineerCommand(latestTarget, command, comment.user.login);
             const affected = invalidateDurableDependents(latestRecords, command.assignmentId, comment.user.login, command.reason);
+            const affectedIds = affected
+              .filter(item => item.state === "invalidated-dependency-review")
+              .map(item => item.assignmentId);
+            // Hold all affected assignments in memory before the first remote write.
+            // If persistence partially fails, active processes still stop before another step.
+            pendingInvalidations.hold(affectedIds);
+            rejectionPropagationPending = true;
             for (const item of affected) {
               const original = byId.get(item.assignmentId);
               if (original && item.revision > original.revision) {
@@ -256,6 +264,8 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
                 byId.set(item.assignmentId, item);
               }
             }
+            pendingInvalidations.release(affectedIds);
+            rejectionPropagationPending = false;
           });
         } else {
           await withMutationLock(async () => {
@@ -278,7 +288,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         // particular, rejection propagation may have persisted only part of
         // its dependent chain; an idempotent replay completes the remaining writes.
         const retryable = /GitHub API (?:408|429|5\d\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(message);
-        if (!retryable) handledLeadCommands.add(comment.id);
+        // Once a rejection has begun propagating, never consume its command on
+        // failure. The in-memory guard remains held and the next poll retries.
+        if (!(command.action === "reject" && rejectionPropagationPending) && !retryable) {
+          handledLeadCommands.add(comment.id);
+        }
       }
     }
   }
@@ -503,6 +517,10 @@ async function assertAssignmentEnvelopeUnchanged(issue: any, task: ReturnType<ty
 }
 
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  if (pendingInvalidations.has(assignmentId)) {
+    throw new Error("A prerequisite rejection is being persisted; dependent execution is held at a safe step boundary.");
+  }
   await assertAssignmentEnvelopeUnchanged(issue, task);
   const latest = await readAssignmentState(issue.number, task);
   if (!latest) throw new Error("Assignment durable state is missing; refusing to execute without a checkpoint.");
@@ -635,6 +653,7 @@ const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
 const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
+const pendingInvalidations = new PendingInvalidations();
 
 function isMutating(operation: string): boolean {
   return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" ||
