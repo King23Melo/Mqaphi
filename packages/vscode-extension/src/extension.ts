@@ -56,6 +56,9 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
     const login = await validateToken(token.trim(), settings.mailboxRepo);
     await context.secrets.store(TOKEN_KEY, token.trim());
     vscode.window.showInformationMessage(`GitHub mailbox connected as ${login}. The token is stored in VS Code SecretStorage.`);
+    // Connecting the mailbox also starts Mqaphi; the user should not need a
+    // second manual start command after completing setup.
+    await startMailbox(context);
   } catch (error) {
     vscode.window.showErrorMessage(error instanceof Error ? error.message : "GitHub mailbox validation failed.");
   }
@@ -187,6 +190,23 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.window.showInformationMessage(`Mqaphi mailbox agent: ${agentProcess ? "running" : "stopped"}; workspace: ${workspaceRoot() ?? "not open"}`);
     })
   );
+
+  // Restore mailbox polling after VS Code restarts. Reuse the existing
+  // SecretStorage token and current workspace; never prompt for credentials
+  // during startup and never start without both prerequisites.
+  void context.secrets.get(TOKEN_KEY).then(token => {
+    if (!token) {
+      output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
+      return;
+    }
+    if (!workspaceRoot()) {
+      output.appendLine("Automatic startup skipped: no workspace folder is open.");
+      return;
+    }
+    return startMailbox(context);
+  }).catch(error => {
+    output.appendLine(`Automatic startup failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  });
 }
 
 export async function deactivate(): Promise<void> {
