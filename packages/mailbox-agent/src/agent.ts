@@ -805,8 +805,8 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     if (task.operation === "assignment.execute") {
-      await assertTaskWorkspaceIdentity(task);
       durable = await ensureAssignmentState(issue, task);
+      await assertTaskWorkspaceIdentity(task);
       isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
