@@ -119,17 +119,23 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
 }
 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
-  stateCache.set(record.assignmentId, record);
+  // The revisioned issue comment is the durable source of truth. Do not expose
+  // the new revision through the in-memory cache until GitHub confirms the write.
   await github(`/repos/${repo}/issues/${issue.number}/comments`, {
     method: "POST",
     body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}` })
   });
+  stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
     record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" ? "complete" :
     record.state === "invalidated-dependency-review" ? "invalidated" :
     record.state === "blocked" ? "blocked" : record.state === "cancelled" ? "complete" : "queued";
-  await updateLabels(issue, label === "queued" ? "blocked" : label);
+  try { await updateLabels(issue, label === "queued" ? "blocked" : label); }
+  catch (error) {
+    // Labels are a convenience view; the revisioned comment remains authoritative.
+    console.error(`Could not update lifecycle label for assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
+  }
 }
 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
@@ -450,7 +456,8 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id]
       });
       // Advance the in-memory checkpoint only after durable persistence succeeds.
-      durable = await persistAssignmentState(issue, checkpointed);
+      await persistAssignmentState(issue, checkpointed);
+      durable = checkpointed;
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
