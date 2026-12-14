@@ -9,7 +9,7 @@
 
 ## Trust boundaries
 1. ChatGPT and its connected GitHub application.
-2. Private Bridge GitHub repository, used only as a task mailbox.
+2. Private Mqaphi GitHub repository, used only as a task mailbox.
 3. Fine-grained GitHub token stored in VS Code SecretStorage.
 4. Local mailbox agent process running under the Windows user account.
 5. The selected VS Code workspace and its Git credentials.
