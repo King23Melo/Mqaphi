@@ -216,7 +216,7 @@ test("actual mailbox-agent process polls a local API and completes a read-only t
 });
 
 
-test("rejection of an accepted prerequisite invalidates a live dependent before its approved mutation", async () => {
+test("rejection of an accepted prerequisite invalidates a live dependent before its next scoped mutation", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-reject-"));
   const rootArgs = {
     assignmentId: "root-assignment",
