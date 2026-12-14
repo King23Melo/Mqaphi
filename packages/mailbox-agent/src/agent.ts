@@ -112,12 +112,8 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
       const parsed = JSON.parse(stateJson) as DurableAssignment;
-      const expectedAssignmentId = String(task.args.assignmentId ?? task.taskId);
-      // One issue owns one durable assignment identity. Editing taskId/assignmentId
-      // must not orphan the old checkpoint and create a fresh execution record.
-      if (parsed.assignmentId !== expectedAssignmentId || parsed.taskId !== task.taskId || parsed.issueNumber !== issueNumber) {
-        throw new Error(`Assignment identity changed on issue #${issueNumber}; refusing to create or reuse another checkpoint.`);
-      }
+      // Return the issue's existing record even if the current task envelope was edited.
+      // ensureAssignmentState will convert identity drift into a held failure.
       if (!latest || parsed.revision > latest.revision) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
@@ -155,7 +151,18 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
   } else {
     if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
         JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
-      throw new Error("Assignment identity or dependency metadata changed; refusing to reuse its durable state.");
+      const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
+      if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+          record.state === "failed-awaiting-resolution") {
+        if (record.state === "failed-awaiting-resolution" && record.error?.includes("identity integrity")) return record;
+        record = transitionAssignment(record, {
+          state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined,
+          error: `Assignment identity integrity failure: ${reason}`
+        });
+        await persistAssignmentState(issue, record);
+        return record;
+      }
+      throw new Error(reason);
     }
     try {
       const bound = bindAssignmentPlan(record, planSha256);
