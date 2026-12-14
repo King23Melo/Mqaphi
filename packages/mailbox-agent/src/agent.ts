@@ -227,11 +227,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
         handledLeadCommands.add(comment.id); continue;
       }
+      let rejectionPropagationPending = false;
       try {
         // Do not accept or reopen an assignment while its prior process is still unwinding.
         // Leave the command unhandled; the next poll will apply it after that task exits.
         if ((command.action === "resolve" || command.action === "accept") && activeTasks.has(issue.number)) continue;
-        let rejectionPropagationPending = false;
         if (command.action === "reject") {
           // Serialize rejection with mutation execution and durable step checkpoints.
           // A rejection cannot race a side effect or be overwritten by its checkpoint.
