@@ -468,3 +468,40 @@ test("assignment preflight validates commit paths against earlier planned create
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("backup inspection rejects symlink substitutions for metadata and backup bytes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-root-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-audit-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-outside-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupDir = path.join(audit, "TheBridge", "backups");
+    const backupPath = path.join(backupDir, created.backupId + ".bak");
+    const metadataPath = path.join(backupDir, created.backupId + ".json");
+
+    const externalBackup = path.join(outside, "matching-backup.txt");
+    await writeFile(externalBackup, "original");
+    await rm(backupPath);
+    await symlink(externalBackup, backupPath);
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /regular, non-symlink|Unknown backup ID/);
+
+    await rm(backupPath);
+    await writeFile(backupPath, "original");
+    const externalMetadata = path.join(outside, "metadata.json");
+    await writeFile(externalMetadata, await readFile(metadataPath));
+    await rm(metadataPath);
+    await symlink(externalMetadata, metadataPath);
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /regular, non-symlink|Unknown backup ID/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
