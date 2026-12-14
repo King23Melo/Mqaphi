@@ -20,6 +20,15 @@ test("Lead Engineer commands parse strictly and reject incomplete reject/resolve
   assert.equal(parseLeadEngineerCommand("ordinary comment"), undefined);
 });
 
+test("reject requires a non-empty reason and accepts the documented command envelope", () => {
+  assert.throws(() => parseLeadEngineerCommand("/bridge reject root-assignment"), /requires a reason/);
+  assert.throws(() => parseLeadEngineerCommand("/bridge reject root-assignment --   "), /requires a reason/);
+  assert.deepEqual(
+    parseLeadEngineerCommand("/bridge reject root-assignment -- Rejected during qualification testing"),
+    { action: "reject", assignmentId: "root-assignment", reason: "Rejected during qualification testing" }
+  );
+});
+
 test("accept is restricted to agent success and records authorized decision", () => {
   const done = transitionAssignment(record("A"), { state: "agent-succeeded-awaiting-review" });
   assert.equal(applyLeadEngineerCommand(done, { action: "accept", assignmentId: "A" }, "King23Melo").state, "lead-engineer-accepted");

@@ -23,7 +23,7 @@ export type LeadEngineerCommand =
   | { action: "resolve"; assignmentId: string; resolution: "resume" | "cancel"; reason?: string };
 
 export function parseLeadEngineerCommand(body: string): LeadEngineerCommand | undefined {
-  const match = body.trim().match(/^\/bridge\s+(accept|reject|resolve)\s+([A-Za-z0-9._-]{1,80})(?:\s+(resume|cancel))?(?:\s+--\s+([\s\S]{1,500}))?\s*$/i);
+  const match = body.trim().match(/^\/bridge\s+(accept|reject|resolve)\s+([A-Za-z0-9._-]{1,80})(?:\s+(resume|cancel))?(?:\s+--([\s\S]{0,500}))?\s*$/i);
   if (!match) return undefined;
   const action = match[1]!.toLowerCase(), assignmentId = match[2]!;
   const reason = match[4]?.trim();
