@@ -451,7 +451,7 @@ test("resuming a recovered assignment retries only the failed step and preserves
   const stateComment: MockComment = {
     id: 900,
     user: { login: "King23Melo" },
-    body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(failed)}`
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(failed)}`
   };
   const resumeCommand: MockComment = {
     id: 901,
