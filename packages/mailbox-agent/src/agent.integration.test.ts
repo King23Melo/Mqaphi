@@ -1,0 +1,418 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment } from "./assignment-lifecycle.js";
+
+const repo = "King23Melo/chatgpt-vscode-bridge";
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const agentEntry = path.join(root, "packages/mailbox-agent/src/agent.ts");
+
+type MockIssue = { number: number; body: string; user: { login: string }; labels: { name: string }[] };
+type MockComment = { id: number; user: { login: string }; body: string };
+
+function taskBody(taskId: string, operation: string, args: Record<string, unknown>): string {
+  return "<!-- the-bridge-task:v1 -->\n" + JSON.stringify({ schemaVersion: 1, taskId, operation, args });
+}
+
+function json(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(value));
+}
+
+async function readBody(request: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.from(chunk));
+  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+}
+
+class AgentHarness {
+  readonly comments = new Map<number, MockComment[]>();
+  readonly issues: MockIssue[];
+  readonly requests: string[] = [];
+  private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
+  private readonly failedStateWrites = new Map<number, number>();
+  private nextCommentId = 1;
+  private readonly server = createServer((request, response) => { void this.handle(request, response); });
+  endpoint = "";
+
+  constructor(issues: MockIssue[], seededComments: Map<number, MockComment[]> = new Map()) {
+    this.issues = issues;
+    for (const [number, comments] of seededComments) this.comments.set(number, [...comments]);
+  }
+
+  async start(): Promise<void> {
+    this.server.listen(0, "127.0.0.1");
+    await once(this.server, "listening");
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Mock API server did not bind to a TCP port.");
+    this.endpoint = `http://127.0.0.1:${address.port}`;
+  }
+
+  async close(): Promise<void> {
+    this.server.close();
+    await once(this.server, "close");
+  }
+
+  addComment(issueNumber: number, body: string): void {
+    const list = this.comments.get(issueNumber) ?? [];
+    list.push({ id: this.nextCommentId++, user: { login: "King23Melo" }, body });
+    this.comments.set(issueNumber, list);
+  }
+
+  failNextDurableStateWrites(issueNumber: number, count = 1): void {
+    this.failedStateWrites.set(issueNumber, count);
+  }
+
+  get remainingStateWriteFailures(): number {
+    return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
+  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? "/", this.endpoint);
+    this.requests.push(`${request.method} ${url.pathname}`);
+    if (request.method === "POST" && /\/repos\/[^/]+\/[^/]+\/labels$/.test(url.pathname)) {
+      await readBody(request); json(response, 201, { name: "bridge-task" }); return;
+    }
+    if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
+      json(response, 200, this.issues); return;
+    }
+    const issueMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)$`));
+    if (issueMatch && (request.method === "GET" || request.method === "PATCH")) {
+      const number = Number(issueMatch[1]);
+      const issue = this.issues.find(item => item.number === number);
+      if (request.method === "PATCH") {
+        const update = await readBody(request);
+        if (issue && Array.isArray(update.labels)) issue.labels = update.labels.map((name: string) => ({ name }));
+      }
+      json(response, issue ? 200 : 404, issue ?? { message: "Issue not found" }); return;
+    }
+    const commentsMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)/comments$`));
+    if (commentsMatch) {
+      const number = Number(commentsMatch[1]);
+      const list = this.comments.get(number) ?? [];
+      if (request.method === "GET") { json(response, 200, list); return; }
+      if (request.method === "POST") {
+        const body = await readBody(request);
+        const commentBody = String(body.body ?? "");
+        if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
+          const failures = this.failedStateWrites.get(number) ?? 0;
+          if (failures > 0) {
+            this.failedStateWrites.set(number, failures - 1);
+            json(response, 503, { message: "simulated transient durable-state persistence failure" });
+            return;
+          }
+        }
+        const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
+        list.push(comment);
+        this.comments.set(number, list);
+        json(response, 201, comment); return;
+      }
+    }
+    json(response, 404, { message: `Unhandled mock route ${request.method} ${url.pathname}` });
+  }
+
+  diagnostics(child: ChildProcess): string {
+    const output = this.processOutput.get(child);
+    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, child: output }, null, 2);
+  }
+
+  spawnAgent(workspace: string, localAppData?: string): ChildProcess {
+    const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
+      cwd: root,
+      env: {
+        ...process.env,
+        BRIDGE_TEST_MODE: "1",
+        BRIDGE_TEST_API_URL: this.endpoint,
+        BRIDGE_MAILBOX_REPO: repo,
+        BRIDGE_MAILBOX_ACTOR: "King23Melo",
+        BRIDGE_WORKSPACE_ROOT: workspace,
+        BRIDGE_POLL_INTERVAL_MS: "40",
+        BRIDGE_MAX_CONCURRENT_TASKS: "2",
+        BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: "2",
+        ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
+        GITHUB_TOKEN: "integration-test-token"
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true
+    });
+    const output = { stdout: "", stderr: "", events: [] as string[] };
+    this.processOutput.set(child, output);
+    child.stdout?.on("data", chunk => { output.stdout += String(chunk); });
+    child.stderr?.on("data", chunk => { output.stderr += String(chunk); });
+    child.on("error", error => output.events.push("error: " + error.message));
+    child.on("exit", (code, signal) => output.events.push("exit: " + String(code) + " signal: " + String(signal)));
+    return child;
+  }
+}
+
+async function waitFor(predicate: () => boolean, description: string, timeoutMs = 8_000, diagnostics?: () => string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${description}.${diagnostics ? "\n" + diagnostics() : ""}`);
+}
+
+function makeIssue(number: number, body: string): MockIssue {
+  return { number, body, user: { login: "King23Melo" }, labels: [{ name: "bridge-task" }] };
+}
+
+function commentBodies(harness: AgentHarness, number: number): string[] {
+  return (harness.comments.get(number) ?? []).map(comment => comment.body);
+}
+
+async function stopAgent(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Agent did not shut down within 5 seconds.")), 5_000);
+    child.once("exit", () => { clearTimeout(timer); resolve(); });
+    child.stdin?.write(JSON.stringify({ type: "shutdown" }) + "\n");
+    child.stdin?.end();
+  });
+}
+
+test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-integration-"));
+  const issue = makeIssue(701, taskBody("integration-list", "workspace.list", { directory: "." }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 701).some(body => body.includes("<!-- bridge-result:integration-list -->")), "agent result comment", 8_000, () => harness.diagnostics(child!));
+    const result = commentBodies(harness, 701).find(body => body.includes("<!-- bridge-result:integration-list -->")) ?? "";
+    assert.match(result, /"ok":true/);
+    assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("rejection of an accepted prerequisite invalidates a live dependent before its approved mutation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-reject-"));
+  const rootArgs = {
+    assignmentId: "root-assignment",
+    objective: "Prerequisite already completed",
+    guidelines: ["Do not rerun completed work"],
+    steps: [{ id: "root-inspect", instruction: "Inspect workspace", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const rootTask = { taskId: "root-task", operation: "assignment.execute", args: rootArgs };
+  const dependentArgs = {
+    assignmentId: "dependent-assignment",
+    dependsOn: ["root-assignment"],
+    objective: "Create a file only while prerequisite remains accepted",
+    guidelines: ["Respect prerequisite rejection"],
+    steps: [{ id: "create", instruction: "Create a test file", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "must not be written" } }]
+  };
+  const dependentTask = { taskId: "dependent-task", operation: "assignment.execute", args: dependentArgs };
+  const rootIssue = makeIssue(703, taskBody(rootTask.taskId, rootTask.operation, rootArgs));
+  const dependentIssue = makeIssue(704, taskBody(dependentTask.taskId, dependentTask.operation, dependentArgs));
+  const rootBase = makeDurableAssignment({
+    assignmentId: "root-assignment", issueNumber: 703, taskId: "root-task", dependsOn: [],
+    planSha256: assignmentPlanFingerprint(rootTask)
+  });
+  const rootSucceeded = transitionAssignment(rootBase, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const rootAccepted = transitionAssignment(rootSucceeded, {
+    state: "lead-engineer-accepted", slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const rootSeed: MockComment = {
+    id: 910, user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(rootAccepted)}`
+  };
+  const harness = new AgentHarness([rootIssue, dependentIssue], new Map([[703, [rootSeed]]]));
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
+    // Inject the transient write failure only after the dependent has initialized.
+    harness.failNextDurableStateWrites(704, 1);
+    harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
+    await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
+    // Approve the already-pending mutation while durable propagation has
+    // failed once. The in-memory invalidation guard must still block the write.
+    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
+    assert.ok(approvalLine, "agent must publish a correlated approval request");
+    const approval = JSON.parse(approvalLine);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+    await waitFor(() => commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent durable invalidation after retry", 8_000, () => harness.diagnostics(child!));
+    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result", 8_000, () => harness.diagnostics(child!));
+    const latest = commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim())).at(-1);
+    assert.equal(latest.state, "invalidated-dependency-review");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("shutdown denies a pending approval and drains the actual mailbox-agent process", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-shutdown-"));
+  const issue = makeIssue(705, taskBody("shutdown-task", "workspace.create", { path: "should-not-exist.txt", content: "no write" }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "pending approval before shutdown", 8_000, () => harness.diagnostics(child!));
+    await stopAgent(child);
+    await waitFor(() => commentBodies(harness, 705).some(body => body.includes("<!-- bridge-result:shutdown-task -->")), "shutdown failure result", 8_000, () => harness.diagnostics(child!));
+    const result = commentBodies(harness, 705).find(body => body.includes("<!-- bridge-result:shutdown-task -->")) ?? "";
+    assert.match(result, /denied|did not approve/i);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "should-not-exist.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("actual process restart converts persisted running work to held failure without replay", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restart-"));
+  const args = {
+    assignmentId: "restart-proof",
+    objective: "Prove interrupted work is not replayed",
+    guidelines: ["Do not replay uncertain work"],
+    steps: [{ id: "inspect", instruction: "List the isolated workspace", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const task = { taskId: "restart-task", operation: "assignment.execute", args };
+  const body = taskBody(task.taskId, task.operation, args);
+  const issue = makeIssue(702, body);
+  const initial = makeDurableAssignment({
+    assignmentId: "restart-proof",
+    issueNumber: 702,
+    taskId: "restart-task",
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task)
+  });
+  const interrupted = transitionAssignment(initial, {
+    state: "running",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    activeStepId: "inspect",
+    nextStepIndex: 0
+  });
+  const seed: MockComment = {
+    id: 900,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(interrupted)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[702, [seed]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 702).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->")).length > 1, "recovered durable assignment state", 8_000, () => harness.diagnostics(child!));
+    const states = commentBodies(harness, 702)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    const latest = states[states.length - 1];
+    assert.equal(latest.state, "failed-awaiting-resolution");
+    assert.equal(latest.slotHeld, true);
+    assert.equal(latest.nextStepIndex, 0);
+    assert.deepEqual(latest.completedStepIds, []);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const bodies = commentBodies(harness, 702);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("actual agent restore preserves an external file replacement in a safety backup", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-race-"));
+  const localAppData = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-appdata-"));
+  const target = path.join(workspace, "target.txt");
+  const original = "original content";
+  const editedByAgent = "agent replacement";
+  const external = "external replacement made after backup creation";
+  await (await import("node:fs/promises")).writeFile(target, original);
+  const digest = (await import("node:crypto")).createHash("sha256").update(original).digest("hex");
+  const writeIssue = makeIssue(721, taskBody("restore-seed", "workspace.write", {
+    path: "target.txt", content: editedByAgent, expectedSha256: digest
+  }));
+  const harness = new AgentHarness([writeIssue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, localAppData);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.split(/\r?\n/).some(line => {
+      try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-seed"; }
+      catch { return false; }
+    }), "initial write approval", 8_000, () => harness.diagnostics(child!));
+    const writeApproval = stdout.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required" && event.taskId === "restore-seed");
+    assert.ok(writeApproval);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\n");
+    await waitFor(() => commentBodies(harness, 721).some(body => body.includes("<!-- bridge-result:restore-seed -->")), "initial write result", 8_000, () => harness.diagnostics(child!));
+    const writeComment = commentBodies(harness, 721).find(body => body.includes("<!-- bridge-result:restore-seed -->") )!;
+    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    assert.equal(writePayload.ok, true);
+    const backupId = writePayload.result.backupId;
+    assert.match(backupId, /^[0-9a-f-]{36}$/i);
+
+    // Simulate a separate local process replacing the file after the Bridge
+    // created its backup but before the user approves restoration.
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(target, external);
+    const restoreIssue = makeIssue(722, taskBody("restore-external", "workspace.restore", { backupId }));
+    harness.issues.push(restoreIssue);
+    await waitFor(() => stdout.split(/\r?\n/).some(line => {
+      try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-external"; }
+      catch { return false; }
+    }), "restore approval after external replacement", 8_000, () => harness.diagnostics(child!));
+    const restoreApproval = stdout.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required" && event.taskId === "restore-external");
+    assert.ok(restoreApproval);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\n");
+    await waitFor(() => commentBodies(harness, 722).some(body => body.includes("<!-- bridge-result:restore-external -->")), "restore result", 8_000, () => harness.diagnostics(child!));
+    const restoreComment = commentBodies(harness, 722).find(body => body.includes("<!-- bridge-result:restore-external -->") )!;
+    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    assert.equal(restorePayload.ok, true);
+    assert.equal(await fs.readFile(target, "utf8"), original);
+    const safetyBackupId = restorePayload.result.safetyBackupId;
+    assert.match(safetyBackupId, /^[0-9a-f-]{36}$/i);
+    const safetyBackup = path.join(localAppData, "TheBridge", "backups", safetyBackupId + ".bak");
+    assert.equal(await fs.readFile(safetyBackup, "utf8"), external);
+    const audit = await fs.readFile(path.join(localAppData, "TheBridge", "audit.jsonl"), "utf8");
+    assert.match(audit, new RegExp(safetyBackupId));
+    assert.match(audit, /"action":"restore_file"/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(localAppData, { recursive: true, force: true });
+  }
+});

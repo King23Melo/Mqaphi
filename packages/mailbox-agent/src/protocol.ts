@@ -28,8 +28,15 @@ function requireString(args: Record<string, unknown>, key: string, options: { no
   return value;
 }
 
-function validateWorkspacePath(args: Record<string, unknown>, key: string): void {
+function validateWorkspacePath(
+  args: Record<string, unknown>,
+  key: string,
+  options: { allowWorkspaceRoot?: boolean } = {}
+): void {
   const value = requireString(args, key, { maxLength: 1000 });
+  // Listing "." means the configured workspace root. It is intentionally
+  // supported by workspace.list, but "." remains invalid for file operations.
+  if (options.allowWorkspaceRoot && value === ".") return;
   assertSafeRelativePath(value);
 }
 
@@ -42,7 +49,7 @@ export function validateOperationArgs(operation: string, args: Record<string, un
     case "git.push":
       return;
     case "workspace.list":
-      if (args.directory !== undefined) validateWorkspacePath(args, "directory");
+      if (args.directory !== undefined) validateWorkspacePath(args, "directory", { allowWorkspaceRoot: true });
       return;
     case "workspace.read":
       validateWorkspacePath(args, "path");

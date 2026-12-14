@@ -140,15 +140,39 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
   vscode.window.showInformationMessage("The Bridge mailbox agent is running. ChatGPT tasks will be picked up from the private GitHub repository.");
 }
 
+async function requestAgentShutdown(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.removeListener("exit", finish);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      output.appendLine("Mailbox agent did not finish graceful shutdown; forcing process termination.");
+      child.kill();
+      finish();
+    }, timeoutMs);
+    child.once("exit", finish);
+    child.stdin?.write(JSON.stringify({ type: "shutdown" }) + "\n", error => {
+      if (error) output.appendLine(`Could not send graceful shutdown request: ${error.message}`);
+    });
+    child.stdin?.end();
+  });
+}
+
 async function stopMailbox(): Promise<void> {
   if (!agentProcess) {
     vscode.window.showInformationMessage("The Bridge mailbox agent is not running.");
     return;
   }
   const child = agentProcess;
-  agentProcess = undefined;
-  child.kill();
-  output.appendLine("Mailbox agent stop requested.");
+  output.appendLine("Mailbox agent graceful shutdown requested.");
+  await requestAgentShutdown(child);
+  if (agentProcess === child) agentProcess = undefined;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -165,7 +189,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {
-  agentProcess?.kill();
+export async function deactivate(): Promise<void> {
+  const child = agentProcess;
   agentProcess = undefined;
+  if (child) await requestAgentShutdown(child);
 }
