@@ -220,7 +220,7 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
     if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
       const previous = agentProcess;
       output.appendLine("Workspace identity changed or became ambiguous. Invalidating the previous process binding before shutdown.");
-      previous.stdin?.write(JSON.stringify({ type: "workspace_identity", workspaceRoot: workspace ?? null }) + "\\n");
+      previous.stdin?.write(JSON.stringify({ type: "workspace_identity", workspaceRoot: workspace ?? null }) + "\n");
       await requestAgentShutdown(previous);
       if (agentProcess === previous) {
         agentProcess = undefined;
