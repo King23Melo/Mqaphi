@@ -151,9 +151,34 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
     for (const comment of comments) {
       if (handledLeadCommands.has(comment.id) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
       let command;
-      try { command = parseLeadEngineerCommand(String(comment.body ?? "")); }
-      catch (error) { console.error(`Invalid Lead Engineer command on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); handledLeadCommands.add(comment.id); continue; }
-      if (!command) continue;
+      const commandBody = String(comment.body ?? "").trim();
+      try { command = parseLeadEngineerCommand(commandBody); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : "Invalid command.";
+        console.error(`Invalid Lead Engineer command on issue #${issue.number}: ${message}`);
+        await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+          ok: false,
+          command: commandBody.slice(0, 700),
+          error: message,
+          expectedSyntax: "/bridge reject <assignmentId> -- <reason>",
+          instruction: "Post a corrected command as a new issue comment. The original command was not applied."
+        });
+        handledLeadCommands.add(comment.id);
+        continue;
+      }
+      if (!command) {
+        if (commandBody.startsWith("/bridge")) {
+          await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+            ok: false,
+            command: commandBody.slice(0, 700),
+            error: "Unrecognized Bridge command or invalid syntax.",
+            expectedSyntax: "/bridge accept <assignmentId> | /bridge reject <assignmentId> -- <reason> | /bridge resolve <assignmentId> resume|cancel",
+            instruction: "Post a corrected command as a new issue comment. The original command was not applied."
+          });
+          handledLeadCommands.add(comment.id);
+        }
+        continue;
+      }
       const target = byId.get(command.assignmentId);
       if (!target) continue;
       if (target.issueNumber !== issue.number) {
