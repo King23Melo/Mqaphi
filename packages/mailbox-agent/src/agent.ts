@@ -7,7 +7,7 @@ import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult, gitPushRefspec } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
@@ -469,7 +469,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       for (const p of paths as string[]) { assertSafeRelativePath(p); await resolveWorkspaceFile(workspace!, p); }
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
       if (!approved) throw new Error("Local user denied or did not approve the commit.");
-      await runGit(["--literal-pathspecs", "add", "--", ...(paths as string[])]);
+      await runGit(gitAddArguments(paths as string[]));
       return { output: await runGit(["commit", "-m", message]) };
     }
     case "git.push": {
