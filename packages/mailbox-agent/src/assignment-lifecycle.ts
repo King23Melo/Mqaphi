@@ -87,7 +87,7 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 export function markAssignmentIntegrityFailure(record: DurableAssignment, reason: string): DurableAssignment {
   if (record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
   const completed = record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted";
-  if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+  if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
     return transitionAssignment(record, {
