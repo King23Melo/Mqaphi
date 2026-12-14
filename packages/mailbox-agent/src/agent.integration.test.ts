@@ -518,6 +518,53 @@ test("resuming a recovered assignment retries only the failed step and preserves
 });
 
 
+test("user-authored assignment scope authorizes bounded npm dependency installation without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-install-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-install-fixture",
+    version: "1.0.0",
+    private: true
+  }));
+  const args = {
+    assignmentId: "install-proof",
+    objective: "Install dependencies using the fixed npm install operation",
+    guidelines: ["Use only the fixed npm install operation", "Do not add or remove dependencies"],
+    steps: [{
+      id: "install-dependencies",
+      instruction: "Run npm install without adding or removing packages",
+      operation: "workspace.install",
+      args: {}
+    }]
+  };
+  const issue = makeIssue(709, taskBody("install-autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 709).some(body => body.includes("<!-- bridge-result:install-autonomy-task -->")),
+      "task-scoped dependency install result",
+      20_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 709).find(body => body.includes("<!-- bridge-result:install-autonomy-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.equal(payload.result.completed[0].result.exitCode, 0);
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "dependency installation explicitly listed in the immutable assignment must not request individual approval");
+    assert.equal(await fs.stat(path.join(workspace, "node_modules")).then(() => true, () => false), true);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("user-authored assignment scope authorizes the named project build without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-build-"));
   const fs = await import("node:fs/promises");
