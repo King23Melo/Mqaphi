@@ -35,6 +35,7 @@ class AgentHarness {
   readonly comments = new Map<number, MockComment[]>();
   readonly issues: MockIssue[];
   readonly requests: string[] = [];
+  private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -98,8 +99,13 @@ class AgentHarness {
     json(response, 404, { message: `Unhandled mock route ${request.method} ${url.pathname}` });
   }
 
+  diagnostics(child: ChildProcess): string {
+    const output = this.processOutput.get(child);
+    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, child: output }, null, 2);
+  }
+
   spawnAgent(workspace: string): ChildProcess {
-    return spawn(process.execPath, ["--import", "tsx", agentEntry], {
+    const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
       cwd: root,
       env: {
         ...process.env,
@@ -116,16 +122,23 @@ class AgentHarness {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
     });
+    const output = { stdout: "", stderr: "", events: [] as string[] };
+    this.processOutput.set(child, output);
+    child.stdout?.on("data", chunk => { output.stdout += String(chunk); });
+    child.stderr?.on("data", chunk => { output.stderr += String(chunk); });
+    child.on("error", error => output.events.push("error: " + error.message));
+    child.on("exit", (code, signal) => output.events.push("exit: " + String(code) + " signal: " + String(signal)));
+    return child;
   }
 }
 
-async function waitFor(predicate: () => boolean, description: string, timeoutMs = 8_000): Promise<void> {
+async function waitFor(predicate: () => boolean, description: string, timeoutMs = 8_000, diagnostics?: () => string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  throw new Error(`Timed out waiting for ${description}.`);
+  throw new Error(`Timed out waiting for ${description}.${diagnostics ? "\\n" + diagnostics() : ""}`);
 }
 
 function makeIssue(number: number, body: string): MockIssue {
@@ -154,7 +167,7 @@ test("actual mailbox-agent process polls a local API and completes a read-only t
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
-    await waitFor(() => commentBodies(harness, 701).some(body => body.includes("<!-- bridge-result:integration-list -->")), "agent result comment");
+    await waitFor(() => commentBodies(harness, 701).some(body => body.includes("<!-- bridge-result:integration-list -->")), "agent result comment", 8_000, () => harness.diagnostics(child!));
     const result = commentBodies(harness, 701).find(body => body.includes("<!-- bridge-result:integration-list -->")) ?? "";
     assert.match(result, /"ok":true/);
     assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
@@ -205,19 +218,19 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request");
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
     harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
     await waitFor(() => commentBodies(harness, 704)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .some(body => {
         const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
         return record.state === "invalidated-dependency-review";
-      }), "dependent durable invalidation");
+      }), "dependent durable invalidation", 8_000, () => harness.diagnostics(child!));
     const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
     assert.ok(approvalLine, "agent must publish a correlated approval request");
     const approval = JSON.parse(approvalLine);
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
-    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result");
+    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result", 8_000, () => harness.diagnostics(child!));
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
     const latest = commentBodies(harness, 704)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
@@ -240,9 +253,9 @@ test("shutdown denies a pending approval and drains the actual mailbox-agent pro
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    await waitFor(() => stdout.includes('"type":"approval_required"'), "pending approval before shutdown");
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "pending approval before shutdown", 8_000, () => harness.diagnostics(child!));
     await stopAgent(child);
-    await waitFor(() => commentBodies(harness, 705).some(body => body.includes("<!-- bridge-result:shutdown-task -->")), "shutdown failure result");
+    await waitFor(() => commentBodies(harness, 705).some(body => body.includes("<!-- bridge-result:shutdown-task -->")), "shutdown failure result", 8_000, () => harness.diagnostics(child!));
     const result = commentBodies(harness, 705).find(body => body.includes("<!-- bridge-result:shutdown-task -->")) ?? "";
     assert.match(result, /denied|did not approve/i);
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "should-not-exist.txt"))));
@@ -288,7 +301,7 @@ test("actual process restart converts persisted running work to held failure wit
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
-    await waitFor(() => commentBodies(harness, 702).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->")).length > 1, "recovered durable assignment state");
+    await waitFor(() => commentBodies(harness, 702).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->")).length > 1, "recovered durable assignment state", 8_000, () => harness.diagnostics(child!));
     const states = commentBodies(harness, 702)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
