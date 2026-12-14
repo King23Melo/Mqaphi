@@ -133,9 +133,11 @@ export async function preflightAssignmentWorkspace(
 ): Promise<void> {
   const canonicalRoot = await realpath(root);
   const claimedTargets = new Set<string>();
+  const plannedCreatedTargets = new Set<string>();
+  const targetKey = (target: string): string => process.platform === "win32" ? target.toLowerCase() : target;
 
   const claimTarget = (target: string, stepId: string): void => {
-    const key = process.platform === "win32" ? target.toLowerCase() : target;
+    const key = targetKey(target);
     if (claimedTargets.has(key)) {
       throw new Error(`Assignment step "${stepId}" targets a file already scheduled for mutation; each file may be mutated only once per assignment.`);
     }
@@ -167,6 +169,7 @@ export async function preflightAssignmentWorkspace(
       const parentAgain = await realpath(parentPath);
       if (parentAgain !== parent) throw new Error("Parent directory changed during assignment preflight.");
       claimTarget(target, step.id);
+      plannedCreatedTargets.add(targetKey(target));
       continue;
     }
 
@@ -189,6 +192,21 @@ export async function preflightAssignmentWorkspace(
       if (typeof backupId !== "string") throw new Error(`Assignment step "${step.id}" requires a backup ID.`);
       const inspected = await inspectWorkspaceBackup(canonicalRoot, backupId);
       claimTarget(inspected.target, step.id);
+    }
+
+    if (step.operation === "git.commit") {
+      const paths = step.args.paths;
+      if (!Array.isArray(paths)) throw new Error(`Assignment step "${step.id}" requires a commit path list.`);
+      for (const relativePath of paths) {
+        if (typeof relativePath !== "string") throw new Error(`Assignment step "${step.id}" contains an invalid commit path.`);
+        assertSafeRelativePath(relativePath);
+        const candidate = path.resolve(canonicalRoot, relativePath);
+        const key = targetKey(candidate);
+        if (plannedCreatedTargets.has(key)) continue;
+        // Existing commit targets must resolve to safe regular files now. A path
+        // that will only be created by a later step is not ready at this point.
+        await resolveWorkspaceFile(canonicalRoot, relativePath);
+      }
     }
   }
 }
