@@ -7,7 +7,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -111,7 +111,7 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = JSON.parse(stateJson) as DurableAssignment;
+      const parsed = validateDurableAssignment(JSON.parse(stateJson));
       // Return the issue's existing record even if the current task envelope was edited.
       // ensureAssignmentState will convert identity drift into a held failure.
       if (!latest || parsed.revision > latest.revision) latest = parsed;
