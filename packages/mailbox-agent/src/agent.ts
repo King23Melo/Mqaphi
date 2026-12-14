@@ -7,7 +7,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -152,18 +152,12 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
         JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
       const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
-      if (record.state === "invalidated-dependency-review") return record;
-      if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
-          record.state === "failed-awaiting-resolution") {
-        if (record.state === "failed-awaiting-resolution" && record.error?.includes("identity integrity")) return record;
-        record = transitionAssignment(record, {
-          state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined,
-          error: `Assignment identity integrity failure: ${reason}`
-        });
+      const updated = markAssignmentIntegrityFailure(record, reason);
+      if (updated !== record) {
+        record = updated;
         await persistAssignmentState(issue, record);
-        return record;
       }
-      throw new Error(reason);
+      return record;
     }
     try {
       const bound = bindAssignmentPlan(record, planSha256);
@@ -173,23 +167,12 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Assignment plan integrity check failed.";
-      // A mismatch on an executable assignment becomes a durable held failure,
-      // so poll/restart reconstruction cannot accidentally free its execution slot.
-      if (record.state === "invalidated-dependency-review" ||
-          (record.state === "failed-awaiting-resolution" && record.error?.includes("plan integrity"))) {
-        return record;
-      }
-      if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
-          record.state === "failed-awaiting-resolution") {
-        record = transitionAssignment(record, {
-          state: "failed-awaiting-resolution",
-          slotHeld: true,
-          activeStepId: undefined,
-          error: `Assignment plan integrity failure: ${reason}`.slice(0, 3000)
-        });
+      // Executable work becomes a held failure; already completed work is
+      // moved to review without consuming a worker slot.
+      const updated = markAssignmentIntegrityFailure(record, reason);
+      if (updated !== record) {
+        record = updated;
         await persistAssignmentState(issue, record);
-      } else {
-        throw error;
       }
     }
   }
