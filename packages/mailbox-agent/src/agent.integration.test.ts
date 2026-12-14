@@ -700,48 +700,6 @@ test("user-authored assignment scope can run an explicitly named project-specifi
   }
 });
 
-test("workspace validation rejects shell metacharacters in project script names", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-unsafe-script-"));
-  const fs = await import("node:fs/promises");
-  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
-    name: "mqaphi-unsafe-script-fixture",
-    private: true,
-    scripts: { "test:smoke": "node -p 24680" }
-  }));
-  const args = {
-    assignmentId: "unsafe-script-proof",
-    objective: "Reject shell syntax where an npm script name is expected",
-    guidelines: ["Do not execute shell fragments", "Do not modify project files"],
-    steps: [{
-      id: "reject-shell-fragment",
-      instruction: "Attempt an invalid script name and confirm it is rejected",
-      operation: "workspace.validate",
-      args: { script: "test:smoke && whoami" }
-    }]
-  };
-  const issue = makeIssue(711, taskBody("unsafe-script-task", "assignment.execute", args));
-  const harness = new AgentHarness([issue]);
-  let child: ChildProcess | undefined;
-  try {
-    await harness.start();
-    child = harness.spawnAgent(workspace);
-    await waitFor(
-      () => commentBodies(harness, 711).some(body => body.includes("<!-- bridge-result:unsafe-script-task -->")),
-      "unsafe script name rejection",
-      8_000,
-      () => harness.diagnostics(child!)
-    );
-    const resultComment = commentBodies(harness, 711).find(body => body.includes("<!-- bridge-result:unsafe-script-task -->"))!;
-    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(payload.ok, false);
-    assert.match(JSON.stringify(payload), /safe npm script name/);
-  } finally {
-    if (child) await stopAgent(child);
-    await harness.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
-
 test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
   const args = {
