@@ -7,7 +7,7 @@ import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, validateGitPushRemote } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
@@ -323,6 +323,7 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
   const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
   if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
   const remote = (await runGit(["remote", "get-url", "origin"])).trim();
+  validateGitPushRemote(remote);
   if (remote !== expectedRemote) throw new Error("Origin does not exactly match the locally configured allowed repository.");
   const branch = (await runGit(["branch", "--show-current"])).trim();
   if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
