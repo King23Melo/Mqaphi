@@ -280,3 +280,66 @@ test("integrity drift holds executable assignments and sends completed assignmen
   const cancelled = transitionAssignment(record("IX"), { state: "cancelled", slotHeld: false });
   assert.equal(markAssignmentIntegrityFailure(cancelled, "edited after cancellation"), cancelled);
 });
+
+test("concurrent rejection and read-only checkpoint preserve whichever durable decision wins", async () => {
+  const { MutationLock } = await import("./concurrency.js");
+  const lock = new MutationLock();
+  const running = transitionAssignment(record("READ-RACE"), {
+    state: "running", slotHeld: true, activeStepId: "inspect", nextStepIndex: 0
+  });
+  let durable = running;
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  const readStep = (async () => {
+    await readGate; // Read-only work runs outside the mutation lock.
+    await lock.run(async () => {
+      durable = checkpointAssignmentStep(durable, "inspect", 1);
+    });
+  })();
+
+  // Rejection obtains the lock while the read-only operation is still running.
+  await lock.run(async () => {
+    durable = transitionAssignment(durable, {
+      state: "invalidated-dependency-review", slotHeld: true,
+      error: "Rejected while read-only step was active."
+    });
+  });
+  releaseRead();
+  await readStep;
+
+  assert.equal(durable.state, "invalidated-dependency-review");
+  assert.equal(durable.nextStepIndex, 1);
+  assert.deepEqual(durable.completedStepIds, ["inspect"]);
+  assert.equal(durable.slotHeld, true);
+});
+
+test("mutating side effect and checkpoint serialize against rejection", async () => {
+  const { MutationLock } = await import("./concurrency.js");
+  const lock = new MutationLock();
+  const running = transitionAssignment(record("WRITE-RACE"), {
+    state: "running", slotHeld: true, activeStepId: "write", nextStepIndex: 0
+  });
+  let durable = running;
+  let releaseSideEffect!: () => void;
+  const sideEffectGate = new Promise<void>(resolve => { releaseSideEffect = resolve; });
+  const mutation = lock.run(async () => {
+    await sideEffectGate; // The real agent holds this lock through the side effect.
+  });
+  const rejection = lock.run(async () => {
+    durable = transitionAssignment(durable, {
+      state: "invalidated-dependency-review", slotHeld: true,
+      error: "Rejected while mutation was in flight."
+    });
+  });
+  releaseSideEffect();
+  await Promise.all([mutation, rejection]);
+  await lock.run(async () => {
+    durable = checkpointAssignmentStep(durable, "write", 1);
+  });
+
+  assert.equal(durable.state, "invalidated-dependency-review");
+  assert.equal(durable.nextStepIndex, 1);
+  assert.deepEqual(durable.completedStepIds, ["write"]);
+  assert.equal(durable.slotHeld, true);
+});
+
