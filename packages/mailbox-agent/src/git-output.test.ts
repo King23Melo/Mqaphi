@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, validateGitPushRemote } from "./git-output.js";
 
 test("keeps stderr warnings separate from changed paths", () => {
   const stdout = "bridge-check.txt.txt\r\n";
@@ -39,4 +39,14 @@ test("Git staging treats approved paths literally rather than as pathspec patter
   assert.deepEqual(gitAddArguments(["src/index.ts", ":(glob)**"]), [
     "--literal-pathspecs", "add", "--", "src/index.ts", ":(glob)**"
   ]);
+});
+
+test("Git push remotes must be network URLs without embedded credentials", () => {
+  assert.doesNotThrow(() => validateGitPushRemote("https://github.com/owner/repo.git"));
+  assert.doesNotThrow(() => validateGitPushRemote("ssh://git@github.com/owner/repo.git"));
+  assert.doesNotThrow(() => validateGitPushRemote("git@github.com:owner/repo.git"));
+  assert.throws(() => validateGitPushRemote("http://github.com/owner/repo.git"), /HTTPS\/SSH/);
+  assert.throws(() => validateGitPushRemote("https://token@github.com/owner/repo.git"), /embedded credentials/);
+  assert.throws(() => validateGitPushRemote("https://github.com/owner/repo.git?token=secret"), /query tokens/);
+  assert.throws(() => validateGitPushRemote("ext::sh -c command"), /HTTPS\/SSH/);
 });
