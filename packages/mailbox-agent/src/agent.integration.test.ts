@@ -66,7 +66,7 @@ class AgentHarness {
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
     this.requests.push(`${request.method} ${url.pathname}`);
-    if (request.method === "POST" && /\/repos\/[^/]+\/labels$/.test(url.pathname)) {
+    if (request.method === "POST" && /\/repos\/[^/]+\/[^/]+\/labels$/.test(url.pathname)) {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
