@@ -676,8 +676,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
-      await assertTaskWorkspaceIdentity(task);
       await withMutationLock(async () => {
+        // Revalidate after acquiring the checkpoint lock: a workspace switch
+        // may arrive while this step waits behind another assignment's mutation.
+        await assertTaskWorkspaceIdentity(task);
         const latest = await readAssignmentState(issue.number, task);
         if (latest) durable = latest;
         const checkpointed = checkpointAssignmentStep(durable, step.id, index + 1);
