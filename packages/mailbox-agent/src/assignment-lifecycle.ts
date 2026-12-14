@@ -92,6 +92,20 @@ export function assignmentPlanFingerprint(task: { taskId: string; operation: str
   return createHash("sha256").update(JSON.stringify(canonicalizePlanValue(task))).digest("hex");
 }
 
+export function assertAssignmentEnvelopeIdentity(
+  record: DurableAssignment,
+  expected: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; expectedWorkspaceRoot: string; envelopeRevision: number }
+): void {
+  if (record.assignmentId !== expected.assignmentId ||
+      record.issueNumber !== expected.issueNumber ||
+      record.taskId !== expected.taskId ||
+      JSON.stringify(record.dependsOn) !== JSON.stringify(expected.dependsOn) ||
+      record.expectedWorkspaceRoot !== expected.expectedWorkspaceRoot ||
+      record.envelopeRevision !== expected.envelopeRevision) {
+    throw new Error("Assignment identity, workspace binding, dependency metadata, or envelope revision changed; refusing to reuse its durable state.");
+  }
+}
+
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
   return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
 }
