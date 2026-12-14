@@ -77,6 +77,7 @@ The local agent does not decide its own engineering scope or permission level.
 | workspace.read | path, startLine?, maxLines? | Read bounded text with SHA-256 |
 | workspace.search | query | Search safe text files |
 | workspace.validate | script: typecheck/test/validate/lint/build | Run one fixed npm script; pre-authorized inside an assignment |
+| workspace.install | {} | Run fixed `npm install --no-audit --no-fund`; may update package-lock.json and node_modules; pre-authorized inside an assignment |
 | workspace.create | path, content | Create a new UTF-8 text file only; fail if it already exists; pre-authorized inside an assignment; standalone task requires approval |
 | workspace.write | path, content, expectedSha256 | Replace existing file after expected-hash check; pre-authorized inside an assignment; standalone task requires approval |
 | workspace.restore | backupId | Restore a same-workspace backup after interactive approval; current contents are preserved in a safety backup |
@@ -88,7 +89,7 @@ The local agent does not decide its own engineering scope or permission level.
 No shell command is accepted in the task schema.
 
 ## Result handling
-The immutable, authorized assignment envelope is the authorization for routine in-scope file creation/replacement, named validation, local branch creation, selected-path commits and safe feature-branch pushes. These steps do not prompt individually. Standalone mutating tasks outside an assignment still require local approval. Backup restoration and destructive/data-loss actions always require interactive approval. A task-scoped Git push requires an exact configured origin URL, a non-protected branch and a revalidated commit SHA; it uses an explicit commit-to-branch refspec without force. Protected-branch pushes are rejected.
+The immutable, authorized assignment envelope is the authorization for routine in-scope file creation/replacement, named validation/build, fixed npm dependency installation, local branch creation, selected-path commits and safe feature-branch pushes. These steps do not prompt individually. Standalone mutating tasks outside an assignment still require local approval. Backup restoration and destructive/data-loss actions always require interactive approval. A task-scoped Git push requires an exact configured origin URL, a non-protected branch and a revalidated commit SHA; it uses an explicit commit-to-branch refspec without force. Protected-branch pushes are rejected.
 
 The agent comments with markers:
 - bridge-started:task-id
