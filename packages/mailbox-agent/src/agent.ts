@@ -443,7 +443,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return await restoreWorkspaceBackup(workspace!, a.backupId, snapshot);
     }
     case "git.diff": {
-      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
+      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "-z", "--"]));
       const names = nameResult.files;
       const safeNames = names.filter(name => {
         try { assertSafeRelativePath(name); return true; } catch { return false; }
