@@ -402,3 +402,28 @@ test("assignment workspace preflight accepts distinct valid file targets", async
     await rm(root, { recursive: true, force: true });
   }
 });
+
+
+test("replacement rolls back the target when audit persistence fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-audit-rollback-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-audit-root-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "target.txt");
+    await writeFile(file, "original");
+    // Make the audit destination a directory so the append fails after the
+    // replacement has been atomically written and its backup has been stored.
+    await mkdir(path.join(audit, "TheBridge", "audit.jsonl"), { recursive: true });
+    const digest = createHash("sha256").update("original").digest("hex");
+    await assert.rejects(
+      replaceWorkspaceFile(root, "target.txt", "replacement", digest),
+      /Replacement did not commit because audit persistence failed/
+    );
+    assert.equal(await readFile(file, "utf8"), "original");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
