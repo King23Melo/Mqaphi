@@ -114,6 +114,10 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
       nextStepIndex !== record.nextStepIndex + 1) {
     throw new Error("Assignment step checkpoint must advance exactly one position.");
   }
+  if (record.state !== "running" && record.state !== "invalidated-dependency-review" &&
+      record.state !== "failed-awaiting-resolution") {
+    throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
+  }
   const completedStepIds = record.completedStepIds.includes(stepId)
     ? record.completedStepIds
     : [...record.completedStepIds, stepId];
