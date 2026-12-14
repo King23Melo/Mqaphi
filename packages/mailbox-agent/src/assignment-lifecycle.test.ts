@@ -164,6 +164,19 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
   const fingerprint = assignmentPlanFingerprint(original);
   assert.match(fingerprint, /^[a-f0-9]{64}$/);
   assert.equal(assignmentPlanFingerprint(original), fingerprint);
+  const reorderedKeys = {
+    operation: original.operation,
+    args: {
+      steps: [
+        { args: {}, operation: "workspace.status", instruction: "Inspect", id: "inspect" },
+        { args: { script: "test" }, operation: "workspace.validate", instruction: "Test", id: "test" }
+      ],
+      guidelines: ["Keep changes bounded"],
+      objective: "Prepare release"
+    },
+    taskId: original.taskId
+  };
+  assert.equal(assignmentPlanFingerprint(reorderedKeys), fingerprint, "object key order is not a semantic plan change");
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, objective: "Different objective" } }), fingerprint);
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, steps: [...original.args.steps].reverse() } }), fingerprint);
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, guidelines: ["Changed constraints"] } }), fingerprint);
