@@ -15,7 +15,11 @@ let output: vscode.OutputChannel;
 let stdoutBuffer = "";
 
 function workspaceRoot(): string | undefined {
-  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  // Assignment identity is ambiguous in a multi-root workspace. Fail closed
+  // rather than silently binding the agent to whichever folder happens to be first.
+  if (folders.length !== 1) return undefined;
+  return path.resolve(folders[0]!.uri.fsPath);
 }
 
 function config() {
@@ -95,7 +99,10 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
   const settings = config();
   const token = await context.secrets.get(TOKEN_KEY);
   if (!workspace) {
-    vscode.window.showWarningMessage("Open the project folder that ChatGPT should work in.");
+    const folderCount = vscode.workspace.workspaceFolders?.length ?? 0;
+    vscode.window.showWarningMessage(folderCount > 1
+      ? "Mqaphi requires exactly one open workspace folder. Close extra folders before starting."
+      : "Open one project folder that ChatGPT should work in.");
     return;
   }
   const agentEntry = path.join(context.extensionPath, "agent", "agent.js");
@@ -210,18 +217,28 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
   if (workspaceTransitionPromise) return workspaceTransitionPromise;
   const pending = (async () => {
     const workspace = workspaceRoot();
+    if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
+      const previous = agentProcess;
+      output.appendLine("Workspace identity changed or became ambiguous. Invalidating the previous process binding before shutdown.");
+      previous.stdin?.write(JSON.stringify({ type: "workspace_identity", workspaceRoot: workspace ?? null }) + "\n");
+      await requestAgentShutdown(previous);
+      if (agentProcess === previous) {
+        agentProcess = undefined;
+        agentWorkspaceRoot = undefined;
+        stdoutBuffer = "";
+      }
+    }
     if (!workspace) {
-      output.appendLine("Automatic startup deferred: no workspace folder is open yet.");
+      const folderCount = vscode.workspace.workspaceFolders?.length ?? 0;
+      output.appendLine(folderCount > 1
+        ? "Automatic startup blocked: multi-root workspace identity is ambiguous."
+        : "Automatic startup deferred: no workspace folder is open.");
       return;
     }
     const token = await context.secrets.get(TOKEN_KEY);
     if (!token) {
       output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
       return;
-    }
-    if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
-      output.appendLine("Workspace changed. Draining the previous Mqaphi process before binding to the newly selected workspace.");
-      await stopMailbox();
     }
     if (!agentProcess) await startMailbox(context);
   })();

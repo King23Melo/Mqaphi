@@ -2,7 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 
-const envelope = (task: Record<string, unknown>) => "<!-- the-bridge-task:v1 -->\n" + JSON.stringify(task);
+const envelope = (task: Record<string, unknown>) => {
+  const normalized = { ...task };
+  if (task.operation === "assignment.execute") {
+    const args = { ...(task.args as Record<string, unknown>) };
+    args.expectedWorkspaceRoot ??= process.cwd();
+    args.assignmentRevision ??= 1;
+    normalized.args = args;
+  }
+  return "<!-- the-bridge-task:v1 -->\n" + JSON.stringify(normalized);
+};
 
 test("parses a valid structured task envelope", () => {
   const body = envelope({ schemaVersion: 1, taskId: "status-001", operation: "workspace.status", args: {} });
@@ -139,4 +148,38 @@ test("accepts safe project-specific npm script names and rejects shell fragments
   assert.equal(parseTask(valid).operation, "workspace.validate");
   const unsafe = envelope({ schemaVersion: 1, taskId: "script-unsafe", operation: "workspace.validate", args: { script: "test:smoke && whoami" } });
   assert.throws(() => parseTask(unsafe), /safe npm script name/);
+});
+
+test("assignment envelopes require an explicit absolute workspace root and positive revision", () => {
+  const args = {
+    objective: "Inspect the assigned workspace",
+    guidelines: ["Do not leave the selected workspace"],
+    steps: [{ id: "inspect", instruction: "Inspect workspace", operation: "workspace.status", args: {} }]
+  };
+  const marker = "<!-- the-bridge-task:v1 -->\n";
+  assert.throws(() => parseTask(marker + JSON.stringify({
+    schemaVersion: 1, taskId: "missing-root", operation: "assignment.execute", args
+  })), /expectedWorkspaceRoot must be an explicit absolute workspace path/);
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "bad-revision", operation: "assignment.execute",
+    args: { ...args, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 0 }
+  })), /assignmentRevision must be a positive safe integer/);
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "relative-root", operation: "assignment.execute",
+    args: { ...args, expectedWorkspaceRoot: "Arvelo", assignmentRevision: 1 }
+  })), /expectedWorkspaceRoot must be an explicit absolute workspace path/);
+});
+
+test("reports invalid JSON and rejects common non-actionable assignment instructions", () => {
+  assert.throws(() => parseTask("<!-- the-bridge-task:v1 -->\n{not-json"), /Task envelope contains invalid JSON/);
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "ambiguous-step", operation: "assignment.execute",
+    args: {
+      expectedWorkspaceRoot: process.cwd(),
+      assignmentRevision: 1,
+      objective: "Inspect this workspace",
+      guidelines: ["Stay in scope"],
+      steps: [{ id: "vague", instruction: "Do whatever is needed.", operation: "workspace.status", args: {} }]
+    }
+  })), /ambiguous or non-actionable instructions/);
 });

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { assertSafeRelativePath } from "./policy.js";
 
 export interface BridgeTask {
@@ -128,6 +129,9 @@ export function validateAssignmentSteps(value: unknown): AssignmentStep[] {
     if (typeof step.instruction !== "string" || !step.instruction.trim() || step.instruction.length > 1000) {
       throw new Error("Each assignment step requires an explicit instruction of at most 1000 characters.");
     }
+    if (/\b(?:do what(?:ever)?(?:'s| is) needed|fix it|handle this|as appropriate|whatever is necessary|etc\.?)\b/i.test(step.instruction)) {
+      throw new Error(`Assignment step "${step.id}" has ambiguous or non-actionable instructions; specify the exact operation and intended result.`);
+    }
     if (typeof step.operation !== "string" || !ASSIGNMENT_STEP_OPERATIONS.has(step.operation)) {
       throw new Error("Assignment steps must use an explicitly supported atomic operation; nested assignments are prohibited.");
     }
@@ -141,6 +145,14 @@ export function validateAssignmentSteps(value: unknown): AssignmentStep[] {
 }
 
 function validateAssignment(args: Record<string, unknown>): void {
+  if (typeof args.expectedWorkspaceRoot !== "string" || !args.expectedWorkspaceRoot.trim() ||
+      !(path.isAbsolute(args.expectedWorkspaceRoot) || path.win32.isAbsolute(args.expectedWorkspaceRoot)) ||
+      args.expectedWorkspaceRoot.length > 2000) {
+    throw new Error("Assignment expectedWorkspaceRoot must be an explicit absolute workspace path.");
+  }
+  if (!Number.isSafeInteger(args.assignmentRevision) || Number(args.assignmentRevision) < 1) {
+    throw new Error("Assignment assignmentRevision must be a positive safe integer.");
+  }
   if (typeof args.objective !== "string" || !args.objective.trim() || args.objective.length > 500) {
     throw new Error("Assignment objective must be 1–500 characters.");
   }
@@ -167,7 +179,13 @@ export function parseTask(body: string | null): BridgeTask {
   const match = body.match(/<!-- the-bridge-task:v1 -->\s*([\s\S]+)/);
   const json = match?.[1];
   if (!json) throw new Error("Missing task envelope marker.");
-  const data = JSON.parse(json) as Record<string, unknown>;
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(json) as Record<string, unknown>;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "invalid JSON syntax";
+    throw new Error(`Task envelope contains invalid JSON: ${detail}`);
+  }
   if (data.schemaVersion !== 1 || typeof data.taskId !== "string" ||
       !/^[A-Za-z0-9._-]{1,80}$/.test(data.taskId) ||
       typeof data.operation !== "string" || !ALLOWED_OPERATIONS.has(data.operation) ||

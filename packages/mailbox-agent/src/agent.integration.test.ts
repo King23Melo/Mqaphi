@@ -137,10 +137,43 @@ class AgentHarness {
 
   diagnostics(child: ChildProcess): string {
     const output = this.processOutput.get(child);
-    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, child: output }, null, 2);
+    const comments = Object.fromEntries([...this.comments.entries()].map(([number, items]) => [
+      number,
+      items.map(item => item.body)
+    ]));
+    return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
   spawnAgent(workspace: string, localAppData?: string): ChildProcess {
+    // Bind each assignment fixture to the temporary workspace used by this
+    // real child process, and keep seeded lifecycle records consistent.
+    for (const issue of this.issues) {
+      const marker = "<!-- the-bridge-task:v1 -->";
+      const markerIndex = issue.body.indexOf(marker);
+      if (markerIndex < 0) continue;
+      try {
+        const envelope = JSON.parse(issue.body.slice(markerIndex + marker.length).trim()) as {
+          schemaVersion: number; taskId: string; operation: string; args: Record<string, unknown>;
+        };
+        if (envelope.operation !== "assignment.execute") continue;
+        envelope.args.expectedWorkspaceRoot ??= workspace;
+        envelope.args.assignmentRevision ??= 1;
+        issue.body = marker + "\n" + JSON.stringify(envelope);
+        const fingerprint = assignmentPlanFingerprint({ taskId: envelope.taskId, operation: envelope.operation, args: envelope.args });
+        for (const comment of this.comments.get(issue.number) ?? []) {
+          const stateMarker = "<!-- bridge-assignment-state:v1 -->";
+          const stateIndex = comment.body.indexOf(stateMarker);
+          if (stateIndex < 0) continue;
+          const record = JSON.parse(comment.body.slice(stateIndex + stateMarker.length).trim()) as Record<string, unknown>;
+          record.planSha256 = fingerprint;
+          record.expectedWorkspaceRoot = envelope.args.expectedWorkspaceRoot;
+          record.envelopeRevision = envelope.args.assignmentRevision;
+          comment.body = stateMarker + "\n" + JSON.stringify(record);
+        }
+      } catch (error) {
+        throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
+      }
+    }
     const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
       cwd: root,
       env: {
@@ -364,7 +397,8 @@ test("actual process restart converts persisted running work to held failure wit
     await new Promise(resolve => setTimeout(resolve, 150));
     const bodies = commentBodies(harness, 702);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
-    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), false);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), true,
+      "recovered interrupted assignments must publish their held-failure evidence");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
@@ -499,7 +533,7 @@ test("resuming a recovered assignment retries only the failed step and preserves
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:already-completed -->")), false,
       "completed pre-restart step must not be replayed");
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:retry-after-restart -->")), true,
-      "failed step must be retried");
+      "failed step must be retried; mailbox evidence: " + JSON.stringify(bodies));
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:post-restart-sentinel -->")), true,
       "sentinel must run after the retry succeeds");
     const states = bodies
@@ -801,5 +835,105 @@ test("user-authored assignment scope authorizes routine file creation without a 
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("wrong assignment workspace is rejected before the first operation and reported with identity evidence", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-actual-root-"));
+  const expectedWorkspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-expected-root-"));
+  const args = {
+    assignmentId: "wrong-root-proof",
+    expectedWorkspaceRoot: expectedWorkspace,
+    assignmentRevision: 1,
+    objective: "Reject execution when the selected workspace differs",
+    guidelines: ["Do not create files in the wrong workspace"],
+    steps: [{ id: "must-not-run", instruction: "Create a sentinel only if identity matches", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "wrong workspace" } }]
+  };
+  const issue = makeIssue(730, taskBody("wrong-root-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:wrong-root-task -->")),
+      "wrong-workspace rejection result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:wrong-root-task -->"))!;
+    const payload = JSON.parse(result.slice(result.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.equal(payload.taskId, "wrong-root-task");
+    assert.equal(payload.assignmentId, "wrong-root-proof");
+    assert.equal(payload.assignmentRevision, 1);
+    assert.equal(payload.executionState, "failed-awaiting-resolution");
+    assert.match(payload.error, /Workspace identity mismatch/);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(expectedWorkspace, { recursive: true, force: true });
+  }
+});
+
+test("restart recovery refuses to resume when the active workspace differs from the assignment root", async () => {
+  const activeWorkspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-resume-active-"));
+  const originalWorkspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-resume-original-"));
+  const args = {
+    assignmentId: "restart-root-proof",
+    expectedWorkspaceRoot: originalWorkspace,
+    assignmentRevision: 2,
+    objective: "Resume only in the original assigned workspace",
+    guidelines: ["Never substitute the newly opened workspace"],
+    steps: [{ id: "must-not-resume", instruction: "Create a sentinel only in the original workspace", operation: "workspace.create", args: { path: "resume-must-not-run.txt", content: "wrong workspace" } }]
+  };
+  const task = { taskId: "restart-root-task", operation: "assignment.execute", args };
+  const issue = makeIssue(731, taskBody(task.taskId, task.operation, args));
+  const initial = makeDurableAssignment({
+    assignmentId: "restart-root-proof",
+    issueNumber: 731,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: originalWorkspace,
+    envelopeRevision: 2
+  });
+  const interrupted = transitionAssignment(initial, {
+    state: "running",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    activeStepId: "must-not-resume"
+  });
+  const seed: MockComment = {
+    id: 930,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(interrupted)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[731, [seed]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(activeWorkspace);
+    await waitFor(
+      () => commentBodies(harness, 731).some(body => body.includes("<!-- bridge-result:restart-root-task -->")),
+      "workspace-bound restart rejection",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const result = commentBodies(harness, 731).find(body => body.includes("<!-- bridge-result:restart-root-task -->"))!;
+    const payload = JSON.parse(result.slice(result.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, false);
+    assert.equal(payload.executionState, "failed-awaiting-resolution");
+    assert.equal(payload.checkpoint, 0);
+    assert.match(payload.error, /Workspace identity mismatch/);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(activeWorkspace, "resume-must-not-run.txt"))));
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(originalWorkspace, "resume-must-not-run.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(activeWorkspace, { recursive: true, force: true });
+    await rm(originalWorkspace, { recursive: true, force: true });
   }
 });
