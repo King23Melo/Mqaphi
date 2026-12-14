@@ -28,3 +28,19 @@ export function gitPushRefspec(branch: string, commitSha: string): string {
 export function gitAddArguments(paths: readonly string[]): string[] {
   return ["--literal-pathspecs", "add", "--", ...paths];
 }
+
+/** Permit only network Git remotes that do not embed HTTPS credentials or query tokens. */
+export function validateGitPushRemote(remote: string): void {
+  if (!remote || remote.startsWith("-") || /[\\r\\n\\s]/.test(remote)) {
+    throw new Error("Invalid Git push remote.");
+  }
+  if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+$/.test(remote)) return; // SCP-style SSH remote.
+  let parsed: URL;
+  try { parsed = new URL(remote); }
+  catch { throw new Error("Git push remote must be an HTTPS/SSH URL or SCP-style SSH remote."); }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "ssh:") ||
+      !parsed.hostname || parsed.password || parsed.search || parsed.hash ||
+      (parsed.protocol === "https:" && parsed.username)) {
+    throw new Error("Git push remote must use HTTPS/SSH without embedded credentials, query tokens or fragments.");
+  }
+}
