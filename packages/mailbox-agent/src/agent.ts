@@ -50,6 +50,11 @@ input.on("line", line => {
     const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean };
     if (message.type === "approval_response" && message.approvalId) {
       pendingApprovals.resolve(message.approvalId, message.approved === true);
+    } else if (message.type === "shutdown") {
+      // IPC shutdown is portable across Windows, where SIGTERM cannot be
+      // handled gracefully by a child process. The extension uses this path
+      // before falling back to a forced process termination.
+      void shutdown();
     }
   } catch { /* Ignore malformed local IPC messages. */ }
 });
