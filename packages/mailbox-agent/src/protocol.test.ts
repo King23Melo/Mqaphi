@@ -169,3 +169,17 @@ test("assignment envelopes require an explicit absolute workspace root and posit
     args: { ...args, expectedWorkspaceRoot: "Arvelo", assignmentRevision: 1 }
   })), /expectedWorkspaceRoot must be an explicit absolute workspace path/);
 });
+
+test("reports invalid JSON and rejects common non-actionable assignment instructions", () => {
+  assert.throws(() => parseTask("<!-- the-bridge-task:v1 -->\n{not-json"), /Task envelope contains invalid JSON/);
+  assert.throws(() => parseTask(envelope({
+    schemaVersion: 1, taskId: "ambiguous-step", operation: "assignment.execute",
+    args: {
+      expectedWorkspaceRoot: process.cwd(),
+      assignmentRevision: 1,
+      objective: "Inspect this workspace",
+      guidelines: ["Stay in scope"],
+      steps: [{ id: "vague", instruction: "Do whatever is needed.", operation: "workspace.status", args: {} }]
+    }
+  })), /ambiguous or non-actionable instructions/);
+});
