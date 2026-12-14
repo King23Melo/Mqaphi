@@ -535,8 +535,9 @@ test("atomic replacement detects and preserves a target replaced after temp prep
   try {
     const target = path.join(root, "target.txt");
     await writeFile(target, "original");
+    const canonicalTarget = await realpath(target);
     await assert.rejects(
-      atomicWrite(target, Buffer.from("bridge replacement"), async () => {
+      atomicWrite(canonicalTarget, Buffer.from("bridge replacement"), async () => {
         // Model an external process replacing the target after the Bridge
         // prepared its temporary file but before the final rename.
         await rm(target);
@@ -557,8 +558,9 @@ test("atomic replacement detects in-place external edits before rename", async (
   try {
     const target = path.join(root, "target.txt");
     await writeFile(target, "before");
+    const canonicalTarget = await realpath(target);
     await assert.rejects(
-      atomicWrite(target, Buffer.from("bridge"), async () => {
+      atomicWrite(canonicalTarget, Buffer.from("bridge"), async () => {
         await writeFile(target, "external");
       }),
       /identity or content metadata changed immediately before atomic replacement/
