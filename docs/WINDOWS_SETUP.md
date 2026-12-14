@@ -41,7 +41,7 @@ The immutable assignment envelope authored by the authorized user is the authori
 
 Pre-authorized within an assignment:
 - Creating new files and replacing specified files with expected-SHA-256 checks.
-- Running named project validation scripts and tests.
+- Running named project validation, test and build scripts.
 - Creating local feature branches and committing only the selected paths.
 - Pushing to the exact locally configured origin from a non-protected branch after revalidating the origin, branch and exact commit SHA. Force-push is never used.
 
