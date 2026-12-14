@@ -247,10 +247,35 @@ export async function replaceWorkspaceFile(root: string, relativePath: string, c
   const backup = await createBackup(root, relativePath, previous);
   await atomicWrite(absolute, bytes);
   const newSha256 = sha256(bytes);
-  await mkdir(storageRoot(), { recursive: true });
-  await writeFile(path.join(storageRoot(), "audit.jsonl"),
-    JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId: backup.backupId }) + "\n",
-    { flag: "a", mode: 0o600 });
+  try {
+    await mkdir(storageRoot(), { recursive: true });
+    await writeFile(path.join(storageRoot(), "audit.jsonl"),
+      JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId: backup.backupId }) + "\n",
+      { flag: "a", mode: 0o600 });
+  } catch (failure) {
+    // A replacement is not committed until its audit record is durable. Roll
+    // back only if the target still contains the exact bytes written here.
+    try {
+      const latest = await readBoundedFile(absolute, maxTextFileBytes(), "Replaced file during rollback");
+      assertUtf8Text(latest, "Replaced file during rollback");
+      if (sha256(latest) !== newSha256) {
+        throw new Error("Target changed after replacement; refusing to overwrite the newer content during rollback.");
+      }
+      await atomicWrite(absolute, previous);
+      const rolledBack = await readBoundedFile(absolute, maxTextFileBytes(), "Rolled-back file");
+      assertUtf8Text(rolledBack, "Rolled-back file");
+      const rollbackSha256 = sha256(rolledBack);
+      if (rollbackSha256 !== previousSha256) throw new Error("Rollback hash verification failed.");
+      throw new Error(
+        `Replacement did not commit because audit persistence failed; the original target was atomically restored and verified (SHA-256 ${rollbackSha256}). Backup retained: ${backup.backupId}. Cause: ${failure instanceof Error ? failure.message : "unknown failure"}`
+      );
+    } catch (rollbackFailure) {
+      if (rollbackFailure instanceof Error && rollbackFailure.message.startsWith("Replacement did not commit")) throw rollbackFailure;
+      throw new Error(
+        `CRITICAL: replacement audit failed and rollback could not be verified. Target may require manual recovery. Backup ID: ${backup.backupId}. Original SHA-256: ${previousSha256}. Replacement error: ${failure instanceof Error ? failure.message : "unknown"}; rollback error: ${rollbackFailure instanceof Error ? rollbackFailure.message : "unknown"}`
+      );
+    }
+  }
   return { path: relativePath, previousSha256, newSha256, backupId: backup.backupId };
 }
 
