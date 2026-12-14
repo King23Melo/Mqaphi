@@ -132,3 +132,11 @@ test("assignment preflight rejects unsafe paths and invalid operation arguments 
     assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: `preflight-invalid-${index}`, operation: "assignment.execute", args: { ...base, steps } })), item.expected);
   }
 });
+
+
+test("accepts safe project-specific npm script names and rejects shell fragments", () => {
+  const valid = envelope({ schemaVersion: 1, taskId: "script-valid", operation: "workspace.validate", args: { script: "test:smoke" } });
+  assert.equal(parseTask(valid).operation, "workspace.validate");
+  const unsafe = envelope({ schemaVersion: 1, taskId: "script-unsafe", operation: "workspace.validate", args: { script: "test:smoke && whoami" } });
+  assert.throws(() => parseTask(unsafe), /safe npm script name/);
+});
