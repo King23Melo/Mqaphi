@@ -516,3 +516,48 @@ test("resuming a recovered assignment retries only the failed step and preserves
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
+  const args = {
+    assignmentId: "autonomy-proof",
+    objective: "Create one explicitly scoped file without interrupting the user for per-file approval",
+    guidelines: ["Stay within the selected workspace", "Create only the named file"],
+    steps: [{
+      id: "create-scoped-file",
+      instruction: "Create the file explicitly named in this assignment",
+      operation: "workspace.create",
+      args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\\n" }
+    }]
+  };
+  const issue = makeIssue(707, taskBody("autonomy-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => commentBodies(harness, 707).some(body => body.includes("<!-- bridge-result:autonomy-task -->")),
+      "task-scoped autonomous file creation result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "routine assignment-scoped file creation must not request a separate approval");
+    const fs = await import("node:fs/promises");
+    assert.equal(await fs.readFile(path.join(workspace, "mqaphi-scoped-work.txt"), "utf8"),
+      "Created under task-scoped authorization.\\n");
+    const states = commentBodies(harness, 707)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review");
+    assert.equal(states.at(-1).slotHeld, false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
