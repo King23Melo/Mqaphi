@@ -141,6 +141,35 @@ class AgentHarness {
   }
 
   spawnAgent(workspace: string, localAppData?: string): ChildProcess {
+    // Bind each assignment fixture to the temporary workspace used by this
+    // real child process, and keep seeded lifecycle records consistent.
+    for (const issue of this.issues) {
+      const marker = "<!-- the-bridge-task:v1 -->";
+      const markerIndex = issue.body.indexOf(marker);
+      if (markerIndex < 0) continue;
+      try {
+        const envelope = JSON.parse(issue.body.slice(markerIndex + marker.length).trim()) as {
+          schemaVersion: number; taskId: string; operation: string; args: Record<string, unknown>;
+        };
+        if (envelope.operation !== "assignment.execute") continue;
+        envelope.args.expectedWorkspaceRoot = workspace;
+        envelope.args.assignmentRevision = 1;
+        issue.body = marker + "\\n" + JSON.stringify(envelope);
+        const fingerprint = assignmentPlanFingerprint(envelope);
+        for (const comment of this.comments.get(issue.number) ?? []) {
+          const stateMarker = "<!-- bridge-assignment-state:v1 -->";
+          const stateIndex = comment.body.indexOf(stateMarker);
+          if (stateIndex < 0) continue;
+          const record = JSON.parse(comment.body.slice(stateIndex + stateMarker.length).trim()) as Record<string, unknown>;
+          record.planSha256 = fingerprint;
+          record.expectedWorkspaceRoot = workspace;
+          record.envelopeRevision = 1;
+          comment.body = stateMarker + "\\n" + JSON.stringify(record);
+        }
+      } catch (error) {
+        throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
+      }
+    }
     const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
       cwd: root,
       env: {
