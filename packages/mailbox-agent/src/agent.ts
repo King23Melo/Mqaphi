@@ -232,7 +232,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         continue;
       }
       if (!command) {
-        if (/^\\/(?:mqaphi|bridge)\\b/i.test(commandBody)) {
+        if (/^\/(?:mqaphi|bridge)\b/i.test(commandBody)) {
           await postComment(issue.number, `bridge-command-error:${comment.id}`, {
             ok: false,
             command: commandBody.slice(0, 700),
