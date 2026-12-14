@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -165,6 +165,24 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
   assert.notEqual(assignmentPlanFingerprint({ ...original, args: { ...original.args, guidelines: ["Changed constraints"] } }), fingerprint);
 });
 
+
+
+test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation", () => {
+  const running = transitionAssignment(record("RACE"), {
+    state: "running", slotHeld: true, activeStepId: "write-file", nextStepIndex: 0
+  });
+  const invalidated = transitionAssignment(running, {
+    state: "invalidated-dependency-review", slotHeld: true,
+    error: "Rejected while an approved step was already executing."
+  });
+  const checkpointed = checkpointAssignmentStep(invalidated, "write-file", 1);
+  assert.equal(checkpointed.state, "invalidated-dependency-review");
+  assert.equal(checkpointed.slotHeld, true);
+  assert.equal(checkpointed.activeStepId, undefined);
+  assert.equal(checkpointed.nextStepIndex, 1);
+  assert.deepEqual(checkpointed.completedStepIds, ["write-file"]);
+  assert.equal(countOccupiedSlots([checkpointed]), 1);
+});
 
 test("integrity drift holds executable assignments and sends completed assignments to review", () => {
   const blocked = transitionAssignment(record("IB"), { state: "blocked" });
