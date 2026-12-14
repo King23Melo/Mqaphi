@@ -28,10 +28,19 @@ const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const MAX_BACKUP_METADATA_BYTES = 64 * 1024;
 
 async function readBoundedFile(filePath: string, limit: number, label: string): Promise<Buffer> {
+  // Bind the read to the exact regular file observed during validation. This
+  // rejects symlink/hard-link substitutions and detects a path swap between
+  // lstat and open before any bytes are consumed.
+  const pathInfo = await lstat(filePath);
+  if (!pathInfo.isFile() || pathInfo.isSymbolicLink()) throw new Error(`${label} is not a regular, non-symlink file.`);
+  if (pathInfo.nlink > 1) throw new Error(`${label} is hard-linked; refusing an ambiguous filesystem alias.`);
   const handle = await open(filePath, "r");
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error(`${label} is not a regular file.`);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1 ||
+        info.dev !== pathInfo.dev || info.ino !== pathInfo.ino) {
+      throw new Error(`${label} changed identity or became linked while it was being opened.`);
+    }
     if (info.size > limit) throw new Error(`${label} exceeds the configured text-file limit.`);
     const chunks: Buffer[] = [];
     let total = 0;
