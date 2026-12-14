@@ -93,12 +93,14 @@ const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   const all: any[] = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= 100; page++) {
     const batch = await github<any[]>(`/repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${page}`);
     all.push(...batch);
-    if (batch.length < 100) break;
+    if (batch.length < 100) return all;
   }
-  return all;
+  // Never reconstruct from a silently truncated history: the newest durable
+  // checkpoint or Lead Engineer command may be beyond the fetched range.
+  throw new Error(`Issue #${issueNumber} exceeds the 10,000-comment recovery limit; refusing to use potentially stale assignment state.`);
 }
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
