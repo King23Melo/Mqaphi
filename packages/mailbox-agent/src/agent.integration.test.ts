@@ -36,6 +36,7 @@ class AgentHarness {
   readonly issues: MockIssue[];
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
+  private readonly failedStateWrites = new Map<number, number>();
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -64,6 +65,14 @@ class AgentHarness {
     this.comments.set(issueNumber, list);
   }
 
+  failNextDurableStateWrites(issueNumber: number, count = 1): void {
+    this.failedStateWrites.set(issueNumber, count);
+  }
+
+  get remainingStateWriteFailures(): number {
+    return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
     this.requests.push(`${request.method} ${url.pathname}`);
@@ -90,7 +99,16 @@ class AgentHarness {
       if (request.method === "GET") { json(response, 200, list); return; }
       if (request.method === "POST") {
         const body = await readBody(request);
-        const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: String(body.body ?? "") };
+        const commentBody = String(body.body ?? "");
+        if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
+          const failures = this.failedStateWrites.get(number) ?? 0;
+          if (failures > 0) {
+            this.failedStateWrites.set(number, failures - 1);
+            json(response, 503, { message: "simulated transient durable-state persistence failure" });
+            return;
+          }
+        }
+        const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
         list.push(comment);
         this.comments.set(number, list);
         json(response, 201, comment); return;
@@ -219,19 +237,25 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
+    // Inject the transient write failure only after the dependent has initialized.
+    harness.failNextDurableStateWrites(704, 1);
     harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
+    await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
+    // Approve the already-pending mutation while durable propagation has
+    // failed once. The in-memory invalidation guard must still block the write.
+    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
+    assert.ok(approvalLine, "agent must publish a correlated approval request");
+    const approval = JSON.parse(approvalLine);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
     await waitFor(() => commentBodies(harness, 704)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .some(body => {
         const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
         return record.state === "invalidated-dependency-review";
-      }), "dependent durable invalidation", 8_000, () => harness.diagnostics(child!));
-    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
-    assert.ok(approvalLine, "agent must publish a correlated approval request");
-    const approval = JSON.parse(approvalLine);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+      }), "dependent durable invalidation after retry", 8_000, () => harness.diagnostics(child!));
     await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result", 8_000, () => harness.diagnostics(child!));
-    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
     const latest = commentBodies(harness, 704)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim())).at(-1);
