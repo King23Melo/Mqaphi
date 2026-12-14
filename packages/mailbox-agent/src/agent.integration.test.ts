@@ -700,6 +700,66 @@ test("user-authored assignment scope can run an explicitly named project-specifi
   }
 });
 
+test("deployment scripts retain interactive approval inside an otherwise autonomous assignment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-deployment-gate-"));
+  const fs = await import("node:fs/promises");
+  await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
+    name: "mqaphi-deployment-gate-fixture",
+    private: true,
+    scripts: { "deploy:staging": "node -p 13579" }
+  }));
+  const args = {
+    assignmentId: "deployment-gate-proof",
+    objective: "Verify that deployment-named scripts retain a consequential-action approval gate",
+    guidelines: ["Run only deploy:staging", "Do not change project files"],
+    steps: [{
+      id: "run-deploy-staging",
+      instruction: "Run the explicitly named deployment script after interactive approval",
+      operation: "workspace.validate",
+      args: { script: "deploy:staging" }
+    }]
+  };
+  const issue = makeIssue(712, taskBody("sensitive-script-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line => {
+        try { return JSON.parse(line).type === "approval_required"; } catch { return false; }
+      }),
+      "deployment script approval request",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const approvalEvent = stdout.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required");
+    assert.ok(approvalEvent);
+    assert.equal(approvalEvent.taskId, "sensitive-script-task-run-deploy-staging");
+    child.stdin?.write(JSON.stringify({
+      type: "approval_response", approvalId: approvalEvent.approvalId, approved: true
+    }) + "\n");
+    await waitFor(
+      () => commentBodies(harness, 712).some(body => body.includes("<!-- bridge-result:sensitive-script-task -->")),
+      "approved deployment script result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultComment = commentBodies(harness, 712).find(body => body.includes("<!-- bridge-result:sensitive-script-task -->"))!;
+    const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true, JSON.stringify(payload));
+    assert.match(payload.result.completed[0].result.stdout, /13579/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("user-authored assignment scope authorizes routine file creation without a per-step approval prompt", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-autonomy-"));
   const args = {
