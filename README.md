@@ -14,6 +14,7 @@ Mqaphi is an autonomous local engineering agent for VS Code workspaces and softw
 Within an immutable assignment authored by the authorized user, Mqaphi may:
 - Inspect workspace files, search source, review Git state and diffs.
 - Create new files and replace specified files using expected-SHA-256 checks.
+- Install project dependencies using the fixed `npm install --no-audit --no-fund` operation when explicitly included in an assignment.
 - Run the named project scripts: typecheck, test, validate, lint and build, when defined.
 - Create local feature branches, stage only listed paths and commit only listed paths.
 - Push the current commit to the exact locally configured origin when the branch is non-protected and the origin, branch and commit SHA are revalidated. Force-push is never used.
@@ -23,6 +24,7 @@ Interactive approval remains required for backup restoration and destructive/dat
 ## Supported operations
 - `workspace.status`, `workspace.list`, `workspace.read`, `workspace.search`, `git.diff`
 - `workspace.validate` — named project scripts (typecheck, test, validate, lint, build); assignment-scoped execution is pre-authorized.
+- `workspace.install` — fixed npm dependency installation; assignment-scoped execution is pre-authorized and may update `package-lock.json` and `node_modules`.
 - `workspace.create`, `workspace.write` — bounded file operations; assignment-scoped execution is pre-authorized.
 - `workspace.restore` — backup restoration; interactive approval remains required.
 - `assignment.execute` — up to three parent assignments concurrently; each contains 1–20 explicit sequential steps. Mqaphi executes the plan; ChatGPT remains responsible for architecture and work breakdown.
