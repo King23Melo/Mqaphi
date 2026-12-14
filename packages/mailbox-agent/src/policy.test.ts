@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir, link } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace } from "./policy.js";
@@ -29,6 +29,20 @@ test("read returns exact SHA-256 and content", async () => {
     assert.equal(result.sha256, createHash("sha256").update("sample").digest("hex"));
     assert.equal(result.path, "sample.txt");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("workspace reads reject hard links that can alias files outside the workspace", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-outside-"));
+  try {
+    const secret = path.join(outside, "external-secret.txt");
+    await writeFile(secret, "external content");
+    await link(secret, path.join(root, "linked.txt"));
+    await assert.rejects(readWorkspaceFile(root, "linked.txt"), /Hard-linked files are not supported/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("workspace reads and replacement reject invalid UTF-8", async () => {
