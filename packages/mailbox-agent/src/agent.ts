@@ -152,6 +152,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
         JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
       const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
+      if (record.state === "invalidated-dependency-review") return record;
       if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
           record.state === "failed-awaiting-resolution") {
         if (record.state === "failed-awaiting-resolution" && record.error?.includes("identity integrity")) return record;
@@ -174,7 +175,8 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
       const reason = error instanceof Error ? error.message : "Assignment plan integrity check failed.";
       // A mismatch on an executable assignment becomes a durable held failure,
       // so poll/restart reconstruction cannot accidentally free its execution slot.
-      if (record.state === "failed-awaiting-resolution" && record.error?.includes("plan integrity")) {
+      if (record.state === "invalidated-dependency-review" ||
+          (record.state === "failed-awaiting-resolution" && record.error?.includes("plan integrity"))) {
         return record;
       }
       if (record.state === "queued" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
