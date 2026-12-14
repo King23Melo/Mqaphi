@@ -811,8 +811,22 @@ async function processIssue(issue: any): Promise<void> {
       durable = await ensureAssignmentState(issue, task);
       await assertTaskWorkspaceIdentity(task);
       isResuming = durable.state === "reopened-ready-to-resume";
-      if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
-          durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
+      if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled") {
+        const priorComments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
+        if (!priorComments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
+          await postComment(issue.number, `bridge-result:${task.taskId}`, {
+            ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+            durableAssignmentId: durable.assignmentId, durableTaskId: durable.taskId,
+            workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+            expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
+            assignmentRevision: task.args.assignmentRevision, operation: task.operation,
+            executionState: durable.state, checkpoint: durable.nextStepIndex,
+            failedStepId: durable.failedStepId, error: durable.error ?? `Assignment is ${durable.state}; no execution was started.`
+          });
+        }
+        return;
+      }
+      if (durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
       const assignmentSteps = task.args.steps as Array<{ id: string; operation: string; args: Record<string, unknown> }>;
       await assertTaskWorkspaceIdentity(task);
       await preflightAssignmentWorkspace(workspace!, assignmentSteps.slice(durable.nextStepIndex));
