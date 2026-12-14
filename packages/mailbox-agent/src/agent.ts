@@ -7,7 +7,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -610,7 +610,7 @@ async function poll() {
       let state = await ensureAssignmentState(issue, parsed);
       // A process restart cannot safely replay uncertain side effects. Convert interrupted work to a held failure.
       if (state.state === "running" && !activeTasks.has(issue.number)) {
-        state = transitionAssignment(state, { state: "failed-awaiting-resolution", error: "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel." });
+        state = recoverInterruptedAssignment(state);
         await persistAssignmentState(issue, state);
       }
       durableRecords.push(state);
