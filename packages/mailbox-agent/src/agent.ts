@@ -5,7 +5,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
@@ -408,20 +408,20 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
 
   let failedStep: string | undefined;
   let failureMessage: string | undefined;
-  const failedIndex = await runSequentially(pendingSteps, async (step, offset) => {
-    const index = startIndex + offset;
-    await assertAssignmentNotInvalidated(issue, task);
-    await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
-      status: "started", step: index + 1, totalSteps: steps.length,
-      instruction: step.instruction, operation: step.operation
-    });
-    try {
+  const execution = await runCheckpointedSequentially(
+    steps,
+    startIndex,
+    async (step, index) => {
+      await assertAssignmentNotInvalidated(issue, task);
+      await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
+        status: "started", step: index + 1, totalSteps: steps.length,
+        instruction: step.instruction, operation: step.operation
+      });
       const childTask = {
         taskId: `${task.taskId}-${step.id}`.slice(0, 80),
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      let result: unknown;
       if (isMutating(childTask.operation)) {
         const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
           ? (await inspectWorkspaceBackup(workspace!, childTask.args.backupId)).metadata : undefined;
@@ -435,37 +435,44 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         // Persist after approval, immediately before entering the side-effect boundary.
         durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
         await persistAssignmentState(issue, durable);
-        result = await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
-      } else {
-        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
-        await persistAssignmentState(issue, durable);
-        result = await execute(issue.number, childTask);
+        return await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
       }
+      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+      await persistAssignmentState(issue, durable);
+      return await execute(issue.number, childTask);
+    },
+    async (step, index, result) => {
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
       completed.push({ id: step.id, operation: step.operation, result });
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined, nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
+      durable = transitionAssignment(durable, {
+        state: "running", slotHeld: true, activeStepId: undefined, failedStepId: undefined,
+        nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id]
+      });
       await persistAssignmentState(issue, durable);
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
       });
-      return true;
-    } catch (error) {
+    },
+    async (step, index, error) => {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
       const latest = await readAssignmentState(issue.number, task);
       if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
       else {
-        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, failedStepId: step.id, error: failureMessage.slice(0, 3000) });
+        durable = transitionAssignment(durable, {
+          state: "failed-awaiting-resolution", slotHeld: true,
+          activeStepId: undefined, failedStepId: step.id, error: failureMessage.slice(0, 3000)
+        });
         await persistAssignmentState(issue, durable);
       }
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
-      return false;
     }
-  });
+  );
+  const failedIndex = execution.failedIndex;
   if (failedIndex >= 0) {
     return {
       status: "failed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
