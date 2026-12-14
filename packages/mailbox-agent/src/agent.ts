@@ -997,12 +997,27 @@ async function poll() {
         state = recoverInterruptedAssignment(state);
         await persistAssignmentState(issue, state);
       }
-      await reportTerminalAssignmentState(issue, parsed, state);
       durableRecords.push(state);
     } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
+  // Report held assignments only after applying any already-posted Lead Engineer
+  // resolution. This avoids publishing a stale failure result immediately before
+  // the same poll reopens that assignment for a safe, explicit resume.
+  for (const record of currentRecords) {
+    if (record.state !== "failed-awaiting-resolution" &&
+        record.state !== "invalidated-dependency-review" &&
+        record.state !== "cancelled") continue;
+    const issue = assignmentIssues.find(item => item.number === record.issueNumber);
+    if (!issue) continue;
+    try {
+      const task = parseTask(issue.body);
+      await reportTerminalAssignmentState(issue, task, record);
+    } catch (error) {
+      console.error(`Could not report held assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
+    }
+  }
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
   const eligible = new Set<string>();
