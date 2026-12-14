@@ -450,7 +450,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       });
       const chunks: string[] = [];
       for (const name of safeNames.slice(0, 100)) {
-        chunks.push(await runGit(["diff", "--no-ext-diff", "--", name]));
+        chunks.push(await runGit(["--literal-pathspecs", "diff", "--no-ext-diff", "--", name]));
         if (chunks.join("\n").length > maxResultChars) break;
       }
       return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.diagnostics };
