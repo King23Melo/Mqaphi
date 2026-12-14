@@ -104,7 +104,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string): ChildProcess {
     const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
       cwd: root,
       env: {
@@ -117,6 +117,7 @@ class AgentHarness {
         BRIDGE_POLL_INTERVAL_MS: "40",
         BRIDGE_MAX_CONCURRENT_TASKS: "2",
         BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: "2",
+        ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
         GITHUB_TOKEN: "integration-test-token"
       },
       stdio: ["pipe", "pipe", "pipe"],
@@ -318,5 +319,76 @@ test("actual process restart converts persisted running work to held failure wit
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("actual agent restore preserves an external file replacement in a safety backup", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-race-"));
+  const localAppData = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-appdata-"));
+  const target = path.join(workspace, "target.txt");
+  const original = "original content";
+  const editedByAgent = "agent replacement";
+  const external = "external replacement made after backup creation";
+  await (await import("node:fs/promises")).writeFile(target, original);
+  const digest = (await import("node:crypto")).createHash("sha256").update(original).digest("hex");
+  const writeIssue = makeIssue(721, taskBody("restore-seed", "workspace.write", {
+    path: "target.txt", content: editedByAgent, expectedSha256: digest
+  }));
+  const harness = new AgentHarness([writeIssue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, localAppData);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.split(/\\r?\\n/).some(line => {
+      try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-seed"; }
+      catch { return false; }
+    }), "initial write approval", 8_000, () => harness.diagnostics(child!));
+    const writeApproval = stdout.split(/\\r?\\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required" && event.taskId === "restore-seed");
+    assert.ok(writeApproval);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\\n");
+    await waitFor(() => commentBodies(harness, 721).some(body => body.includes("<!-- bridge-result:restore-seed -->")), "initial write result", 8_000, () => harness.diagnostics(child!));
+    const writeComment = commentBodies(harness, 721).find(body => body.includes("<!-- bridge-result:restore-seed -->") )!;
+    const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    assert.equal(writePayload.ok, true);
+    const backupId = writePayload.result.backupId;
+    assert.match(backupId, /^[0-9a-f-]{36}$/i);
+
+    // Simulate a separate local process replacing the file after the Bridge
+    // created its backup but before the user approves restoration.
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(target, external);
+    const restoreIssue = makeIssue(722, taskBody("restore-external", "workspace.restore", { backupId }));
+    harness.issues.push(restoreIssue);
+    await waitFor(() => stdout.split(/\\r?\\n/).some(line => {
+      try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-external"; }
+      catch { return false; }
+    }), "restore approval after external replacement", 8_000, () => harness.diagnostics(child!));
+    const restoreApproval = stdout.split(/\\r?\\n/).map(line => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).find(event => event?.type === "approval_required" && event.taskId === "restore-external");
+    assert.ok(restoreApproval);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\\n");
+    await waitFor(() => commentBodies(harness, 722).some(body => body.includes("<!-- bridge-result:restore-external -->")), "restore result", 8_000, () => harness.diagnostics(child!));
+    const restoreComment = commentBodies(harness, 722).find(body => body.includes("<!-- bridge-result:restore-external -->") )!;
+    const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
+    assert.equal(restorePayload.ok, true);
+    assert.equal(await fs.readFile(target, "utf8"), original);
+    const safetyBackupId = restorePayload.result.safetyBackupId;
+    assert.match(safetyBackupId, /^[0-9a-f-]{36}$/i);
+    const safetyBackup = path.join(localAppData, "TheBridge", "backups", safetyBackupId + ".bak");
+    assert.equal(await fs.readFile(safetyBackup, "utf8"), external);
+    const audit = await fs.readFile(path.join(localAppData, "TheBridge", "audit.jsonl"), "utf8");
+    assert.match(audit, new RegExp(safetyBackupId));
+    assert.match(audit, /"action":"restore_file"/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(localAppData, { recursive: true, force: true });
   }
 });
