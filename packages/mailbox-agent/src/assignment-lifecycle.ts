@@ -153,7 +153,15 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
   if (command.action === "reject") {
-    if (record.state !== "agent-succeeded-awaiting-review" && record.state !== "lead-engineer-accepted") throw new Error("Only completed assignments can be rejected.");
+    if (record.state === "invalidated-dependency-review" &&
+        record.leadEngineer?.decision === "rejected" &&
+        record.leadEngineer.actor === actor &&
+        record.leadEngineer.reason === command.reason) {
+      return record; // Idempotent replay after restart or partial dependent-state persistence.
+    }
+    if (record.state !== "agent-succeeded-awaiting-review" && record.state !== "lead-engineer-accepted") {
+      throw new Error("Only completed assignments can be rejected.");
+    }
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review") throw new Error("Resolve applies only to failed or invalidated assignments.");
@@ -164,9 +172,17 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string, actor?: string, reason?: string): DurableAssignment[] {
   const graph = records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as AssignmentState }));
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
-  return records.map(record => invalidated.has(record.assignmentId)
-    ? transitionAssignment(record, { state: "invalidated-dependency-review", slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true, error: reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`, ...(record.assignmentId === rejectedId && actor ? { leadEngineer: { decision: "rejected" as const, actor, ...(reason ? { reason } : {}), at: new Date().toISOString() } } : {}) })
-    : record);
+  return records.map(record => {
+    if (!invalidated.has(record.assignmentId) || record.state === "invalidated-dependency-review") return record;
+    return transitionAssignment(record, {
+      state: "invalidated-dependency-review",
+      slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
+      error: reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`,
+      ...(record.assignmentId === rejectedId && actor
+        ? { leadEngineer: { decision: "rejected" as const, actor, ...(reason ? { reason } : {}), at: new Date().toISOString() } }
+        : {})
+    });
+  });
 }
 
 export function countOccupiedSlots(records: readonly DurableAssignment[]): number {
