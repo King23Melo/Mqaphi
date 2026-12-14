@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 
 const execFileAsync = promisify(execFile);
@@ -191,11 +191,14 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
-    if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
-        JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn) ||
-        record.expectedWorkspaceRoot !== task.args.expectedWorkspaceRoot ||
-        record.envelopeRevision !== task.args.assignmentRevision) {
-      const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
+    try {
+      assertAssignmentEnvelopeIdentity(record, {
+        assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn,
+        expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot),
+        envelopeRevision: Number(task.args.assignmentRevision)
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Assignment identity validation failed.";
       const updated = markAssignmentIntegrityFailure(record, reason);
       if (updated !== record) {
         record = updated;
