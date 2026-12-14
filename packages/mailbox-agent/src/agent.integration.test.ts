@@ -139,7 +139,7 @@ async function waitFor(predicate: () => boolean, description: string, timeoutMs 
     if (predicate()) return;
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  throw new Error(`Timed out waiting for ${description}.${diagnostics ? "\\n" + diagnostics() : ""}`);
+  throw new Error(`Timed out waiting for ${description}.${diagnostics ? "\n" + diagnostics() : ""}`);
 }
 
 function makeIssue(number: number, body: string): MockIssue {
@@ -342,15 +342,15 @@ test("actual agent restore preserves an external file replacement in a safety ba
     await harness.start();
     child = harness.spawnAgent(workspace, localAppData);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    await waitFor(() => stdout.split(/\\r?\\n/).some(line => {
+    await waitFor(() => stdout.split(/\r?\n/).some(line => {
       try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-seed"; }
       catch { return false; }
     }), "initial write approval", 8_000, () => harness.diagnostics(child!));
-    const writeApproval = stdout.split(/\\r?\\n/).map(line => {
+    const writeApproval = stdout.split(/\r?\n/).map(line => {
       try { return JSON.parse(line); } catch { return undefined; }
     }).find(event => event?.type === "approval_required" && event.taskId === "restore-seed");
     assert.ok(writeApproval);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\\n");
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: writeApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 721).some(body => body.includes("<!-- bridge-result:restore-seed -->")), "initial write result", 8_000, () => harness.diagnostics(child!));
     const writeComment = commentBodies(harness, 721).find(body => body.includes("<!-- bridge-result:restore-seed -->") )!;
     const writePayload = JSON.parse(writeComment.slice(writeComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
@@ -364,15 +364,15 @@ test("actual agent restore preserves an external file replacement in a safety ba
     await fs.writeFile(target, external);
     const restoreIssue = makeIssue(722, taskBody("restore-external", "workspace.restore", { backupId }));
     harness.issues.push(restoreIssue);
-    await waitFor(() => stdout.split(/\\r?\\n/).some(line => {
+    await waitFor(() => stdout.split(/\r?\n/).some(line => {
       try { const event = JSON.parse(line); return event.type === "approval_required" && event.taskId === "restore-external"; }
       catch { return false; }
     }), "restore approval after external replacement", 8_000, () => harness.diagnostics(child!));
-    const restoreApproval = stdout.split(/\\r?\\n/).map(line => {
+    const restoreApproval = stdout.split(/\r?\n/).map(line => {
       try { return JSON.parse(line); } catch { return undefined; }
     }).find(event => event?.type === "approval_required" && event.taskId === "restore-external");
     assert.ok(restoreApproval);
-    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\\n");
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: restoreApproval.approvalId, approved: true }) + "\n");
     await waitFor(() => commentBodies(harness, 722).some(body => body.includes("<!-- bridge-result:restore-external -->")), "restore result", 8_000, () => harness.diagnostics(child!));
     const restoreComment = commentBodies(harness, 722).find(body => body.includes("<!-- bridge-result:restore-external -->") )!;
     const restorePayload = JSON.parse(restoreComment.slice(restoreComment.indexOf("The Bridge result:") + "The Bridge result:".length).trim());
