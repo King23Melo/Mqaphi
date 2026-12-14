@@ -194,19 +194,22 @@ export function activate(context: vscode.ExtensionContext): void {
   // Restore mailbox polling after VS Code restarts. Reuse the existing
   // SecretStorage token and current workspace; never prompt for credentials
   // during startup and never start without both prerequisites.
-  void context.secrets.get(TOKEN_KEY).then(token => {
-    if (!token) {
-      output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
-      return;
+  void (async () => {
+    try {
+      const token = await context.secrets.get(TOKEN_KEY);
+      if (!token) {
+        output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
+        return;
+      }
+      if (!workspaceRoot()) {
+        output.appendLine("Automatic startup skipped: no workspace folder is open.");
+        return;
+      }
+      await startMailbox(context);
+    } catch (error) {
+      output.appendLine(`Automatic startup failed: ${error instanceof Error ? error.message : "unknown error"}`);
     }
-    if (!workspaceRoot()) {
-      output.appendLine("Automatic startup skipped: no workspace folder is open.");
-      return;
-    }
-    return startMailbox(context);
-  }).catch(error => {
-    output.appendLine(`Automatic startup failed: ${error instanceof Error ? error.message : "unknown error"}`);
-  });
+  })();
 }
 
 export async function deactivate(): Promise<void> {
