@@ -537,7 +537,7 @@ test("standalone npm dependency installation still requires interactive approval
     await waitFor(() => stdout.includes('"type":"approval_required"'), "standalone install approval prompt", 8_000, () => harness.diagnostics(child!));
     const event = stdout.split(/\r?\n/).map(line => {
       try { return JSON.parse(line); } catch { return undefined; }
-    }).find(item => item?.type === "approval_required" && item.taskId === "standalone-install");
+    }).find(item => item?.type === "approval_required" && item.taskId === "standalone-install-task");
     assert.ok(event);
     child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: event.approvalId, approved: false }) + "\n");
     await waitFor(
