@@ -78,6 +78,17 @@ test("rejection propagation can resume idempotently after a partial durable writ
   assert.throws(() => applyLeadEngineerCommand(resumed[0]!, { ...command, reason: "Different decision" }, "King23Melo"), /Only completed assignments/);
 });
 
+test("dependency rejection preserves already-cancelled downstream assignments", () => {
+  const root = transitionAssignment(record("A"), { state: "agent-succeeded-awaiting-review" });
+  const cancelled = transitionAssignment(record("B", ["A"]), { state: "cancelled", slotHeld: false });
+  const child = transitionAssignment(record("C", ["B"]), { state: "queued" });
+  const result = invalidateDurableDependents([root, cancelled, child], "A", "King23Melo", "Root rejected.");
+  assert.equal(result[0]!.state, "invalidated-dependency-review");
+  assert.equal(result[1]!.state, "cancelled");
+  assert.equal(result[2]!.state, "invalidated-dependency-review");
+  assert.equal(countOccupiedSlots(result), 0);
+});
+
 test("resume only changes lifecycle state; checkpoints remain intact", () => {
   const failed = transitionAssignment(record("A"), { state: "failed-awaiting-resolution", nextStepIndex: 2, completedStepIds: ["s1","s2"], failedStepId: "s3" });
   const resumed = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: "A", resolution: "resume" }, "King23Melo");
