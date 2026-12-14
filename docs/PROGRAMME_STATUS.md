@@ -59,3 +59,16 @@ The primary route is the GitHub task mailbox with a local VS Code agent. Custom 
 - The active VS Code workspace is the only local root.
 - The Arvelo Account B repository must be the configured origin before pushes are enabled.
 - The Bridge must never access Arvelo production data or credentials.
+
+
+## Superseding Mqaphi status note — 14 December 2026
+
+This dated 13 December checkpoint remains as historical evidence. The following decisions and status supersede its older product naming and deployment instructions:
+
+- The user-facing product is now **Mqaphi**. The private repository and compatibility-sensitive technical identifiers retain their historical names so an in-place extension upgrade remains possible.
+- The user has authorized Mqaphi to operate in the selected Arvelo project workspace after the next consolidated installation and local acceptance. This does not authorize access to Arvelo production data or credentials, nor does it couple Mqaphi's own runtime to Arvelo. The Mqaphi mailbox token remains separate from local Git credentials.
+- Mqaphi automatically starts mailbox polling after VS Code activation when a workspace is open and the mailbox token is available in VS Code SecretStorage. Connecting the mailbox also starts the agent.
+- An immutable user-authored assignment authorizes its explicitly listed routine operations without a separate approval for each file or command. Up to three parent assignments may execute concurrently; each assignment's steps remain sequential and shared-workspace mutations are serialized.
+- Explicitly named project npm scripts are permitted when defined in package.json and their names pass the safe character allowlist. Deployment, release/publication, migration, reset, drop, truncate, wipe and destruction scripts retain interactive approval. Backup restoration and destructive/data-loss actions also retain approval.
+- PR #97 is the current draft Mqaphi branding/autonomy qualification layer, stacked on #84, #83 and #58. The exact-head CI and packaging status must be checked live; historical run evidence does not qualify a later head.
+- The final integrated VSIX has not yet been installed. No production deployment has occurred. The single-installation and one comprehensive local acceptance plan remains in force.
