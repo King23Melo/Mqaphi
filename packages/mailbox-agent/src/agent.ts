@@ -936,6 +936,29 @@ async function processIssue(issue: any): Promise<void> {
   }
 }
 
+async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof parseTask>, record: DurableAssignment): Promise<void> {
+  if (record.state !== "failed-awaiting-resolution" &&
+      record.state !== "invalidated-dependency-review" &&
+      record.state !== "cancelled") return;
+  const comments = await fetchAllIssueComments(issue.number);
+  if (comments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task.taskId} -->`))) return;
+  await postComment(issue.number, `bridge-result:${task.taskId}`, {
+    ok: false,
+    taskId: task.taskId,
+    assignmentId: String(task.args.assignmentId ?? task.taskId),
+    durableAssignmentId: record.assignmentId,
+    durableTaskId: record.taskId,
+    workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+    expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
+    assignmentRevision: task.args.assignmentRevision,
+    operation: task.operation,
+    executionState: record.state,
+    checkpoint: record.nextStepIndex,
+    failedStepId: record.failedStepId,
+    error: record.error ?? `Assignment is ${record.state}; no execution was started.`
+  });
+}
+
 async function poll() {
   const headers: Record<string, string> = {};
   if (etag) headers["If-None-Match"] = etag;
@@ -953,11 +976,28 @@ async function poll() {
       const parsed = parseTask(issue.body);
       if (parsed.operation !== "assignment.execute") continue;
       let state = await ensureAssignmentState(issue, parsed);
-      // A process restart cannot safely replay uncertain side effects. Convert interrupted work to a held failure.
+      // Revalidate the assigned root before scheduling, including after a process
+      // restart. A stale or unavailable workspace must become a held failure,
+      // never an eligible task that can be resumed in another folder.
+      if (state.state === "queued" || state.state === "running" || state.state === "reopened-ready-to-resume") {
+        try {
+          await assertTaskWorkspaceIdentity(parsed);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "Workspace identity validation failed.";
+          const invalidated = markAssignmentIntegrityFailure(state, reason);
+          if (invalidated !== state) {
+            state = invalidated;
+            await persistAssignmentState(issue, state);
+          }
+        }
+      }
+      // A process restart cannot safely replay uncertain side effects. Convert
+      // interrupted work to a held failure only after workspace identity passes.
       if (state.state === "running" && !activeTasks.has(issue.number)) {
         state = recoverInterruptedAssignment(state);
         await persistAssignmentState(issue, state);
       }
+      await reportTerminalAssignmentState(issue, parsed, state);
       durableRecords.push(state);
     } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
   }
