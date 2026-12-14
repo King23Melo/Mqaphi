@@ -230,7 +230,6 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(rootAccepted)}`
   };
   const harness = new AgentHarness([rootIssue, dependentIssue], new Map([[703, [rootSeed]]]));
-  harness.failNextDurableStateWrites(704, 1);
   let child: ChildProcess | undefined;
   let stdout = "";
   try {
@@ -238,6 +237,8 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
+    // Inject the transient write failure only after the dependent has initialized.
+    harness.failNextDurableStateWrites(704, 1);
     harness.addComment(703, "/bridge reject root-assignment -- prerequisite rejected during runtime qualification");
     await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
     // Approve the already-pending mutation while durable propagation has
