@@ -397,7 +397,8 @@ test("actual process restart converts persisted running work to held failure wit
     await new Promise(resolve => setTimeout(resolve, 150));
     const bodies = commentBodies(harness, 702);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
-    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), false);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), true,
+      "recovered interrupted assignments must publish their held-failure evidence");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
@@ -532,7 +533,7 @@ test("resuming a recovered assignment retries only the failed step and preserves
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:already-completed -->")), false,
       "completed pre-restart step must not be replayed");
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:retry-after-restart -->")), true,
-      "failed step must be retried");
+      "failed step must be retried; mailbox evidence: " + JSON.stringify(bodies));
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:post-restart-sentinel -->")), true,
       "sentinel must run after the retry succeeds");
     const states = bodies
