@@ -4,7 +4,7 @@ import { splitCompleteLines } from "../src/agent-output.js";
 
 test("splits CRLF and LF output into complete lines", () => {
   assert.deepEqual(splitCompleteLines('{"type":"one"}\r\n{"type":"two"}\n'), {
-    lines: ['{"type":"one"}', '{"type":"two"}', ""],
+    lines: ['{"type":"one"}', '{"type":"two"}'],
     remainder: ""
   });
 });
