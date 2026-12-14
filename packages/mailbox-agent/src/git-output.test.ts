@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGitNameOnlyResult, gitPushRefspec } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments } from "./git-output.js";
 
 test("keeps stderr warnings separate from changed paths", () => {
   const stdout = "bridge-check.txt.txt\r\n";
@@ -33,4 +33,10 @@ test("binds Git push to the exact approved commit and destination branch", () =>
   assert.throws(() => gitPushRefspec("feature/../main", sha), /invalid Git push branch/i);
   assert.throws(() => gitPushRefspec("feature/name:other", sha), /invalid Git push branch/i);
   assert.throws(() => gitPushRefspec("feature/safe-change", "not-a-sha"), /invalid Git push commit SHA/i);
+});
+
+test("Git staging treats approved paths literally rather than as pathspec patterns", () => {
+  assert.deepEqual(gitAddArguments(["src/index.ts", ":(glob)**"]), [
+    "--literal-pathspecs", "add", "--", "src/index.ts", ":(glob)**"
+  ]);
 });
