@@ -14,6 +14,7 @@ export interface DurableAssignment {
   nextStepIndex: number;
   slotHeld?: boolean;
   failedStepId?: string;
+  activeStepId?: string;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
 }
@@ -43,7 +44,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
   if (record.schemaVersion !== 1 || !/^[A-Za-z0-9._-]{1,80}$/.test(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
       !/^[A-Za-z0-9._-]{1,80}$/.test(record.taskId) || !Array.isArray(record.dependsOn) ||
-      !Array.isArray(record.completedStepIds) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      !Array.isArray(record.completedStepIds) || (record.activeStepId !== undefined && !/^[A-Za-z0-9._-]{1,80}$/.test(record.activeStepId)) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       Number.isNaN(Date.parse(record.updatedAt))) throw new Error("Durable assignment record failed schema validation.");
@@ -103,9 +104,14 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
  */
 export function recoverInterruptedAssignment(record: DurableAssignment): DurableAssignment {
   if (record.state !== "running") return record;
+  const interruptedStep = record.activeStepId;
   return transitionAssignment(record, {
     state: "failed-awaiting-resolution",
     slotHeld: true,
-    error: "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
+    ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
+    activeStepId: undefined,
+    error: interruptedStep
+      ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /bridge resolve <id> resume or cancel.`
+      : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
   });
 }
