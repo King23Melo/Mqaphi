@@ -64,8 +64,8 @@ export function validateOperationArgs(operation: string, args: Record<string, un
       requireString(args, "query", { maxLength: 500 });
       return;
     case "workspace.validate":
-      if (!["typecheck", "test", "validate", "lint"].includes(requireString(args, "script"))) {
-        throw new Error("script must be one of typecheck, test, validate, or lint.");
+      if (!["typecheck", "test", "validate", "lint", "build"].includes(requireString(args, "script"))) {
+        throw new Error("script must be one of typecheck, test, validate, lint, or build.");
       }
       return;
     case "workspace.create":
