@@ -1,3 +1,4 @@
+import path from "node:path";
 import { assertSafeRelativePath } from "./policy.js";
 
 export interface BridgeTask {
@@ -141,6 +142,14 @@ export function validateAssignmentSteps(value: unknown): AssignmentStep[] {
 }
 
 function validateAssignment(args: Record<string, unknown>): void {
+  if (typeof args.expectedWorkspaceRoot !== "string" || !args.expectedWorkspaceRoot.trim() ||
+      !(path.isAbsolute(args.expectedWorkspaceRoot) || path.win32.isAbsolute(args.expectedWorkspaceRoot)) ||
+      args.expectedWorkspaceRoot.length > 2000) {
+    throw new Error("Assignment expectedWorkspaceRoot must be an explicit absolute workspace path.");
+  }
+  if (!Number.isSafeInteger(args.assignmentRevision) || Number(args.assignmentRevision) < 1) {
+    throw new Error("Assignment assignmentRevision must be a positive safe integer.");
+  }
   if (typeof args.objective !== "string" || !args.objective.trim() || args.objective.length > 500) {
     throw new Error("Assignment objective must be 1–500 characters.");
   }
