@@ -389,3 +389,36 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
   assert.equal(countOccupiedSlots([durable]), 1);
 });
 
+test("terminal success publication and rejection have one serialized lifecycle order", async () => {
+  const { MutationLock } = await import("./concurrency.js");
+  const lock = new MutationLock();
+  let durable = transitionAssignment(record("REPORT-RACE"), {
+    state: "running", slotHeld: true, nextStepIndex: 1, completedStepIds: ["final"]
+  });
+  let reportPublished = false;
+  let rejectionApplied = false;
+  let releaseReport!: () => void;
+  const reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+
+  const terminal = lock.run(async () => {
+    durable = transitionAssignment(durable, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+    await reportGate; // The final externally visible result is posted while holding the lane.
+    reportPublished = true;
+  });
+  const rejection = lock.run(async () => {
+    assert.equal(reportPublished, true, "rejection must wait for terminal result publication");
+    durable = transitionAssignment(durable, {
+      state: "invalidated-dependency-review", slotHeld: false,
+      error: "Rejected after terminal result publication."
+    });
+    rejectionApplied = true;
+  });
+  releaseReport();
+  await Promise.all([terminal, rejection]);
+  assert.equal(reportPublished, true);
+  assert.equal(rejectionApplied, true);
+  assert.equal(durable.state, "invalidated-dependency-review");
+  assert.equal(durable.nextStepIndex, 1);
+  assert.deepEqual(durable.completedStepIds, ["final"]);
+});
+
