@@ -604,8 +604,17 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
       return `Create local Git branch ${String(a.name)}.`;
     case "git.commit":
       return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
-    case "git.push":
-      return `Push the current branch to configured origin ${process.env.BRIDGE_ALLOWED_GIT_REMOTE || "(no allowed remote configured)"}.`;
+    case "git.push": {
+      const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
+      if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
+      const remote = (await runGit(["remote", "get-url", "origin"])).trim();
+      if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
+      const branch = (await runGit(["branch", "--show-current"])).trim();
+      if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
+        throw new Error("Push from protected branch is blocked.");
+      }
+      return `Push local branch ${branch} to origin ${remote}. The exact origin allowlist is configured locally; force push is not used.`;
+    }
     default:
       return `Approve mailbox operation ${task.operation}.`;
   }
