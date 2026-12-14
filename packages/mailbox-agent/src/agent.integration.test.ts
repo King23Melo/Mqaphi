@@ -416,3 +416,77 @@ test("actual agent restore preserves an external file replacement in a safety ba
     await rm(localAppData, { recursive: true, force: true });
   }
 });
+
+
+test("resuming a recovered assignment retries only the failed step and preserves completed checkpoints", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-agent-resume-"));
+  const args = {
+    assignmentId: "resume-proof",
+    objective: "Prove restart recovery resumes at the failed step without replaying completed work",
+    guidelines: ["Preserve completed checkpoints", "Retry the failed step before advancing"],
+    steps: [
+      { id: "already-completed", instruction: "This step was completed before restart", operation: "workspace.status", args: {} },
+      { id: "retry-after-restart", instruction: "Retry this read-only step after restart", operation: "workspace.list", args: { directory: "." } },
+      { id: "post-restart-sentinel", instruction: "Run the sentinel after the retry succeeds", operation: "workspace.status", args: {} }
+    ]
+  };
+  const task = { taskId: "resume-task", operation: "assignment.execute", args };
+  const issue = makeIssue(706, taskBody(task.taskId, task.operation, args));
+  const initial = makeDurableAssignment({
+    assignmentId: "resume-proof",
+    issueNumber: 706,
+    taskId: "resume-task",
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task)
+  });
+  const failed = transitionAssignment(initial, {
+    state: "failed-awaiting-resolution",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    completedStepIds: ["already-completed"],
+    nextStepIndex: 1,
+    failedStepId: "retry-after-restart",
+    error: "Simulated interrupted step; workspace was inspected and is safe to retry."
+  });
+  const stateComment: MockComment = {
+    id: 900,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(failed)}`
+  };
+  const resumeCommand: MockComment = {
+    id: 901,
+    user: { login: "King23Melo" },
+    body: "/bridge resolve resume-proof resume"
+  };
+  const harness = new AgentHarness([issue], new Map([[706, [stateComment, resumeCommand]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 706).some(body => body.includes("<!-- bridge-result:resume-task -->")),
+      "resumed assignment result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 706);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:already-completed -->")), false,
+      "completed pre-restart step must not be replayed");
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:retry-after-restart -->")), true,
+      "failed step must be retried");
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:resume-task:post-restart-sentinel -->")), true,
+      "sentinel must run after the retry succeeds");
+    const states = bodies
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    const latest = states.at(-1);
+    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.slotHeld, false);
+    assert.equal(latest.nextStepIndex, 3);
+    assert.deepEqual(latest.completedStepIds, ["already-completed", "retry-after-restart", "post-restart-sentinel"]);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
