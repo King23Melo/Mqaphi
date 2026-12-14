@@ -26,7 +26,11 @@ export function validateDependencyGraph(records: readonly AssignmentRecord[], op
     if (visiting.has(id)) throw new Error(`Dependency cycle detected at assignment ${id}.`);
     if (visited.has(id)) return;
     visiting.add(id);
-    for (const dependency of byId.get(id)!.dependsOn) visit(dependency);
+    for (const dependency of byId.get(id)!.dependsOn) {
+      // Missing dependencies are permitted only in fail-closed scheduling mode;
+      // they are reported as blockers by evaluateAssignment, not traversed.
+      if (byId.has(dependency)) visit(dependency);
+    }
     visiting.delete(id); visited.add(id);
   };
   for (const id of byId.keys()) visit(id);
