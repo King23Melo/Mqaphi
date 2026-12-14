@@ -878,7 +878,7 @@ async function processIssue(issue: any): Promise<void> {
         // state persistence and a stale success result comment.
         await postComment(issue.number, `bridge-result:${task!.taskId}`, {
           ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId ?? task!.taskId),
-          workspaceRoot: await assertTaskWorkspaceIdentity(task!), assignmentRevision: task!.args.assignmentRevision,
+          workspaceRoot: (result as { workspaceRoot?: string }).workspaceRoot ?? await assertTaskWorkspaceIdentity(task!), assignmentRevision: task!.args.assignmentRevision,
           executionState: durable!.state, checkpoint: durable!.nextStepIndex, operation: task!.operation, result
         });
       });
@@ -895,7 +895,8 @@ async function processIssue(issue: any): Promise<void> {
         await withMutationLock(async () => {
           durable = await readAssignmentState(issue.number, task!) ?? durable;
           if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
-              durable!.state === "lead-engineer-accepted" || durable!.state === "failed-awaiting-resolution") return;
+              durable!.state === "lead-engineer-accepted" || durable!.state === "agent-succeeded-awaiting-review" ||
+              durable!.state === "failed-awaiting-resolution") return;
           durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
           await persistAssignmentState(issue, durable!);
         });
