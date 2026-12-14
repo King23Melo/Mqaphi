@@ -36,7 +36,7 @@ Example:
   "operation": "assignment.execute",
   "args": {
     "assignmentId": "contractor-profile-review",
-    "expectedWorkspaceRoot": "C:\\\\Projects\\\\Arvelo",
+    "expectedWorkspaceRoot": "C:\\Projects\\Arvelo",
     "assignmentRevision": 1,
     "dependsOn": [],
     "objective": "Inspect contractor profile implementation",
@@ -95,7 +95,9 @@ No shell command is accepted in the task schema.
 ## Result handling
 The immutable, authorized assignment envelope is the authorization for routine in-scope file creation/replacement, explicitly named package scripts, fixed npm dependency installation, local branch creation, selected-path commits and safe feature-branch pushes. These steps do not prompt individually. Standalone mutating tasks outside an assignment still require local approval. Backup restoration and destructive/data-loss actions always require interactive approval. Project scripts whose names indicate deployment, release/publication, migration, reset, drop, truncate, wipe or destruction also require interactive approval even when listed in an assignment. A task-scoped Git push requires an exact configured origin URL, a non-protected branch and a revalidated commit SHA; it uses an explicit commit-to-branch refspec without force. Protected-branch pushes are rejected.
 
-Every assignment start, step result, and terminal result reports the workspace root, task ID, assignment ID, envelope revision, operation, execution state, and checkpoint index. `agent-succeeded-awaiting-review` remains distinct from `lead-engineer-accepted`; a successful execution result is not an acceptance decision.\n\nThe agent comments with markers:
+Every assignment start, step result, and terminal result reports the workspace root, task ID, assignment ID, envelope revision, operation, execution state, and checkpoint index. `agent-succeeded-awaiting-review` remains distinct from `lead-engineer-accepted`; a successful execution result is not an acceptance decision.
+
+The agent comments with markers:
 - bridge-started:task-id
 - bridge-result:task-id
 
