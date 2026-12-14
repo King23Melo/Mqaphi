@@ -617,7 +617,8 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         // inside this immutable assignment is task-scoped, but remains restricted
         // to the exact locally allowlisted origin, a non-protected branch, and a
         // revalidated commit SHA; force-push is never used.
-        const requiresInteractiveApproval = childTask.operation === "workspace.restore";
+        const requiresInteractiveApproval = childTask.operation === "workspace.restore" ||
+          (childTask.operation === "workspace.validate" && requiresInteractiveScriptApproval(childTask.args.script));
         const approved = requiresInteractiveApproval
           ? await approval(issue.number, childTask.taskId, childTask.operation,
               `Assignment step ${step.id}: ${step.instruction} ${detail} `)
@@ -717,6 +718,11 @@ const pendingInvalidations = new PendingInvalidations();
 function isMutating(operation: string): boolean {
   return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
     operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
+}
+
+function requiresInteractiveScriptApproval(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return /(^|[:._-])(deploy|deployment|publish|release|migrate|migration|dbreset|resetdb|drop|truncate|wipe|destroy)([:._-]|$)/i.test(value);
 }
 
 function approvalContentSummary(value: unknown): string {
