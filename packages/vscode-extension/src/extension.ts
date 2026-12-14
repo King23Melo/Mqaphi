@@ -7,6 +7,9 @@ import fs from "node:fs";
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
 let agentProcess: ChildProcess | undefined;
+let agentWorkspaceRoot: string | undefined;
+let startPromise: Promise<void> | undefined;
+let workspaceTransitionPromise: Promise<void> | undefined;
 let output: vscode.OutputChannel;
 let stdoutBuffer = "";
 
@@ -82,7 +85,7 @@ function handleAgentMessage(line: string): void {
   }
 }
 
-async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
+async function startMailboxInternal(context: vscode.ExtensionContext): Promise<void> {
   if (agentProcess && agentProcess.exitCode === null) {
     vscode.window.showInformationMessage("Mqaphi mailbox agent is already running.");
     return;
@@ -143,6 +146,16 @@ async function startMailbox(context: vscode.ExtensionContext): Promise<void> {
   vscode.window.showInformationMessage("Mqaphi mailbox agent is running. ChatGPT tasks will be picked up from the private GitHub repository.");
 }
 
+function startMailbox(context: vscode.ExtensionContext): Promise<void> {
+  if (startPromise) return startPromise;
+  const pending = startMailboxInternal(context);
+  const tracked = pending.finally(() => {
+    if (startPromise === tracked) startPromise = undefined;
+  });
+  startPromise = tracked;
+  return tracked;
+}
+
 async function requestAgentShutdown(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>(resolve => {
@@ -175,7 +188,37 @@ async function stopMailbox(): Promise<void> {
   const child = agentProcess;
   output.appendLine("Mailbox agent graceful shutdown requested.");
   await requestAgentShutdown(child);
-  if (agentProcess === child) agentProcess = undefined;
+  if (agentProcess === child) {
+    agentProcess = undefined;
+    agentWorkspaceRoot = undefined;
+    stdoutBuffer = "";
+  }
+}
+
+function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Promise<void> {
+  if (workspaceTransitionPromise) return workspaceTransitionPromise;
+  const pending = (async () => {
+    const workspace = workspaceRoot();
+    if (!workspace) {
+      output.appendLine("Automatic startup deferred: no workspace folder is open yet.");
+      return;
+    }
+    const token = await context.secrets.get(TOKEN_KEY);
+    if (!token) {
+      output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
+      return;
+    }
+    if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
+      output.appendLine("Workspace changed. Draining the previous Mqaphi process before binding to the newly selected workspace.");
+      await stopMailbox();
+    }
+    if (!agentProcess) await startMailbox(context);
+  })();
+  const tracked = pending.finally(() => {
+    if (workspaceTransitionPromise === tracked) workspaceTransitionPromise = undefined;
+  });
+  workspaceTransitionPromise = tracked;
+  return tracked;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -191,29 +234,22 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  // Restore mailbox polling after VS Code restarts. Reuse the existing
-  // SecretStorage token and current workspace; never prompt for credentials
-  // during startup and never start without both prerequisites.
-  void (async () => {
-    try {
-      const token = await context.secrets.get(TOKEN_KEY);
-      if (!token) {
-        output.appendLine("Automatic startup skipped: no GitHub mailbox token is stored.");
-        return;
-      }
-      if (!workspaceRoot()) {
-        output.appendLine("Automatic startup skipped: no workspace folder is open.");
-        return;
-      }
-      await startMailbox(context);
-    } catch (error) {
+  // Restore polling after restart and when a workspace is opened after VS Code.
+  // A single transition guard prevents duplicate processes; changing workspace
+  // drains the old process before Mqaphi binds to the new selected root.
+  const ensureStarted = () => {
+    void ensureMailboxForCurrentWorkspace(context).catch(error => {
       output.appendLine(`Automatic startup failed: ${error instanceof Error ? error.message : "unknown error"}`);
-    }
-  })();
+    });
+  };
+  ensureStarted();
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(ensureStarted));
 }
 
 export async function deactivate(): Promise<void> {
   const child = agentProcess;
   agentProcess = undefined;
+  agentWorkspaceRoot = undefined;
+  stdoutBuffer = "";
   if (child) await requestAgentShutdown(child);
 }
