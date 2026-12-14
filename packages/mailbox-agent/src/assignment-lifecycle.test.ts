@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps });
 
@@ -69,4 +69,35 @@ test("queued invalidated dependents do not consume execution slots", () => {
   assert.equal(result[0]!.state, "invalidated-dependency-review");
   assert.equal(result[1]!.state, "invalidated-dependency-review");
   assert.equal(countOccupiedSlots(result), 0);
+});
+
+test("process restart converts running work to held failure without losing checkpoints", () => {
+  const running = transitionAssignment(record("R"), {
+    state: "running",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    nextStepIndex: 2,
+    completedStepIds: ["inspect", "prepare"],
+    failedStepId: undefined
+  });
+
+  const recovered = recoverInterruptedAssignment(JSON.parse(JSON.stringify(running)));
+  assert.equal(recovered.state, "failed-awaiting-resolution");
+  assert.equal(recovered.slotHeld, true);
+  assert.equal(recovered.nextStepIndex, 2);
+  assert.deepEqual(recovered.completedStepIds, ["inspect", "prepare"]);
+  assert.equal(countOccupiedSlots([recovered]), 1);
+
+  // A repeated startup/poll pass must not create another transition.
+  const recoveredAgain = recoverInterruptedAssignment(recovered);
+  assert.equal(recoveredAgain.revision, recovered.revision);
+  assert.equal(recoveredAgain.nextStepIndex, 2);
+  assert.deepEqual(recoveredAgain.completedStepIds, ["inspect", "prepare"]);
+});
+
+test("process restart leaves completed and queued assignments unchanged", () => {
+  const queued = record("Q");
+  const completed = transitionAssignment(record("D"), { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  assert.equal(recoverInterruptedAssignment(queued), queued);
+  assert.equal(recoverInterruptedAssignment(completed), completed);
 });
