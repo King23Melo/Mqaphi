@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -151,6 +151,8 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
   const planSha256 = assignmentPlanFingerprint(task);
   let record = await readAssignmentState(issue.number, task);
   if (!record) {
+    const labels = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : String(label.name ?? ""));
+    assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels);
     record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256 });
     await persistAssignmentState(issue, record);
   } else {
