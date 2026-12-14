@@ -36,6 +36,7 @@ class AgentHarness {
   readonly issues: MockIssue[];
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
+  private readonly failedStateWrites = new Map<number, number>();
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -64,6 +65,14 @@ class AgentHarness {
     this.comments.set(issueNumber, list);
   }
 
+  failNextDurableStateWrites(issueNumber: number, count = 1): void {
+    this.failedStateWrites.set(issueNumber, count);
+  }
+
+  get remainingStateWriteFailures(): number {
+    return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
     this.requests.push(`${request.method} ${url.pathname}`);
@@ -90,7 +99,16 @@ class AgentHarness {
       if (request.method === "GET") { json(response, 200, list); return; }
       if (request.method === "POST") {
         const body = await readBody(request);
-        const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: String(body.body ?? "") };
+        const commentBody = String(body.body ?? "");
+        if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
+          const failures = this.failedStateWrites.get(number) ?? 0;
+          if (failures > 0) {
+            this.failedStateWrites.set(number, failures - 1);
+            json(response, 503, { message: "simulated transient durable-state persistence failure" });
+            return;
+          }
+        }
+        const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
         list.push(comment);
         this.comments.set(number, list);
         json(response, 201, comment); return;
@@ -314,6 +332,82 @@ test("actual process restart converts persisted running work to held failure wit
     const bodies = commentBodies(harness, 702);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("partial rejection persistence retries safely and keeps dependent mutation held", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-partial-reject-"));
+  const rootArgs = {
+    assignmentId: "partial-root",
+    objective: "Completed prerequisite",
+    guidelines: ["Do not replay completed work"],
+    steps: [{ id: "root-inspect", instruction: "Inspect", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const rootTask = { taskId: "partial-root-task", operation: "assignment.execute", args: rootArgs };
+  const dependentArgs = {
+    assignmentId: "partial-dependent",
+    dependsOn: ["partial-root"],
+    objective: "Create only after durable dependency approval",
+    guidelines: ["Never mutate after prerequisite rejection"],
+    steps: [{ id: "create", instruction: "Create guarded file", operation: "workspace.create", args: { path: "must-remain-absent.txt", content: "blocked" } }]
+  };
+  const dependentTask = { taskId: "partial-dependent-task", operation: "assignment.execute", args: dependentArgs };
+  const rootIssue = makeIssue(711, taskBody(rootTask.taskId, rootTask.operation, rootArgs));
+  const dependentIssue = makeIssue(712, taskBody(dependentTask.taskId, dependentTask.operation, dependentArgs));
+  const rootRecord = makeDurableAssignment({
+    assignmentId: "partial-root", issueNumber: 711, taskId: rootTask.taskId, dependsOn: [],
+    planSha256: assignmentPlanFingerprint(rootTask)
+  });
+  const accepted = transitionAssignment(transitionAssignment(rootRecord, {
+    state: "agent-succeeded-awaiting-review", slotHeld: false
+  }), {
+    state: "lead-engineer-accepted", slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const seed: MockComment = {
+    id: 990, user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(accepted)}`
+  };
+  const harness = new AgentHarness([rootIssue, dependentIssue], new Map([[711, [seed]]]));
+  harness.failNextDurableStateWrites(712, 1);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(() => stdout.includes('"type":"approval_required"'), "dependent mutation approval request", 8_000, () => harness.diagnostics(child!));
+    harness.addComment(711, "/bridge reject partial-root -- qualification persistence interruption");
+    await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
+    // The first dependent state write failed. Approving the already-pending
+    // mutation must still be blocked by the in-memory invalidation guard.
+    const approvalLine = stdout.split(/\\r?\\n/).find(line => line.includes('"type":"approval_required"'));
+    assert.ok(approvalLine);
+    const approval = JSON.parse(approvalLine);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\\n");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-remain-absent.txt"))));
+    // The unconsumed rejection command is retried on a subsequent poll. It
+    // must persist the dependent invalidation exactly once and then stay held.
+    await waitFor(() => commentBodies(harness, 712)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent invalidation after persistence retry", 8_000, () => harness.diagnostics(child!));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const dependentStates = commentBodies(harness, 712)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.ok(dependentStates.length >= 1);
+    assert.ok(dependentStates.every(record => record.state === "invalidated-dependency-review"));
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-remain-absent.txt"))));
+    assert.equal(harness.remainingStateWriteFailures, 0);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
