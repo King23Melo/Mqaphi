@@ -103,7 +103,7 @@ async function createBackup(root: string, relativePath: string, bytes: Buffer): 
   return { backupId, sha256: digest };
 }
 
-async function atomicWrite(
+export async function atomicWrite(
   target: string,
   bytes: Buffer,
   beforeRenameForTesting?: () => Promise<void>
