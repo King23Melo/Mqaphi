@@ -80,8 +80,12 @@ test("process restart converts running work to held failure without losing check
     completedStepIds: ["inspect", "prepare"],
   });
 
-  const recovered = recoverInterruptedAssignment(JSON.parse(JSON.stringify(running)));
+  const inFlight = transitionAssignment(running, { activeStepId: "write-config" });
+  const recovered = recoverInterruptedAssignment(JSON.parse(JSON.stringify(inFlight)));
   assert.equal(recovered.state, "failed-awaiting-resolution");
+  assert.equal(recovered.failedStepId, "write-config");
+  assert.equal(recovered.activeStepId, undefined);
+  assert.match(recovered.error ?? "", /write-config.*side effects may be partial/);
   assert.equal(recovered.slotHeld, true);
   assert.equal(recovered.nextStepIndex, 2);
   assert.deepEqual(recovered.completedStepIds, ["inspect", "prepare"]);
@@ -92,6 +96,22 @@ test("process restart converts running work to held failure without losing check
   assert.equal(recoveredAgain.revision, recovered.revision);
   assert.equal(recoveredAgain.nextStepIndex, 2);
   assert.deepEqual(recoveredAgain.completedStepIds, ["inspect", "prepare"]);
+});
+
+test("active step is recorded before execution and cleared when checkpoint succeeds", () => {
+  const running = transitionAssignment(record("I"), { state: "running", slotHeld: true });
+  const inFlight = transitionAssignment(running, { activeStepId: "create-file" });
+  assert.equal(inFlight.activeStepId, "create-file");
+  const checkpointed = transitionAssignment(inFlight, {
+    activeStepId: undefined,
+    failedStepId: undefined,
+    nextStepIndex: 1,
+    completedStepIds: ["create-file"]
+  });
+  assert.equal(checkpointed.activeStepId, undefined);
+  assert.equal(checkpointed.failedStepId, undefined);
+  assert.equal(checkpointed.nextStepIndex, 1);
+  assert.deepEqual(checkpointed.completedStepIds, ["create-file"]);
 });
 
 test("process restart leaves completed and queued assignments unchanged", () => {
