@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection } from "./assignment-lifecycle.js";
 
-const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps });
+const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
 test("durable records validate and reconstruct revisioned state", () => {
   const a = transitionAssignment(record("A"), { state: "running", startedAt: new Date().toISOString(), nextStepIndex: 2, completedStepIds: ["one","two"] });
@@ -119,4 +119,23 @@ test("process restart leaves completed and queued assignments unchanged", () => 
   const completed = transitionAssignment(record("D"), { state: "agent-succeeded-awaiting-review", slotHeld: false });
   assert.equal(recoverInterruptedAssignment(queued), queued);
   assert.equal(recoverInterruptedAssignment(completed), completed);
+});
+
+
+test("durable assignment plan fingerprint rejects edits and only migrates untouched legacy records", () => {
+  const original = record("P");
+  assert.equal(bindAssignmentPlan(original, "a".repeat(64)), original);
+  assert.throws(() => bindAssignmentPlan(original, "b".repeat(64)), /plan changed/);
+
+  const legacyQueued = JSON.parse(JSON.stringify(original)) as Record<string, unknown>;
+  delete legacyQueued.planSha256;
+  const migrated = bindAssignmentPlan(validateDurableAssignment(legacyQueued), "c".repeat(64));
+  assert.equal(migrated.planSha256, "c".repeat(64));
+  assert.equal(migrated.revision, original.revision + 1);
+
+  const legacyProgressed = transitionAssignment(original, {
+    state: "running", nextStepIndex: 1, completedStepIds: ["step-one"]
+  });
+  delete (legacyProgressed as { planSha256?: string }).planSha256;
+  assert.throws(() => bindAssignmentPlan(legacyProgressed, "c".repeat(64)), /has progressed/);
 });
