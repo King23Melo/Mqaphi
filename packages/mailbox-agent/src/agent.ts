@@ -7,7 +7,7 @@ import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, validateGitPushRemote } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
@@ -450,7 +450,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       });
       const chunks: string[] = [];
       for (const name of safeNames.slice(0, 100)) {
-        chunks.push(await runGit(["--literal-pathspecs", "diff", "--no-ext-diff", "--", name]));
+        chunks.push(await runGit(gitDiffArguments(name)));
         if (chunks.join("\n").length > maxResultChars) break;
       }
       return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.diagnostics };
