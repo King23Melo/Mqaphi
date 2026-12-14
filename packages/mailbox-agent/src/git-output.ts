@@ -31,7 +31,7 @@ export function gitAddArguments(paths: readonly string[]): string[] {
 
 /** Permit only network Git remotes that do not embed HTTPS credentials or query tokens. */
 export function validateGitPushRemote(remote: string): void {
-  if (!remote || remote.startsWith("-") || /[\\r\\n\\s]/.test(remote)) {
+  if (!remote || remote.startsWith("-") || remote.includes(String.fromCharCode(10)) || remote.includes(String.fromCharCode(13)) || /\s/.test(remote)) {
     throw new Error("Invalid Git push remote.");
   }
   if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+$/.test(remote)) return; // SCP-style SSH remote.
