@@ -399,7 +399,6 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
-  const pendingSteps = steps.slice(startIndex);
 
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
     status: "started", objective, guidelines, totalSteps: steps.length,
