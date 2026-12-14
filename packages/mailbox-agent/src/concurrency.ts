@@ -95,3 +95,22 @@ export async function runCheckpointedSequentially<T, R>(
   }
   return { failedIndex: -1, completed };
 }
+
+/**
+ * Keeps dependent assignments blocked in-process while a rejection decision is
+ * being persisted across multiple issue records. Durable invalidation remains
+ * authoritative after persistence; this guard closes the partial-write window.
+ */
+export class PendingInvalidations {
+  private readonly pending = new Set<string>();
+  hold(assignmentIds: readonly string[]): void {
+    for (const id of assignmentIds) this.pending.add(id);
+  }
+  has(assignmentId: string): boolean {
+    return this.pending.has(assignmentId);
+  }
+  release(assignmentIds: readonly string[]): void {
+    for (const id of assignmentIds) this.pending.delete(id);
+  }
+  get size(): number { return this.pending.size; }
+}
