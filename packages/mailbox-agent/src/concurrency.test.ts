@@ -196,3 +196,15 @@ test("checkpoint persistence failure stops the assignment at the uncheckpointed 
   assert.deepEqual(persisted, ["step-a"]);
   assert.equal(failed, "step-b:checkpoint store unavailable");
 });
+
+
+test("orderly shutdown denies every pending approval and clears the registry", async () => {
+  const approvals = new ApprovalRegistry();
+  const first = approvals.request("shutdown-A", 5_000);
+  const second = approvals.request("shutdown-B", 5_000);
+  approvals.rejectAll();
+  assert.equal(await first, false);
+  assert.equal(await second, false);
+  assert.equal(approvals.size, 0);
+  assert.equal(approvals.resolve("shutdown-A", true), false);
+});

@@ -898,6 +898,22 @@ async function main() {
   }
 }
 
-process.on("SIGINT", () => { stopping = true; });
-process.on("SIGTERM", () => { stopping = true; });
+let shutdownPromise: Promise<void> | undefined;
+
+async function shutdown(): Promise<void> {
+  if (shutdownPromise) return await shutdownPromise;
+  stopping = true;
+  // An approval that cannot be answered after shutdown must fail closed, not
+  // leave a worker waiting for the five-minute approval timeout.
+  pendingApprovals.rejectAll();
+  shutdownPromise = (async () => {
+    // Stop scheduling first, then let already-started work unwind and persist
+    // its terminal/held state before the process exits.
+    await Promise.allSettled([...activeTasks.values()]);
+  })();
+  await shutdownPromise;
+}
+
+process.once("SIGINT", () => { void shutdown(); });
+process.once("SIGTERM", () => { void shutdown(); });
 void main();

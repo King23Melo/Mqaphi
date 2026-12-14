@@ -51,6 +51,10 @@ export class ApprovalRegistry {
     complete(approved);
     return true;
   }
+  /** Deny outstanding approvals during orderly shutdown so workers can unwind safely. */
+  rejectAll(): void {
+    for (const id of [...this.pending.keys()]) this.resolve(id, false);
+  }
   get size(): number { return this.pending.size; }
 }
 
