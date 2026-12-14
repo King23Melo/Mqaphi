@@ -10,7 +10,7 @@ const envelope = (task: Record<string, unknown>) => {
     args.assignmentRevision ??= 1;
     normalized.args = args;
   }
-  return "<!-- the-bridge-task:v1 -->\\n" + JSON.stringify(normalized);
+  return "<!-- the-bridge-task:v1 -->\n" + JSON.stringify(normalized);
 };
 
 test("parses a valid structured task envelope", () => {
@@ -156,7 +156,7 @@ test("assignment envelopes require an explicit absolute workspace root and posit
     guidelines: ["Do not leave the selected workspace"],
     steps: [{ id: "inspect", instruction: "Inspect workspace", operation: "workspace.status", args: {} }]
   };
-  const marker = "<!-- the-bridge-task:v1 -->\\n";
+  const marker = "<!-- the-bridge-task:v1 -->\n";
   assert.throws(() => parseTask(marker + JSON.stringify({
     schemaVersion: 1, taskId: "missing-root", operation: "assignment.execute", args
   })), /expectedWorkspaceRoot must be an explicit absolute workspace path/);
