@@ -45,7 +45,7 @@
 - Assignment execution holds the exclusive lane for its full duration to prevent interleaving with other mutations or validations.
 
 ## Approval gates
-- Named project validation/build scripts (typecheck, test, validate, lint and build) are pre-authorized when explicitly listed in an immutable assignment. Standalone validation tasks still require a VS Code modal approval because npm scripts execute project-controlled code.
+- Named project validation/build scripts (typecheck, test, validate, lint and build) and the fixed npm dependency-install operation are pre-authorized when explicitly listed in an immutable assignment. Dependency installation may update package-lock.json/node_modules and execute package lifecycle scripts. Standalone validation tasks still require a VS Code modal approval because npm scripts execute project-controlled code.
 - Assignment-scoped file create/replace operations do not require per-file approval; replacement still requires exact current SHA-256, a backup and metadata-only audit entry. Standalone writes require approval.
 - Local branch creation and selected-path commits are task-scoped authorized. A push explicitly listed in an assignment is allowed only to the exact configured origin on a non-protected branch after branch and commit-SHA revalidation.
 - Push requires an exact configured origin URL, rejects main/master/production and never force-pushes. Protected-branch integration, release publication and production deployment remain outside autonomous scope.
