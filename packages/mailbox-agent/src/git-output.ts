@@ -8,7 +8,7 @@ export function parseGitNameOnlyResult(result: { stdout: string; stderr: string 
 } {
   return {
     // Git's -z mode makes every pathname unambiguous, including names containing newlines.
-    files: result.stdout.split("\\0").filter(name => name.length > 0),
+    files: result.stdout.split("\0").filter(name => name.length > 0),
     ...(result.stderr ? { diagnostics: result.stderr } : {})
   };
 }
