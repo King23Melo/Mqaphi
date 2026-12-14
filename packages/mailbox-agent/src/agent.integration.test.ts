@@ -524,7 +524,7 @@ test("user-authored assignment scope authorizes the named project build without 
   await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({
     name: "mqaphi-build-fixture",
     private: true,
-    scripts: { build: "node -e \\"process.stdout.write('mqaphi-build-ok')\\"" }
+    scripts: { build: "node -p 12345" }
   }));
   const args = {
     assignmentId: "build-proof",
@@ -555,7 +555,7 @@ test("user-authored assignment scope authorizes the named project build without 
     const payload = JSON.parse(resultComment.slice(resultComment.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(payload.ok, true);
     assert.equal(payload.result.exitCode, 0);
-    assert.match(payload.result.stdout, /mqaphi-build-ok/);
+    assert.match(payload.result.stdout, /12345/);
     assert.equal(stdout.includes('"type":"approval_required"'), false,
       "a build explicitly named in the immutable assignment must not request individual approval");
   } finally {
