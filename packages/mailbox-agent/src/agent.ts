@@ -489,7 +489,8 @@ const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" ||
+    operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
 async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
