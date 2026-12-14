@@ -19,7 +19,7 @@ Within an immutable assignment authored by the authorized user, Mqaphi may:
 - Create local feature branches, stage only listed paths and commit only listed paths.
 - Push the current commit to the exact locally configured origin when the branch is non-protected and the origin, branch and commit SHA are revalidated. Force-push is never used.
 
-Interactive approval remains required for backup restoration and destructive/data-loss actions. Protected-branch integration, release publication, production deployment, credential/permission changes and assignment-scope expansion remain outside autonomous scope.
+Interactive approval remains required for backup restoration, destructive/data-loss actions, and explicitly named npm scripts whose names indicate deployment, release/publication, migration, reset, drop, truncate, wipe or destruction. Protected-branch integration, release publication, production deployment, credential/permission changes and assignment-scope expansion remain outside autonomous scope.
 
 ## Supported operations
 - `workspace.status`, `workspace.list`, `workspace.read`, `workspace.search`, `git.diff`
