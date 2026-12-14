@@ -95,3 +95,17 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
   }
   validateDependencyGraph(records.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "queued" : r.state as AssignmentState })));
 }
+
+/**
+ * Convert work that was persisted as running when a new agent process starts
+ * into a held failure. Never replay an uncertain in-flight operation
+ * automatically; preserve the completed-step checkpoint for explicit review.
+ */
+export function recoverInterruptedAssignment(record: DurableAssignment): DurableAssignment {
+  if (record.state !== "running") return record;
+  return transitionAssignment(record, {
+    state: "failed-awaiting-resolution",
+    slotHeld: true,
+    error: "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
+  });
+}
