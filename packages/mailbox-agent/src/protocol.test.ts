@@ -103,6 +103,7 @@ test("assignment preflight validates operation-specific arguments for every supp
     { id: "read", instruction: "Read source.", operation: "workspace.read", args: { path: "src/index.ts", startLine: 1, maxLines: 50 } },
     { id: "search", instruction: "Search source.", operation: "workspace.search", args: { query: "TODO" } },
     { id: "validate", instruction: "Run tests.", operation: "workspace.validate", args: { script: "test" } },
+    { id: "install", instruction: "Install project dependencies.", operation: "workspace.install", args: {} },
     { id: "build", instruction: "Build the project.", operation: "workspace.validate", args: { script: "build" } },
     { id: "create", instruction: "Create source.", operation: "workspace.create", args: { path: "src/new.ts", content: "" } },
     { id: "write", instruction: "Write source.", operation: "workspace.write", args: { path: "src/existing.ts", content: "new", expectedSha256: "a".repeat(64) } },
