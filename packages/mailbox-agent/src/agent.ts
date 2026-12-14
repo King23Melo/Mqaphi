@@ -230,7 +230,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
       try {
         // Do not reopen an assignment while its prior process is still unwinding.
         // Leave the command unhandled; the next poll will apply it after that task exits.
-        if (command.action === "resolve" && activeTasks.has(issue.number)) continue;
+        if ((command.action === "resolve" || command.action === "accept") && activeTasks.has(issue.number)) continue;
         if (command.action === "reject") {
           // Serialize rejection with mutation execution and durable step checkpoints.
           // A rejection cannot race a side effect or be overwritten by its checkpoint.
@@ -757,7 +757,7 @@ async function processIssue(issue: any): Promise<void> {
         await withMutationLock(async () => {
           durable = await readAssignmentState(issue.number, task!) ?? durable;
           if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
-              durable!.state === "failed-awaiting-resolution") return;
+              durable!.state === "lead-engineer-accepted" || durable!.state === "failed-awaiting-resolution") return;
           durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
           await persistAssignmentState(issue, durable!);
         });
