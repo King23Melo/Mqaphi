@@ -14,7 +14,8 @@ export function parseGitNameOnlyResult(result: { stdout: string; stderr: string 
 
 /** Push only the commit explicitly shown in the local approval prompt to the named branch. */
 export function gitPushRefspec(branch: string, commitSha: string): string {
-  if (!branch || branch.startsWith("-") || branch.includes("..") || branch.includes("@{") ||
+  if (!branch || ["main", "master", "production"].includes(branch.toLowerCase()) ||
+      branch.startsWith("-") || branch.includes("..") || branch.includes("@{") ||
       branch.endsWith("/") || branch.endsWith(".") || branch.includes("//") ||
       /[\\\\ ~^:?*\\[\]]/.test(branch)) {
     throw new Error("Invalid Git push branch.");
