@@ -343,3 +343,49 @@ test("mutating side effect and checkpoint serialize against rejection", async ()
   assert.equal(durable.slotHeld, true);
 });
 
+test("checkpoint wins the mutation lane first, then rejection preserves its completed-step evidence", async () => {
+  const { MutationLock } = await import("./concurrency.js");
+  const lock = new MutationLock();
+  let durable = transitionAssignment(record("CHECKPOINT-FIRST"), {
+    state: "running", slotHeld: true, activeStepId: "write", nextStepIndex: 0
+  });
+  await lock.run(async () => {
+    durable = checkpointAssignmentStep(durable, "write", 1);
+  });
+  await lock.run(async () => {
+    durable = transitionAssignment(durable, {
+      state: "invalidated-dependency-review", slotHeld: true,
+      error: "Prerequisite rejected after checkpoint."
+    });
+  });
+  assert.equal(durable.state, "invalidated-dependency-review");
+  assert.equal(durable.nextStepIndex, 1);
+  assert.deepEqual(durable.completedStepIds, ["write"]);
+  assert.equal(durable.activeStepId, undefined);
+  assert.equal(countOccupiedSlots([durable]), 1);
+});
+
+test("rejection wins the mutation lane first and prevents a waiting mutation from starting", async () => {
+  const { MutationLock } = await import("./concurrency.js");
+  const lock = new MutationLock();
+  let durable = transitionAssignment(record("REJECT-FIRST"), {
+    state: "running", slotHeld: true, activeStepId: undefined, nextStepIndex: 0
+  });
+  let sideEffectStarted = false;
+  await lock.run(async () => {
+    durable = transitionAssignment(durable, {
+      state: "invalidated-dependency-review", slotHeld: true,
+      error: "Prerequisite rejected before mutation."
+    });
+  });
+  await lock.run(async () => {
+    if (durable.state !== "running") throw new Error("Assignment invalidated before mutation.");
+    sideEffectStarted = true;
+  }).catch(() => undefined);
+  assert.equal(sideEffectStarted, false);
+  assert.equal(durable.state, "invalidated-dependency-review");
+  assert.equal(durable.nextStepIndex, 0);
+  assert.deepEqual(durable.completedStepIds, []);
+  assert.equal(countOccupiedSlots([durable]), 1);
+});
+
