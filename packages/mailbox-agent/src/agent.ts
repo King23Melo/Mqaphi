@@ -225,19 +225,19 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
           ok: false,
           command: commandBody.slice(0, 700),
           error: message,
-          expectedSyntax: "/bridge reject <assignmentId> -- <reason>",
+          expectedSyntax: "/mqaphi reject <assignmentId> -- <reason> (legacy /bridge alias also accepted)",
           instruction: "Post a corrected command as a new issue comment. The original command was not applied."
         });
         handledLeadCommands.add(comment.id);
         continue;
       }
       if (!command) {
-        if (commandBody.startsWith("/bridge")) {
+        if (/^\\/(?:mqaphi|bridge)\\b/i.test(commandBody)) {
           await postComment(issue.number, `bridge-command-error:${comment.id}`, {
             ok: false,
             command: commandBody.slice(0, 700),
-            error: "Unrecognized Bridge command or invalid syntax.",
-            expectedSyntax: "/bridge accept <assignmentId> | /bridge reject <assignmentId> -- <reason> | /bridge resolve <assignmentId> resume|cancel",
+            error: "Unrecognized Mqaphi command or invalid syntax.",
+            expectedSyntax: "/mqaphi accept <assignmentId> | /mqaphi reject <assignmentId> -- <reason> | /mqaphi resolve <assignmentId> resume|cancel (legacy /bridge alias also accepted)",
             instruction: "Post a corrected command as a new issue comment. The original command was not applied."
           });
           handledLeadCommands.add(comment.id);
