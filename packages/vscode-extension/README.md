@@ -18,7 +18,9 @@ This is a private user build, not a Marketplace publication.
 3. Supply a fine-grained GitHub token restricted to the configured mailbox repository. Grant Issues read/write and Metadata read-only. The token is stored in VS Code SecretStorage; it is not written to workspace files.
 4. Connecting starts the mailbox agent automatically.
 5. On later VS Code activations, Mqaphi automatically starts polling when a workspace is open and the stored token is available. If VS Code starts without a workspace, opening a folder triggers the startup check.
-6. Set `theBridge.allowedGitRemote` to the exact origin URL only when task-scoped feature-branch pushes are required. An empty value disables pushes.
+6. Set `theBridge.allowedGitRemote` to the exact origin URL only when task-scoped feature-branch pushes are required. An empty value disables pushes. Pushes use the machine's existing local Git credentials; the mailbox token does not grant repository Contents or Actions access.
+
+The mailbox token is only for reading and writing issues in the configured mailbox repository. Grant Issues read/write and Metadata read-only; no Contents or Actions permission is needed. Authenticate local Git separately for any project remote that Mqaphi is explicitly allowed to push to.
 
 The default mailbox is `King23Melo/chatgpt-vscode-bridge`, and the default authorized task author is `King23Melo`. These can be changed in VS Code settings.
 
