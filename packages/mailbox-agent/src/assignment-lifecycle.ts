@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { invalidateDependents, validateDependencyGraph, type AssignmentState } from "./assignment-scheduler.js";
 
 export interface DurableAssignment {
@@ -15,6 +16,8 @@ export interface DurableAssignment {
   slotHeld?: boolean;
   failedStepId?: string | undefined;
   activeStepId?: string | undefined;
+  /** SHA-256 of the immutable task envelope used to create this assignment. */
+  planSha256?: string;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
 }
@@ -44,15 +47,35 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
   if (record.schemaVersion !== 1 || !/^[A-Za-z0-9._-]{1,80}$/.test(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
       !/^[A-Za-z0-9._-]{1,80}$/.test(record.taskId) || !Array.isArray(record.dependsOn) ||
-      !Array.isArray(record.completedStepIds) || (record.activeStepId !== undefined && !/^[A-Za-z0-9._-]{1,80}$/.test(record.activeStepId)) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      !Array.isArray(record.completedStepIds) || (record.activeStepId !== undefined && !/^[A-Za-z0-9._-]{1,80}$/.test(record.activeStepId)) ||
+      (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) || !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       Number.isNaN(Date.parse(record.updatedAt))) throw new Error("Durable assignment record failed schema validation.");
   return record;
 }
 
-export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[] }): DurableAssignment {
+export function assignmentPlanFingerprint(task: { taskId: string; operation: string; args: Record<string, unknown> }): string {
+  // Hash the complete validated envelope. A changed objective, guideline, operation,
+  // argument, or step order must never inherit an earlier durable checkpoint.
+  return createHash("sha256").update(JSON.stringify(task)).digest("hex");
+}
+
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string }): DurableAssignment {
   return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
+}
+
+/** Bind an old, untouched queued record to its first observed immutable plan. */
+export function bindAssignmentPlan(record: DurableAssignment, planSha256: string): DurableAssignment {
+  if (!/^[a-f0-9]{64}$/.test(planSha256)) throw new Error("Invalid assignment plan fingerprint.");
+  if (record.planSha256 !== undefined) {
+    if (record.planSha256 !== planSha256) throw new Error("Assignment plan changed after its durable record was created; refusing to reuse its checkpoint.");
+    return record;
+  }
+  if (record.state !== "queued" || record.nextStepIndex !== 0 || record.completedStepIds.length !== 0 || record.activeStepId !== undefined) {
+    throw new Error("Legacy assignment has no plan fingerprint and has progressed; refusing to resume it because its original plan cannot be verified. Create a new assignment.");
+  }
+  return transitionAssignment(record, { planSha256 });
 }
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
