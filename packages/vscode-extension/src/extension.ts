@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
 
 const execFileAsync = promisify(execFile);
@@ -130,9 +131,9 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
   child.stdout?.on("data", chunk => {
     if (agentProcess !== child) return;
     stdoutBuffer += chunk.toString();
-    const lines = stdoutBuffer.split(/\\r?\\n/);
-    stdoutBuffer = lines.pop() ?? "";
-    for (const line of lines) if (line.trim()) handleAgentMessage(line);
+    const parsed = splitCompleteLines(stdoutBuffer);
+    stdoutBuffer = parsed.remainder;
+    for (const line of parsed.lines) if (line.trim()) handleAgentMessage(line);
   });
   child.stderr?.on("data", chunk => {
     if (agentProcess === child) output.appendLine(chunk.toString().trimEnd());
