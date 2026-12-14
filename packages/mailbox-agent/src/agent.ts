@@ -421,9 +421,6 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      // Persist the exact in-flight step immediately before any operation can have side effects.
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
-      await persistAssignmentState(issue, durable);
       let result: unknown;
       if (isMutating(childTask.operation)) {
         const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
@@ -435,8 +432,13 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
           `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
         await assertAssignmentNotInvalidated(issue, task);
+        // Persist after approval, immediately before entering the side-effect boundary.
+        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+        await persistAssignmentState(issue, durable);
         result = await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
       } else {
+        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+        await persistAssignmentState(issue, durable);
         result = await execute(issue.number, childTask);
       }
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
