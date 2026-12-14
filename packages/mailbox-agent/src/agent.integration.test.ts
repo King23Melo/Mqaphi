@@ -73,12 +73,14 @@ class AgentHarness {
       json(response, 200, this.issues); return;
     }
     const issueMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)$`));
-    if (issueMatch && request.method === "PATCH") {
+    if (issueMatch && (request.method === "GET" || request.method === "PATCH")) {
       const number = Number(issueMatch[1]);
-      const update = await readBody(request);
       const issue = this.issues.find(item => item.number === number);
-      if (issue && Array.isArray(update.labels)) issue.labels = update.labels.map((name: string) => ({ name }));
-      json(response, 200, issue ?? {}); return;
+      if (request.method === "PATCH") {
+        const update = await readBody(request);
+        if (issue && Array.isArray(update.labels)) issue.labels = update.labels.map((name: string) => ({ name }));
+      }
+      json(response, issue ? 200 : 404, issue ?? { message: "Issue not found" }); return;
     }
     const commentsMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)/comments$`));
     if (commentsMatch) {
