@@ -648,14 +648,18 @@ async function processIssue(issue: any): Promise<void> {
       return await execute(issue.number, task!);
     };
     const result: unknown = await executeTask();
-    const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
+    let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
       durable = await readAssignmentState(issue.number, task) ?? durable;
-      if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
+      if (durable.state === "running") {
         durable = transitionAssignment(durable, assignmentFailed
           ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
           : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task.args.steps as unknown[]).length });
         await persistAssignmentState(issue, durable);
+      } else {
+        // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
+        // never convert it into agent success after the executor returns.
+        assignmentFailed = true;
       }
     }
     await postComment(issue.number, `bridge-result:${task.taskId}`, {
