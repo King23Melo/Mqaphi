@@ -186,6 +186,16 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
   assert.equal(checkpointed.nextStepIndex, 1);
   assert.deepEqual(checkpointed.completedStepIds, ["write-file"]);
   assert.equal(countOccupiedSlots([checkpointed]), 1);
+
+  const integrityFailure = transitionAssignment(running, {
+    state: "failed-awaiting-resolution", slotHeld: true,
+    error: "Assignment integrity failure: task envelope changed."
+  });
+  const failureCheckpoint = checkpointAssignmentStep(integrityFailure, "write-file", 1);
+  assert.equal(failureCheckpoint.state, "failed-awaiting-resolution");
+  assert.equal(failureCheckpoint.slotHeld, true);
+  assert.equal(failureCheckpoint.nextStepIndex, 1);
+  assert.deepEqual(failureCheckpoint.completedStepIds, ["write-file"]);
 });
 
 test("integrity drift holds executable assignments and sends completed assignments to review", () => {
