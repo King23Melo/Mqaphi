@@ -477,7 +477,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         `Push exact commit ${approvalTarget.commitSha} from local branch ${approvalTarget.branch} to ${displayGitRemote(approvalTarget.remote)}. Force push is not used.`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
       const refspec = gitPushRefspec(approvalTarget.branch, approvalTarget.commitSha);
-      return { output: await runGit(["push", approvalTarget.remote, refspec], 5 * 60_000) };
+      return { output: await runGit(["push", "--", approvalTarget.remote, refspec], 5 * 60_000) };
     }
     default:
       throw new Error("Unsupported Bridge operation.");
