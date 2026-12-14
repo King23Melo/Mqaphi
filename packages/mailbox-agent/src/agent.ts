@@ -439,7 +439,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const remote = (await runGit(["remote", "get-url", "origin"])).trim();
       if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
       const branch = (await runGit(["branch", "--show-current"])).trim();
-      if (!branch || branch === "main" || branch === "master" || branch === "production") throw new Error("Push from protected branch is blocked.");
+      if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) throw new Error("Push from protected branch is blocked.");
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
       return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
