@@ -5,7 +5,7 @@ export interface AssignmentDecision { id: string; eligible: boolean; reason: str
 // Work is eligible only after every prerequisite has been explicitly accepted by the Lead Engineer.
 const SUCCESS = new Set<AssignmentState>(["lead-engineer-accepted"]);
 
-export function validateDependencyGraph(records: readonly AssignmentRecord[]): void {
+export function validateDependencyGraph(records: readonly AssignmentRecord[], options: { allowMissingDependencies?: boolean } = {}): void {
   const byId = new Map<string, AssignmentRecord>();
   for (const record of records) {
     if (!/^[A-Za-z0-9._-]{1,80}$/.test(record.id)) throw new Error(`Invalid assignment ID: ${record.id}`);
@@ -16,7 +16,7 @@ export function validateDependencyGraph(records: readonly AssignmentRecord[]): v
     const seen = new Set<string>();
     for (const dependency of record.dependsOn) {
       if (dependency === record.id) throw new Error(`Assignment ${record.id} cannot depend on itself.`);
-      if (!byId.has(dependency)) throw new Error(`Assignment ${record.id} has unknown dependency ${dependency}.`);
+      if (!byId.has(dependency) && !options.allowMissingDependencies) throw new Error(`Assignment ${record.id} has unknown dependency ${dependency}.`);
       if (seen.has(dependency)) throw new Error(`Assignment ${record.id} repeats dependency ${dependency}.`);
       seen.add(dependency);
     }
@@ -36,14 +36,19 @@ export function evaluateAssignment(record: AssignmentRecord, all: readonly Assig
   if (record.state === "failed-awaiting-resolution") return { id: record.id, eligible: false, reason: "Assignment failure requires Lead Engineer resolution; its slot remains blocked.", blockedBy: [] };
   if (record.state === "invalidated-dependency-review") return { id: record.id, eligible: false, reason: "Lead Engineer dependency review is required before this assignment can resume.", blockedBy: [] };
   if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") return { id: record.id, eligible: false, reason: `Assignment is in state ${record.state}.`, blockedBy: [] };
-  const blockedBy = record.dependsOn.filter(id => !SUCCESS.has(byId.get(id)!.state));
+  const blockedBy = record.dependsOn.filter(id => {
+    const prerequisite = byId.get(id);
+    return !prerequisite || !SUCCESS.has(prerequisite.state);
+  });
   return blockedBy.length
-    ? { id: record.id, eligible: false, reason: "Every prerequisite must be Lead Engineer accepted before dependent work can start.", blockedBy }
+    ? { id: record.id, eligible: false, reason: "Every prerequisite must exist and be Lead Engineer accepted before dependent work can start.", blockedBy }
     : { id: record.id, eligible: true, reason: "All prerequisites are Lead Engineer accepted.", blockedBy: [] };
 }
 export function selectEligibleAssignments(records: readonly AssignmentRecord[], availableSlots: number): AssignmentRecord[] {
   if (!Number.isInteger(availableSlots) || availableSlots < 0 || availableSlots > 3) throw new Error("Available assignment slots must be an integer from 0 to 3.");
-  validateDependencyGraph(records);
+  // A missing prerequisite is a local governance block, not a reason to stop
+  // polling or scheduling unrelated assignments.
+  validateDependencyGraph(records, { allowMissingDependencies: true });
   const selected: AssignmentRecord[] = [];
   for (const record of records) {
     if (selected.length >= availableSlots) break;
@@ -52,7 +57,7 @@ export function selectEligibleAssignments(records: readonly AssignmentRecord[], 
   return selected;
 }
 export function invalidateDependents(records: readonly AssignmentRecord[], rejectedId: string): AssignmentRecord[] {
-  validateDependencyGraph(records);
+  validateDependencyGraph(records, { allowMissingDependencies: true });
   if (!records.some(record => record.id === rejectedId)) throw new Error(`Unknown rejected assignment ${rejectedId}.`);
   const invalidated = new Set([rejectedId]);
   let changed = true;
