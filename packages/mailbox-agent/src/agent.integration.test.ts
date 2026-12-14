@@ -154,7 +154,7 @@ class AgentHarness {
         if (envelope.operation !== "assignment.execute") continue;
         envelope.args.expectedWorkspaceRoot = workspace;
         envelope.args.assignmentRevision = 1;
-        issue.body = marker + "\\n" + JSON.stringify(envelope);
+        issue.body = marker + "\n" + JSON.stringify(envelope);
         const fingerprint = assignmentPlanFingerprint(envelope);
         for (const comment of this.comments.get(issue.number) ?? []) {
           const stateMarker = "<!-- bridge-assignment-state:v1 -->";
@@ -164,7 +164,7 @@ class AgentHarness {
           record.planSha256 = fingerprint;
           record.expectedWorkspaceRoot = workspace;
           record.envelopeRevision = 1;
-          comment.body = stateMarker + "\\n" + JSON.stringify(record);
+          comment.body = stateMarker + "\n" + JSON.stringify(record);
         }
       } catch (error) {
         throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
@@ -799,7 +799,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
       id: "create-scoped-file",
       instruction: "Create the file explicitly named in this assignment",
       operation: "workspace.create",
-      args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\\n" }
+      args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\n" }
     }]
   };
   const issue = makeIssue(707, taskBody("autonomy-task", "assignment.execute", args));
@@ -820,7 +820,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
       "routine assignment-scoped file creation must not request a separate approval");
     const fs = await import("node:fs/promises");
     assert.equal(await fs.readFile(path.join(workspace, "mqaphi-scoped-work.txt"), "utf8"),
-      "Created under task-scoped authorization.\\n");
+      "Created under task-scoped authorization.\n");
     const states = commentBodies(harness, 707)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
