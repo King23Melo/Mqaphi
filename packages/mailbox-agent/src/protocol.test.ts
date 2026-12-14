@@ -73,3 +73,60 @@ test("accepts workspace.restore only with the explicit backup ID argument envelo
   const body = envelope({ schemaVersion: 1, taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
   assert.deepEqual(parseTask(body), { taskId: "restore-001", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } });
 });
+
+
+test("assignment preflight rejects a malformed later step before any earlier mutation can start", () => {
+  const args = {
+    objective: "Apply a two-step change safely",
+    guidelines: ["Validate the complete assignment before execution."],
+    steps: [
+      { id: "create-first", instruction: "Create the first file.", operation: "workspace.create", args: { path: "src/first.ts", content: "export const first = true;" } },
+      { id: "write-second", instruction: "Update the second file.", operation: "workspace.write", args: { path: "src/second.ts", content: "export const second = true;" } }
+    ]
+  };
+  let mutationCount = 0;
+  const executeAfterPreflight = () => {
+    const task = parseTask(envelope({ schemaVersion: 1, taskId: "preflight-late-invalid", operation: "assignment.execute", args }));
+    for (const step of task.args.steps as Array<{ operation: string }>) {
+      if (step.operation === "workspace.create" || step.operation === "workspace.write") mutationCount++;
+    }
+  };
+  assert.throws(executeAfterPreflight, /expectedSha256 must be a 64-character/);
+  assert.equal(mutationCount, 0);
+});
+
+test("assignment preflight validates operation-specific arguments for every supported step", () => {
+  const base = { objective: "Validate all steps", guidelines: ["Do not mutate until preflight succeeds."] };
+  const validSteps = [
+    { id: "status", instruction: "Check status.", operation: "workspace.status", args: {} },
+    { id: "list", instruction: "List source.", operation: "workspace.list", args: { directory: "src" } },
+    { id: "read", instruction: "Read source.", operation: "workspace.read", args: { path: "src/index.ts", startLine: 1, maxLines: 50 } },
+    { id: "search", instruction: "Search source.", operation: "workspace.search", args: { query: "TODO" } },
+    { id: "validate", instruction: "Run tests.", operation: "workspace.validate", args: { script: "test" } },
+    { id: "create", instruction: "Create source.", operation: "workspace.create", args: { path: "src/new.ts", content: "" } },
+    { id: "write", instruction: "Write source.", operation: "workspace.write", args: { path: "src/existing.ts", content: "new", expectedSha256: "a".repeat(64) } },
+    { id: "restore", instruction: "Restore backup.", operation: "workspace.restore", args: { backupId: "c9daff35-2746-43d3-a3cc-0e8a3e12df7f" } },
+    { id: "diff", instruction: "Review diff.", operation: "git.diff", args: {} },
+    { id: "branch", instruction: "Create branch.", operation: "git.create_branch", args: { name: "work/preflight" } },
+    { id: "commit", instruction: "Commit source.", operation: "git.commit", args: { paths: ["src/index.ts"], message: "Update source" } },
+    { id: "push", instruction: "Push branch.", operation: "git.push", args: {} }
+  ];
+  assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "preflight-all-valid", operation: "assignment.execute", args: { ...base, steps: validSteps } })).operation, "assignment.execute");
+});
+
+test("assignment preflight rejects unsafe paths and invalid operation arguments in later steps", () => {
+  const base = { objective: "Reject unsafe late steps", guidelines: ["Preflight all steps."] };
+  const invalidCases = [
+    { operation: "workspace.read", args: { path: "../outside.txt" }, expected: /Path traversal/ },
+    { operation: "workspace.validate", args: { script: "deploy" }, expected: /script must be one of/ },
+    { operation: "git.create_branch", args: { name: "-unsafe" }, expected: /Invalid branch name/ },
+    { operation: "git.commit", args: { paths: [".env"], message: "Commit secret" }, expected: /Protected or sensitive/ }
+  ];
+  for (const [index, item] of invalidCases.entries()) {
+    const steps = [
+      { id: "safe-first", instruction: "Would mutate first.", operation: "workspace.create", args: { path: "src/first.ts", content: "safe" } },
+      { id: `invalid-${index}`, instruction: "Invalid later operation.", operation: item.operation, args: item.args }
+    ];
+    assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: `preflight-invalid-${index}`, operation: "assignment.execute", args: { ...base, steps } })), item.expected);
+  }
+});

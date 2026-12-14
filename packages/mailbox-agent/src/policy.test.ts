@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir, link } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -12,6 +12,15 @@ test("workspace paths reject traversal and secret locations", () => {
   assert.throws(() => assertSafeRelativePath(".ssh/id_rsa"));
   assert.throws(() => assertSafeRelativePath("certs/server.pem"));
   assert.doesNotThrow(() => assertSafeRelativePath("src/index.ts"));
+  if (process.platform === "win32") {
+    assert.throws(() => assertSafeRelativePath("file.txt:secret-stream"), /alternate-stream/);
+    assert.throws(() => assertSafeRelativePath("trailing-dot."), /trailing-dot/);
+    assert.throws(() => assertSafeRelativePath("CON.txt"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("CONIN$"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("COM¹.log"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("LPT³"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("trailing-space "), /trailing-dot/);
+  }
 });
 
 test("read returns exact SHA-256 and content", async () => {
@@ -23,6 +32,20 @@ test("read returns exact SHA-256 and content", async () => {
     assert.equal(result.sha256, createHash("sha256").update("sample").digest("hex"));
     assert.equal(result.path, "sample.txt");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("workspace reads reject hard links that can alias files outside the workspace", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-outside-"));
+  try {
+    const secret = path.join(outside, "external-secret.txt");
+    await writeFile(secret, "external content");
+    await link(secret, path.join(root, "linked.txt"));
+    await assert.rejects(readWorkspaceFile(root, "linked.txt"), /Hard-linked files are not supported/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("workspace reads and replacement reject invalid UTF-8", async () => {
@@ -344,3 +367,164 @@ test("restore rejects backup metadata changed after the approval snapshot was pr
     await rm(audit, { recursive: true, force: true });
   }
 });
+
+
+test("assignment workspace preflight rejects a stale later write before an earlier create mutates", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-stale-"));
+  try {
+    await writeFile(path.join(root, "existing.txt"), "original");
+    const steps = [
+      { id: "create-first", operation: "workspace.create", args: { path: "new-file.txt", content: "new" } },
+      { id: "write-second", operation: "workspace.write", args: {
+        path: "existing.txt", content: "updated", expectedSha256: createHash("sha256").update("stale").digest("hex")
+      } }
+    ];
+    await assert.rejects(preflightAssignmentWorkspace(root, steps), /expected SHA-256 does not match/);
+    await assert.rejects(readFile(path.join(root, "new-file.txt")), { code: "ENOENT" });
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "original");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("assignment workspace preflight rejects existing create targets and duplicate mutation targets", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-targets-"));
+  try {
+    await writeFile(path.join(root, "existing.txt"), "original");
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "create-existing", operation: "workspace.create", args: { path: "existing.txt", content: "overwrite" } }
+    ]), /target already exists/);
+
+    const digest = createHash("sha256").update("original").digest("hex");
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "write-first", operation: "workspace.write", args: { path: "existing.txt", content: "first", expectedSha256: digest } },
+      { id: "write-again", operation: "workspace.write", args: { path: "existing.txt", content: "second", expectedSha256: digest } }
+    ]), /already scheduled for mutation/);
+    assert.equal(await readFile(path.join(root, "existing.txt"), "utf8"), "original");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("assignment workspace preflight accepts distinct valid file targets", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-valid-"));
+  try {
+    await writeFile(path.join(root, "one.txt"), "one");
+    await writeFile(path.join(root, "two.txt"), "two");
+    await preflightAssignmentWorkspace(root, [
+      { id: "write-one", operation: "workspace.write", args: {
+        path: "one.txt", content: "ONE", expectedSha256: createHash("sha256").update("one").digest("hex")
+      } },
+      { id: "write-two", operation: "workspace.write", args: {
+        path: "two.txt", content: "TWO", expectedSha256: createHash("sha256").update("two").digest("hex")
+      } }
+    ]);
+    assert.equal(await readFile(path.join(root, "one.txt"), "utf8"), "one");
+    assert.equal(await readFile(path.join(root, "two.txt"), "utf8"), "two");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test("replacement rolls back the target when audit persistence fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-audit-rollback-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-replace-audit-root-"));
+  const old = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "target.txt");
+    await writeFile(file, "original");
+    // Make the audit destination a directory so the append fails after the
+    // replacement has been atomically written and its backup has been stored.
+    await mkdir(path.join(audit, "TheBridge", "audit.jsonl"), { recursive: true });
+    const digest = createHash("sha256").update("original").digest("hex");
+    await assert.rejects(
+      replaceWorkspaceFile(root, "target.txt", "replacement", digest),
+      /Replacement did not commit because audit persistence failed/
+    );
+    assert.equal(await readFile(file, "utf8"), "original");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+  }
+});
+
+
+test("assignment preflight validates commit paths against earlier planned creates", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-assignment-preflight-commit-"));
+  try {
+    await mkdir(path.join(root, "src"));
+    await preflightAssignmentWorkspace(root, [
+      { id: "create-source", operation: "workspace.create", args: { path: "src/new.ts", content: "export const value = 1;" } },
+      { id: "commit-source", operation: "git.commit", args: { paths: ["src/new.ts"], message: "Add new source" } }
+    ]);
+    await assert.rejects(preflightAssignmentWorkspace(root, [
+      { id: "commit-before-create", operation: "git.commit", args: { paths: ["src/later.ts"], message: "Commit future file" } },
+      { id: "create-later", operation: "workspace.create", args: { path: "src/later.ts", content: "export {};" } }
+    ]), /ENOENT|no such file|cannot find/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("backup inspection rejects symlink substitutions for metadata and backup bytes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-root-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-audit-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-link-outside-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupDir = path.join(audit, "TheBridge", "backups");
+    const backupPath = path.join(backupDir, created.backupId + ".bak");
+    const metadataPath = path.join(backupDir, created.backupId + ".json");
+
+    const externalBackup = path.join(outside, "matching-backup.txt");
+    await writeFile(externalBackup, "original");
+    await rm(backupPath);
+    await symlink(externalBackup, backupPath);
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /regular, non-symlink|Unknown backup ID/);
+
+    await rm(backupPath);
+    await writeFile(backupPath, "original");
+    const externalMetadata = path.join(outside, "metadata.json");
+    await writeFile(externalMetadata, await readFile(metadataPath));
+    await rm(metadataPath);
+    await symlink(externalMetadata, metadataPath);
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /regular, non-symlink|Unknown backup ID/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("backup inspection rejects redirected backup storage directories", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-root-"));
+  const audit = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-audit-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-backup-dir-outside-"));
+  const old = process.env.LOCALAPPDATA; process.env.LOCALAPPDATA = audit;
+  try {
+    const file = path.join(root, "sample.txt");
+    await writeFile(file, "original");
+    const hash = createHash("sha256").update("original").digest("hex");
+    const created = await replaceWorkspaceFile(root, "sample.txt", "current", hash);
+    const backupDir = path.join(audit, "TheBridge", "backups");
+    await rm(backupDir, { recursive: true, force: true });
+    await symlink(outside, backupDir, process.platform === "win32" ? "junction" : "dir");
+    await assert.rejects(inspectWorkspaceBackup(root, created.backupId), /linked or redirected directory/);
+    assert.equal(await readFile(file, "utf8"), "current");
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(audit, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+

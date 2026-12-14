@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, realpath, rename, rm, stat, writeFile, unlink } from "node:fs/promises";
+import { mkdir, open, realpath, rename, rm, stat, lstat, writeFile, unlink } from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import path from "node:path";
 import os from "node:os";
@@ -28,10 +28,19 @@ const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const MAX_BACKUP_METADATA_BYTES = 64 * 1024;
 
 async function readBoundedFile(filePath: string, limit: number, label: string): Promise<Buffer> {
+  // Bind the read to the exact regular file observed during validation. This
+  // rejects symlink/hard-link substitutions and detects a path swap between
+  // lstat and open before any bytes are consumed.
+  const pathInfo = await lstat(filePath);
+  if (!pathInfo.isFile() || pathInfo.isSymbolicLink()) throw new Error(`${label} is not a regular, non-symlink file.`);
+  if (pathInfo.nlink > 1) throw new Error(`${label} is hard-linked; refusing an ambiguous filesystem alias.`);
   const handle = await open(filePath, "r");
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error(`${label} is not a regular file.`);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1 ||
+        info.dev !== pathInfo.dev || info.ino !== pathInfo.ino) {
+      throw new Error(`${label} changed identity or became linked while it was being opened.`);
+    }
     if (info.size > limit) throw new Error(`${label} exceeds the configured text-file limit.`);
     const chunks: Buffer[] = [];
     let total = 0;
@@ -61,6 +70,23 @@ function storageRoot(): string {
 }
 function backupRoot(): string { return path.join(storageRoot(), "backups"); }
 
+async function validatedBackupRoot(): Promise<string> {
+  const appRoot = storageRoot();
+  const backups = backupRoot();
+  await mkdir(backups, { recursive: true, mode: 0o700 });
+  // lstat is intentional: realpath follows junctions/symlinks and can return
+  // platform-specific canonical spellings (notably Windows extended paths).
+  // Reject a link at either Bridge-owned directory boundary without comparing
+  // those platform-specific path strings.
+  for (const directory of [appRoot, backups]) {
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup access.");
+    }
+  }
+  return backups;
+}
+
 async function createBackup(root: string, relativePath: string, bytes: Buffer): Promise<{ backupId: string; sha256: string }> {
   const canonicalRoot = await realpath(root);
   const backupId = randomUUID();
@@ -71,17 +97,33 @@ async function createBackup(root: string, relativePath: string, bytes: Buffer): 
     sha256: digest, createdAt: createdAt.toISOString(),
     expiresAt: new Date(createdAt.getTime() + BACKUP_TTL_MS).toISOString()
   };
-  await mkdir(backupRoot(), { recursive: true });
-  await writeFile(path.join(backupRoot(), backupId + ".bak"), bytes, { flag: "wx", mode: 0o600 });
-  await writeFile(path.join(backupRoot(), backupId + ".json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
+  const directory = await validatedBackupRoot();
+  await writeFile(path.join(directory, backupId + ".bak"), bytes, { flag: "wx", mode: 0o600 });
+  await writeFile(path.join(directory, backupId + ".json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
   return { backupId, sha256: digest };
 }
 
 async function atomicWrite(target: string, bytes: Buffer): Promise<void> {
-  const temp = path.join(path.dirname(target), "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
+  const parentPath = path.dirname(target);
+  const parentInfo = await lstat(parentPath);
+  const canonicalParent = await realpath(parentPath);
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || canonicalParent !== parentPath) {
+    throw new Error("Workspace parent changed or is linked; refusing atomic replacement.");
+  }
+  const targetInfo = await lstat(target);
+  if (!targetInfo.isFile() || targetInfo.isSymbolicLink() || targetInfo.nlink > 1) {
+    throw new Error("Workspace target is not a regular, unlinked file; refusing atomic replacement.");
+  }
+  const temp = path.join(parentPath, "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
   try {
+    // Recheck the parent immediately before creating the sibling temporary file.
+    const parentAgain = await realpath(parentPath);
+    if (parentAgain !== canonicalParent) throw new Error("Workspace parent changed during atomic replacement.");
     await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
     await rename(temp, target);
+    if (await realpath(parentPath) !== canonicalParent) {
+      throw new Error("Workspace parent changed during atomic replacement; verify the target manually.");
+    }
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
@@ -94,6 +136,12 @@ export function assertSafeRelativePath(value: string): void {
   if (segments.some(s => s === "..")) throw new Error("Path traversal is not permitted.");
   for (const segment of segments) {
     const name = segment.toLowerCase();
+    if (process.platform === "win32" && (
+      segment.includes(":") || /[. ]$/.test(segment) ||
+      /^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i.test(segment)
+    )) {
+      throw new Error("Windows drive, alternate-stream, trailing-dot/space and reserved device paths are not permitted.");
+    }
     if (BLOCKED_DIRS.has(name) || BLOCKED_FILES.has(name) || name.startsWith(".env") ||
         name.endsWith(".pem") || name.endsWith(".key") || name.endsWith(".p12") || name.endsWith(".pfx")) {
       throw new Error("Protected or sensitive files and directories cannot be accessed.");
@@ -111,7 +159,11 @@ export async function resolveWorkspaceFile(root: string, relativePath: string): 
   const canonicalRel = path.relative(canonicalRoot, canonical);
   if (canonicalRel.startsWith("..") || path.isAbsolute(canonicalRel)) throw new Error("Symlink target escapes the configured workspace.");
   assertSafeRelativePath(canonicalRel);
-  if (!(await stat(canonical)).isFile()) throw new Error("Only regular files are supported.");
+  const info = await stat(canonical);
+  if (!info.isFile()) throw new Error("Only regular files are supported.");
+  // A hard link inside the workspace can alias the same inode as a file outside
+  // the workspace; realpath alone cannot reveal that boundary crossing.
+  if (info.nlink > 1) throw new Error("Hard-linked files are not supported because they may alias content outside the workspace.");
   return canonical;
 }
 
@@ -120,6 +172,99 @@ export async function readWorkspaceFile(root: string, relativePath: string) {
   const buffer = await readBoundedFile(absolute, maxTextFileBytes(), "Workspace file");
   assertUtf8Text(buffer, "Workspace file");
   return { path: relativePath, sha256: sha256(buffer), content: buffer.toString("utf8") };
+}
+
+/**
+ * Check every pending file mutation against the same workspace snapshot before
+ * an assignment begins changing files. Per-operation checks still run at the
+ * point of mutation to catch races after this preflight.
+ */
+export async function preflightAssignmentWorkspace(
+  root: string,
+  steps: readonly { id: string; operation: string; args: Record<string, unknown> }[]
+): Promise<void> {
+  const canonicalRoot = await realpath(root);
+  const claimedTargets = new Set<string>();
+  const plannedCreatedTargets = new Set<string>();
+  // Windows and the default macOS filesystem are commonly case-insensitive.
+  // Fold case on both to prevent aliases from bypassing duplicate-target preflight.
+  const targetKey = (target: string): string => process.platform === "win32"
+    ? target.toLowerCase()
+    : process.platform === "darwin" ? target.normalize("NFD").toLowerCase() : target;
+
+  const claimTarget = (target: string, stepId: string): void => {
+    const key = targetKey(target);
+    if (claimedTargets.has(key)) {
+      throw new Error(`Assignment step "${stepId}" targets a file already scheduled for mutation; each file may be mutated only once per assignment.`);
+    }
+    claimedTargets.add(key);
+  };
+
+  for (const step of steps) {
+    if (step.operation === "workspace.create") {
+      const relativePath = step.args.path;
+      if (typeof relativePath !== "string") throw new Error(`Assignment step "${step.id}" requires a create path.`);
+      assertSafeRelativePath(relativePath);
+      const candidate = path.resolve(canonicalRoot, relativePath);
+      const parentPath = path.dirname(candidate);
+      const parent = await realpath(parentPath);
+      const parentRel = path.relative(canonicalRoot, parent);
+      if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) throw new Error("Parent directory escapes the configured workspace.");
+      if (parentRel) assertSafeRelativePath(parentRel);
+      const target = path.join(parent, path.basename(candidate));
+      try {
+        await lstat(target);
+        throw new Error(`Assignment step "${step.id}" cannot create "${relativePath}" because the target already exists.`);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          // Missing target is the expected state for an exclusive create.
+        } else {
+          throw error;
+        }
+      }
+      const parentAgain = await realpath(parentPath);
+      if (parentAgain !== parent) throw new Error("Parent directory changed during assignment preflight.");
+      claimTarget(target, step.id);
+      plannedCreatedTargets.add(targetKey(target));
+      continue;
+    }
+
+    if (step.operation === "workspace.write") {
+      const relativePath = step.args.path;
+      const expectedSha256 = step.args.expectedSha256;
+      if (typeof relativePath !== "string" || typeof expectedSha256 !== "string") {
+        throw new Error(`Assignment step "${step.id}" has an incomplete write precondition.`);
+      }
+      const current = await readWorkspaceFile(canonicalRoot, relativePath);
+      if (current.sha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+        throw new Error(`Assignment step "${step.id}" expected SHA-256 does not match the current file "${relativePath}". No assignment files were changed.`);
+      }
+      claimTarget(await resolveWorkspaceFile(canonicalRoot, relativePath), step.id);
+      continue;
+    }
+
+    if (step.operation === "workspace.restore") {
+      const backupId = step.args.backupId;
+      if (typeof backupId !== "string") throw new Error(`Assignment step "${step.id}" requires a backup ID.`);
+      const inspected = await inspectWorkspaceBackup(canonicalRoot, backupId);
+      claimTarget(inspected.target, step.id);
+    }
+
+    if (step.operation === "git.commit") {
+      const paths = step.args.paths;
+      if (!Array.isArray(paths)) throw new Error(`Assignment step "${step.id}" requires a commit path list.`);
+      for (const relativePath of paths) {
+        if (typeof relativePath !== "string") throw new Error(`Assignment step "${step.id}" contains an invalid commit path.`);
+        assertSafeRelativePath(relativePath);
+        const candidate = path.resolve(canonicalRoot, relativePath);
+        const key = targetKey(candidate);
+        if (plannedCreatedTargets.has(key)) continue;
+        // Existing commit targets must resolve to safe regular files now. A path
+        // that will only be created by a later step is not ready at this point.
+        await resolveWorkspaceFile(canonicalRoot, relativePath);
+      }
+    }
+  }
 }
 
 export async function createWorkspaceFile(root: string, relativePath: string, content: string) {
@@ -174,19 +319,52 @@ export async function replaceWorkspaceFile(root: string, relativePath: string, c
   const previousSha256 = sha256(previous);
   if (previousSha256.toLowerCase() !== expectedSha256.toLowerCase()) throw new Error("File changed since it was read. Re-read and prepare a new change.");
   const backup = await createBackup(root, relativePath, previous);
+  // Recheck the optimistic precondition after backup creation and immediately
+  // before replacement so an external edit during backup preparation is not lost.
+  const latestBeforeWrite = await readBoundedFile(absolute, maxTextFileBytes(), "Existing file before replacement");
+  assertUtf8Text(latestBeforeWrite, "Existing file before replacement");
+  if (sha256(latestBeforeWrite) !== previousSha256) {
+    throw new Error(`File changed during replacement preparation. No replacement was applied. Safety backup retained: ${backup.backupId}.`);
+  }
   await atomicWrite(absolute, bytes);
   const newSha256 = sha256(bytes);
-  await mkdir(storageRoot(), { recursive: true });
-  await writeFile(path.join(storageRoot(), "audit.jsonl"),
-    JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId: backup.backupId }) + "\n",
-    { flag: "a", mode: 0o600 });
+  try {
+    await mkdir(storageRoot(), { recursive: true });
+    await writeFile(path.join(storageRoot(), "audit.jsonl"),
+      JSON.stringify({ at: new Date().toISOString(), action: "replace_file", path: relativePath, previousSha256, newSha256, backupId: backup.backupId }) + "\n",
+      { flag: "a", mode: 0o600 });
+  } catch (failure) {
+    // A replacement is not committed until its audit record is durable. Roll
+    // back only if the target still contains the exact bytes written here.
+    try {
+      const latest = await readBoundedFile(absolute, maxTextFileBytes(), "Replaced file during rollback");
+      assertUtf8Text(latest, "Replaced file during rollback");
+      if (sha256(latest) !== newSha256) {
+        throw new Error("Target changed after replacement; refusing to overwrite the newer content during rollback.");
+      }
+      await atomicWrite(absolute, previous);
+      const rolledBack = await readBoundedFile(absolute, maxTextFileBytes(), "Rolled-back file");
+      assertUtf8Text(rolledBack, "Rolled-back file");
+      const rollbackSha256 = sha256(rolledBack);
+      if (rollbackSha256 !== previousSha256) throw new Error("Rollback hash verification failed.");
+      throw new Error(
+        `Replacement did not commit because audit persistence failed; the original target was atomically restored and verified (SHA-256 ${rollbackSha256}). Backup retained: ${backup.backupId}. Cause: ${failure instanceof Error ? failure.message : "unknown failure"}`
+      );
+    } catch (rollbackFailure) {
+      if (rollbackFailure instanceof Error && rollbackFailure.message.startsWith("Replacement did not commit")) throw rollbackFailure;
+      throw new Error(
+        `CRITICAL: replacement audit failed and rollback could not be verified. Target may require manual recovery. Backup ID: ${backup.backupId}. Original SHA-256: ${previousSha256}. Replacement error: ${failure instanceof Error ? failure.message : "unknown"}; rollback error: ${rollbackFailure instanceof Error ? rollbackFailure.message : "unknown"}`
+      );
+    }
+  }
   return { path: relativePath, previousSha256, newSha256, backupId: backup.backupId };
 }
 
 export async function inspectWorkspaceBackup(root: string, backupId: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(backupId)) throw new Error("Invalid backup ID.");
   const canonicalRoot = await realpath(root);
-  const metaPath = path.join(backupRoot(), backupId + ".json");
+  const directory = await validatedBackupRoot();
+  const metaPath = path.join(directory, backupId + ".json");
   let metadata: BackupMetadata;
   try { const metadataBytes = await readBoundedFile(metaPath, MAX_BACKUP_METADATA_BYTES, "Backup metadata"); assertUtf8Text(metadataBytes, "Backup metadata"); metadata = JSON.parse(metadataBytes.toString("utf8")) as BackupMetadata; }
   catch { throw new Error("Unknown backup ID or backup metadata is unavailable."); }
@@ -204,7 +382,7 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   if (metadata.workspacePath !== canonicalRoot) throw new Error("Backup belongs to a different workspace.");
   assertSafeRelativePath(metadata.relativePath);
   const target = await resolveWorkspaceFile(canonicalRoot, metadata.relativePath);
-  const backupBytes = await readBoundedFile(path.join(backupRoot(), backupId + ".bak"), maxTextFileBytes(), "Backup");
+  const backupBytes = await readBoundedFile(path.join(directory, backupId + ".bak"), maxTextFileBytes(), "Backup");
   assertUtf8Text(backupBytes, "Backup");
   if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
   return { metadata, target, backupBytes };
@@ -247,6 +425,13 @@ export async function restoreWorkspaceBackup(root: string, backupId: string, app
     // The restore is not committed until both verification and audit persistence succeed.
     // Roll back to the exact pre-restore bytes preserved in the safety backup.
     try {
+      // Do not overwrite an external edit made after restoration. Roll back only
+      // while the target still contains the exact restored bytes from this operation.
+      const latestDuringRollback = await readBoundedFile(target, maxTextFileBytes(), "Restored file during rollback");
+      assertUtf8Text(latestDuringRollback, "Restored file during rollback");
+      if (sha256(latestDuringRollback) !== metadata.sha256) {
+        throw new Error("Target changed after restore; refusing to overwrite newer content during rollback.");
+      }
       await atomicWrite(target, current);
       const rolledBack = await readBoundedFile(target, maxTextFileBytes(), "Rolled-back file");
       assertUtf8Text(rolledBack, "Rolled-back file");

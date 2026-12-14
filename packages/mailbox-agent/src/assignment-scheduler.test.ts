@@ -53,6 +53,16 @@ test("unknown dependencies, self-dependencies, duplicate IDs and cycles are reje
   assert.throws(() => validateDependencyGraph([item("A", ["B"]), item("B", ["A"])]), /cycle detected/);
 });
 
+
+test("missing prerequisites block only the affected assignment and do not stop independent scheduling", () => {
+  const records = [item("ORPHAN", ["identity-that-no-longer-exists"]), item("INDEPENDENT")];
+  const decision = evaluateAssignment(records[0]!, records);
+  assert.equal(decision.eligible, false);
+  assert.deepEqual(decision.blockedBy, ["identity-that-no-longer-exists"]);
+  assert.match(decision.reason, /must exist/);
+  assert.deepEqual(selectEligibleAssignments(records, 1).map(record => record.id), ["INDEPENDENT"]);
+});
+
 test("agent success and Lead Engineer acceptance remain distinct lifecycle states", () => {
   const records = [item("A", [], "agent-succeeded-awaiting-review"), item("B", ["A"])];
   assert.equal(evaluateAssignment(records[1]!, records).eligible, false);

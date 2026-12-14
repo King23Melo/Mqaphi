@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
+import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry, runSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateAssignmentCollection, type DurableAssignment } from "./assignment-lifecycle.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 const API = "https://api.github.com";
@@ -92,12 +93,14 @@ const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   const all: any[] = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= 100; page++) {
     const batch = await github<any[]>(`/repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${page}`);
     all.push(...batch);
-    if (batch.length < 100) break;
+    if (batch.length < 100) return all;
   }
-  return all;
+  // Never reconstruct from a silently truncated history: the newest durable
+  // checkpoint or Lead Engineer command may be beyond the fetched range.
+  throw new Error(`Issue #${issueNumber} exceeds the 10,000-comment recovery limit; refusing to use potentially stale assignment state.`);
 }
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
@@ -111,37 +114,78 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = JSON.parse(stateJson) as DurableAssignment;
-      if (parsed.assignmentId === String(task.args.assignmentId ?? task.taskId) && (!latest || parsed.revision > latest.revision)) latest = parsed;
+      const parsed = validateDurableAssignment(JSON.parse(stateJson));
+      // Return the issue's existing record even if the current task envelope was edited.
+      // ensureAssignmentState will convert identity drift into a held failure.
+      if (!latest || parsed.revision > latest.revision) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
   return latest;
 }
 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
-  stateCache.set(record.assignmentId, record);
+  // The revisioned issue comment is the durable source of truth. Do not expose
+  // the new revision through the in-memory cache until GitHub confirms the write.
   await github(`/repos/${repo}/issues/${issue.number}/comments`, {
     method: "POST",
     body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}` })
   });
+  stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
     record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" ? "complete" :
     record.state === "invalidated-dependency-review" ? "invalidated" :
     record.state === "blocked" ? "blocked" : record.state === "cancelled" ? "complete" : "queued";
-  await updateLabels(issue, label === "queued" ? "blocked" : label);
+  try { await updateLabels(issue, label === "queued" ? "blocked" : label); }
+  catch (error) {
+    // Labels are a convenience view; the revisioned comment remains authoritative.
+    console.error(`Could not update lifecycle label for assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
+  }
 }
 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
+  // Serialize identity/fingerprint checks with execution checkpoints and Lead Engineer decisions.
+  return await withMutationLock(async () => {
   const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const dependsOn = Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [];
+  const planSha256 = assignmentPlanFingerprint(task);
   let record = await readAssignmentState(issue.number, task);
   if (!record) {
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId,
-      dependsOn: Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [] });
+    const labels = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : String(label.name ?? ""));
+    assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels);
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256 });
     await persistAssignmentState(issue, record);
+  } else {
+    if (record.assignmentId !== assignmentId || record.issueNumber !== issue.number || record.taskId !== task.taskId ||
+        JSON.stringify(record.dependsOn) !== JSON.stringify(dependsOn)) {
+      const reason = "Assignment identity or dependency metadata changed; refusing to reuse its durable state.";
+      const updated = markAssignmentIntegrityFailure(record, reason);
+      if (updated !== record) {
+        record = updated;
+        await persistAssignmentState(issue, record);
+      }
+      return record;
+    }
+    try {
+      const bound = bindAssignmentPlan(record, planSha256);
+      if (bound !== record) {
+        record = bound;
+        await persistAssignmentState(issue, record);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Assignment plan integrity check failed.";
+      // Executable work becomes a held failure; already completed work is
+      // moved to review without consuming a worker slot.
+      const updated = markAssignmentIntegrityFailure(record, reason);
+      if (updated !== record) {
+        record = updated;
+        await persistAssignmentState(issue, record);
+      }
+    }
   }
   stateCache.set(assignmentId, record);
   return record;
+  });
 }
 
 async function applyLeadEngineerCommands(issues: any[], records: DurableAssignment[]): Promise<DurableAssignment[]> {
@@ -185,22 +229,53 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
         handledLeadCommands.add(comment.id); continue;
       }
+      let rejectionPropagationPending = false;
       try {
-        let updated = applyLeadEngineerCommand(target, command, comment.user.login);
+        // Do not accept or reopen an assignment while its prior process is still unwinding.
+        // Leave the command unhandled; the next poll will apply it after that task exits.
+        if ((command.action === "resolve" || command.action === "accept") && activeTasks.has(issue.number)) continue;
         if (command.action === "reject") {
-          const affected = invalidateDurableDependents(records, command.assignmentId, comment.user.login, command.reason);
-          for (const item of affected) {
-            const original = byId.get(item.assignmentId);
-            if (original && item.revision > original.revision) {
-              const issueForItem = issues.find(x => x.number === item.issueNumber);
-              if (issueForItem) await persistAssignmentState(issueForItem, item);
-              byId.set(item.assignmentId, item);
+          // Serialize rejection with mutation execution and durable step checkpoints.
+          // A rejection cannot race a side effect or be overwritten by its checkpoint.
+          await withMutationLock(async () => {
+            const latestRecords: DurableAssignment[] = [];
+            for (const record of byId.values()) {
+              const issueForRecord = issues.find(x => x.number === record.issueNumber);
+              if (!issueForRecord) { latestRecords.push(record); continue; }
+              const latest = await readAssignmentState(record.issueNumber, parseTask(issueForRecord.body));
+              latestRecords.push(latest ?? record);
             }
-          }
-          updated = byId.get(command.assignmentId)!;
+            const latestTarget = latestRecords.find(record => record.assignmentId === command.assignmentId);
+            if (!latestTarget) throw new Error("Assignment durable state is unavailable.");
+            applyLeadEngineerCommand(latestTarget, command, comment.user.login);
+            const affected = invalidateDurableDependents(latestRecords, command.assignmentId, comment.user.login, command.reason);
+            const affectedIds = affected
+              .filter(item => item.state === "invalidated-dependency-review")
+              .map(item => item.assignmentId);
+            // Hold all affected assignments in memory before the first remote write.
+            // If persistence partially fails, active processes still stop before another step.
+            pendingInvalidations.hold(affectedIds);
+            rejectionPropagationPending = true;
+            for (const item of affected) {
+              const original = byId.get(item.assignmentId);
+              if (original && item.revision > original.revision) {
+                const issueForItem = issues.find(x => x.number === item.issueNumber);
+                if (issueForItem) await persistAssignmentState(issueForItem, item);
+                byId.set(item.assignmentId, item);
+              } else if (original && item.revision === original.revision) {
+                byId.set(item.assignmentId, item);
+              }
+            }
+            pendingInvalidations.release(affectedIds);
+            rejectionPropagationPending = false;
+          });
         } else {
-          await persistAssignmentState(issue, updated);
-          byId.set(command.assignmentId, updated);
+          await withMutationLock(async () => {
+            const latest = await readAssignmentState(issue.number, parseTask(issue.body)) ?? target;
+            const updated = applyLeadEngineerCommand(latest, command, comment.user.login);
+            await persistAssignmentState(issue, updated);
+            byId.set(command.assignmentId, updated);
+          });
           if (command.action === "resolve") {
             assignmentReleases.get(issue.number)?.();
             assignmentReleases.delete(issue.number);
@@ -209,8 +284,17 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         }
         handledLeadCommands.add(comment.id);
       } catch (error) {
-        console.error(`Lead Engineer command rejected on issue #${issue.number}: ${error instanceof Error ? error.message : "invalid transition"}`);
-        handledLeadCommands.add(comment.id);
+        const message = error instanceof Error ? error.message : "invalid transition";
+        console.error(`Lead Engineer command processing failed on issue #${issue.number}: ${message}`);
+        // A transient GitHub/network failure must not consume the command. In
+        // particular, rejection propagation may have persisted only part of
+        // its dependent chain; an idempotent replay completes the remaining writes.
+        const retryable = /GitHub API (?:408|429|5\d\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(message);
+        // Once a rejection has begun propagating, never consume its command on
+        // failure. The in-memory guard remains held and the next poll retries.
+        if (!(command.action === "reject" && rejectionPropagationPending) && !retryable) {
+          handledLeadCommands.add(comment.id);
+        }
       }
     }
   }
@@ -219,8 +303,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
 
 async function approval(issueNumber: number, taskId: string, action: string, details: string): Promise<boolean> {
   const approvalId = crypto.randomUUID();
-  process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 500) }) + "\n");
-  return await pendingApprovals.request(approvalId, 5 * 60_000);
+  // Register before notifying the extension so even an immediate response cannot
+  // arrive before the correlation ID is ready to resolve.
+  const decision = pendingApprovals.request(approvalId, 5 * 60_000);
+  process.stdout.write(JSON.stringify({ type: "approval_required", approvalId, issueNumber, taskId, action, details: details.slice(0, 3000) }) + "\n");
+  return await decision;
 }
 
 async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
@@ -233,7 +320,39 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
 }
 
-async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata) {
+type GitPushTarget = { branch: string; remote: string; commitSha: string };
+
+function displayGitRemote(remote: string): string {
+  try {
+    const parsed = new URL(remote);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return remote.replace(/\/\/[^/@]+@/, "//[credentials-redacted]@");
+  }
+}
+
+async function inspectGitPushTarget(): Promise<GitPushTarget> {
+  const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
+  if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
+  const remote = (await runGit(["remote", "get-url", "origin"])).trim();
+  validateGitPushRemote(remote);
+  if (remote !== expectedRemote) throw new Error("Origin does not exactly match the locally configured allowed repository.");
+  const branch = (await runGit(["branch", "--show-current"])).trim();
+  if (!branch || ["main", "master", "production"].includes(branch.toLowerCase())) {
+    throw new Error("Push from protected branch is blocked.");
+  }
+  await runGit(["check-ref-format", "--branch", branch]);
+  const commitSha = (await runGit(["rev-parse", "HEAD"])).trim();
+  // Validate the exact branch/commit pair before asking for approval.
+  gitPushRefspec(branch, commitSha);
+  return { branch, remote, commitSha };
+}
+
+async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget) {
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
@@ -340,14 +459,14 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       return await restoreWorkspaceBackup(workspace!, a.backupId, snapshot);
     }
     case "git.diff": {
-      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "--"]));
+      const nameResult = parseGitNameOnlyResult(await runGitResult(["diff", "--name-only", "-z", "--"]));
       const names = nameResult.files;
       const safeNames = names.filter(name => {
         try { assertSafeRelativePath(name); return true; } catch { return false; }
       });
       const chunks: string[] = [];
       for (const name of safeNames.slice(0, 100)) {
-        chunks.push(await runGit(["diff", "--no-ext-diff", "--", name]));
+        chunks.push(await runGit(gitDiffArguments(name)));
         if (chunks.join("\n").length > maxResultChars) break;
       }
       return { files: safeNames, diff: chunks.join("\n").slice(0, maxResultChars), omittedProtectedFiles: names.length - safeNames.length, diagnostics: nameResult.diagnostics };
@@ -367,29 +486,51 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       for (const p of paths as string[]) { assertSafeRelativePath(p); await resolveWorkspaceFile(workspace!, p); }
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Stage ${paths.length} selected paths and create commit: ${message}`);
       if (!approved) throw new Error("Local user denied or did not approve the commit.");
-      await runGit(["add", "--", ...(paths as string[])]);
+      await runGit(gitAddArguments(paths as string[]));
       return { output: await runGit(["commit", "-m", message]) };
     }
     case "git.push": {
-      const expectedRemote = process.env.BRIDGE_ALLOWED_GIT_REMOTE;
-      if (!expectedRemote) throw new Error("Git push is disabled until an allowed origin URL is configured locally.");
-      const remote = (await runGit(["remote", "get-url", "origin"])).trim();
-      if (remote.toLowerCase() !== expectedRemote.toLowerCase()) throw new Error("Origin does not match the locally configured allowed repository.");
-      const branch = (await runGit(["branch", "--show-current"])).trim();
-      if (!branch || branch === "main" || branch === "master" || branch === "production") throw new Error("Push from protected branch is blocked.");
-      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Push current branch ${branch} to origin (${remote}).`);
+      const approvalTarget = approvedGitPushTarget ?? await inspectGitPushTarget();
+      const currentTarget = await inspectGitPushTarget();
+      if (currentTarget.branch !== approvalTarget.branch ||
+          currentTarget.remote !== approvalTarget.remote ||
+          currentTarget.commitSha !== approvalTarget.commitSha) {
+        throw new Error("Git branch, origin or commit changed after approval; push was rejected. Review and approve the new target.");
+      }
+      const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation,
+        `Push exact commit ${approvalTarget.commitSha} from local branch ${approvalTarget.branch} to ${displayGitRemote(approvalTarget.remote)}. Force push is not used.`);
       if (!approved) throw new Error("Local user denied or did not approve the push.");
-      return { output: await runGit(["push", "--set-upstream", "origin", "HEAD"], 5 * 60_000) };
+      const refspec = gitPushRefspec(approvalTarget.branch, approvalTarget.commitSha);
+      const output = await runGit(["push", "--", approvalTarget.remote, refspec], 5 * 60_000);
+      // A credential-bearing remote URL must never be echoed into a GitHub issue result.
+      return { output: output.split(approvalTarget.remote).join(displayGitRemote(approvalTarget.remote)) };
     }
     default:
       throw new Error("Unsupported Bridge operation.");
   }
 }
 
+async function assertAssignmentEnvelopeUnchanged(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  const liveIssue = await github<any>(`/repos/${repo}/issues/${issue.number}`);
+  const liveTask = parseTask(liveIssue.body);
+  if (assignmentPlanFingerprint(liveTask) !== assignmentPlanFingerprint(task)) {
+    throw new Error("Assignment task envelope changed after polling; refusing to start or continue work from a stale approval.");
+  }
+}
+
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
+  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  if (pendingInvalidations.has(assignmentId)) {
+    throw new Error("A prerequisite rejection is being persisted; dependent execution is held at a safe step boundary.");
+  }
+  await assertAssignmentEnvelopeUnchanged(issue, task);
   const latest = await readAssignmentState(issue.number, task);
-  if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") {
-    throw new Error("Assignment was invalidated by Lead Engineer review; execution stopped at a safe step boundary.");
+  if (!latest) throw new Error("Assignment durable state is missing; refusing to execute without a checkpoint.");
+  if (latest.state !== "running") {
+    throw new Error(`Assignment is no longer executable (current state: ${latest.state}); execution stopped at a safe step boundary.`);
+  }
+  if (latest.planSha256 !== assignmentPlanFingerprint(task)) {
+    throw new Error("Assignment plan fingerprint changed; refusing to execute another step.");
   }
 }
 
@@ -399,7 +540,6 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
-  const pendingSteps = steps.slice(startIndex);
 
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
     status: "started", objective, guidelines, totalSteps: steps.length,
@@ -408,59 +548,92 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
 
   let failedStep: string | undefined;
   let failureMessage: string | undefined;
-  const failedIndex = await runSequentially(pendingSteps, async (step, offset) => {
-    const index = startIndex + offset;
-    await assertAssignmentNotInvalidated(issue, task);
-    await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
-      status: "started", step: index + 1, totalSteps: steps.length,
-      instruction: step.instruction, operation: step.operation
-    });
-    try {
+  const execution = await runCheckpointedSequentially(
+    steps,
+    startIndex,
+    async (step, index) => {
+      await assertAssignmentNotInvalidated(issue, task);
+      await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
+        status: "started", step: index + 1, totalSteps: steps.length,
+        instruction: step.instruction, operation: step.operation
+      });
       const childTask = {
         taskId: `${task.taskId}-${step.id}`.slice(0, 80),
         operation: step.operation,
         args: step.args
       } as ReturnType<typeof parseTask>;
-      let result: unknown;
       if (isMutating(childTask.operation)) {
         const restoreSnapshot = childTask.operation === "workspace.restore" && typeof childTask.args.backupId === "string"
           ? (await inspectWorkspaceBackup(workspace!, childTask.args.backupId)).metadata : undefined;
+        const gitPushTarget = childTask.operation === "git.push" ? await inspectGitPushTarget() : undefined;
         const detail = restoreSnapshot
           ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
-          : await approvalDetails(childTask);
+          : await approvalDetails(childTask, gitPushTarget);
         const approved = await approval(issue.number, childTask.taskId, childTask.operation,
           `Assignment step ${step.id}: ${step.instruction} ${detail} `);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        await assertAssignmentNotInvalidated(issue, task);
-        result = await withMutationLock(() => execute(issue.number, childTask, true, restoreSnapshot));
-      } else {
-        result = await execute(issue.number, childTask);
+        // Approval is obtained before taking the mutation lane. Re-check invalidation
+        // and persist the active-step boundary inside the lane so a queued rejection
+        // cannot slip between approval and the side effect.
+        return await withMutationLock(async () => {
+          await assertAssignmentNotInvalidated(issue, task);
+          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+          await persistAssignmentState(issue, durable);
+          return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget);
+        });
       }
+      // Even read-only steps persist their active boundary under the same short
+      // state lock, preventing a stale write from overwriting a concurrent rejection.
+      await withMutationLock(async () => {
+        await assertAssignmentNotInvalidated(issue, task);
+        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+        await persistAssignmentState(issue, durable);
+      });
+      return await execute(issue.number, childTask);
+    },
+    async (step, index, result) => {
       if (result && typeof result === "object" && "exitCode" in result && Number((result as { exitCode: unknown }).exitCode) !== 0) {
         throw new Error(`Validation step exited with code ${String((result as { exitCode: unknown }).exitCode)}.`);
       }
-      completed.push({ id: step.id, operation: step.operation, result });
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, nextStepIndex: index + 1, completedStepIds: [...durable.completedStepIds, step.id] });
-      await persistAssignmentState(issue, durable);
-      await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
+      await withMutationLock(async () => {
+        const latest = await readAssignmentState(issue.number, task);
+        if (latest) durable = latest;
+        const checkpointed = checkpointAssignmentStep(durable, step.id, index + 1);
+        // Advance the in-memory checkpoint only after durable persistence succeeds.
+        // The helper preserves invalidation if Lead Engineer rejection won the lock.
+        await persistAssignmentState(issue, checkpointed);
+        durable = checkpointed;
       });
-      return true;
-    } catch (error) {
+      completed.push({ id: step.id, operation: step.operation, result });
+      try {
+        await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
+          ok: true, step: index + 1, totalSteps: steps.length, operation: step.operation, result
+        });
+      } catch (error) {
+        // Progress comments are informational; the durable checkpoint is authoritative.
+        console.error(`Could not post success result for assignment step ${step.id}: ${error instanceof Error ? error.message : "unknown"}`);
+      }
+    },
+    async (step, index, error) => {
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
-      const latest = await readAssignmentState(issue.number, task);
-      if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
-      else {
-        durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, failedStepId: step.id, error: failureMessage.slice(0, 3000) });
-        await persistAssignmentState(issue, durable);
-      }
+      await withMutationLock(async () => {
+        const latest = await readAssignmentState(issue.number, task);
+        if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
+        else {
+          durable = transitionAssignment(durable, {
+            state: "failed-awaiting-resolution", slotHeld: true,
+            activeStepId: undefined, failedStepId: step.id, error: failureMessage!.slice(0, 3000)
+          });
+          await persistAssignmentState(issue, durable);
+        }
+      });
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
         ok: false, step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
-      return false;
     }
-  });
+  );
+  const failedIndex = execution.failedIndex;
   if (failedIndex >= 0) {
     return {
       status: "failed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
@@ -468,12 +641,18 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     };
   }
 
-  const report = {
-    status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
-    guidelinesApplied: guidelines, completed
-  };
-  await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
-  return report;
+  // Serialize the final lifecycle check and report with rejection propagation.
+  // Without holding the lock, rejection could land after the check but before the
+  // success report, producing a misleading completed report for invalidated work.
+  return await withMutationLock(async () => {
+    await assertAssignmentNotInvalidated(issue, task);
+    const report = {
+      status: "completed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
+      guidelinesApplied: guidelines, completed
+    };
+    await postComment(issue.number, `bridge-assignment-report:${task.taskId}`, report);
+    return report;
+  });
 }
 
 const maxConcurrentTasks = Math.min(5, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 5)));
@@ -482,20 +661,30 @@ const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
 const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
+const pendingInvalidations = new PendingInvalidations();
 
 function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" || operation === "workspace.restore" || operation.startsWith("git.");
+  return operation === "workspace.validate" || operation === "workspace.create" || operation === "workspace.write" ||
+    operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
-async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<string> {
+function approvalContentSummary(value: unknown): string {
+  const content = typeof value === "string" ? value : "";
+  const bytes = Buffer.from(content, "utf8");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const preview = content.slice(0, 1_000);
+  return `New content: ${bytes.byteLength} UTF-8 bytes; SHA-256 ${sha256}. Preview:\n${preview}${content.length > preview.length ? "\n[preview truncated]" : ""}`;
+}
+
+async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget?: GitPushTarget): Promise<string> {
   const a = task.args;
   switch (task.operation) {
     case "workspace.validate":
       return `Run npm run ${String(a.script)} in the selected workspace. Project scripts execute local code.`;
     case "workspace.create":
-      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten.`;
+      return `Create new workspace file ${String(a.path)}; existing files will never be overwritten. ${approvalContentSummary(a.content)}`;
     case "workspace.write":
-      return `Replace existing workspace file ${String(a.path)} after verifying its expected SHA-256.`;
+      return `Replace existing workspace file ${String(a.path)} only if its current SHA-256 is ${String(a.expectedSha256)}. ${approvalContentSummary(a.content)}`;
     case "workspace.restore": {
       if (typeof a.backupId !== "string") throw new Error("backupId is required.");
       const inspected = await inspectWorkspaceBackup(workspace!, a.backupId);
@@ -505,8 +694,10 @@ async function approvalDetails(task: ReturnType<typeof parseTask>): Promise<stri
       return `Create local Git branch ${String(a.name)}.`;
     case "git.commit":
       return `Stage selected paths ${Array.isArray(a.paths) ? a.paths.join(", ") : "(invalid paths)"} and create commit: ${String(a.message)}`;
-    case "git.push":
-      return `Push the current branch to configured origin ${process.env.BRIDGE_ALLOWED_GIT_REMOTE || "(no allowed remote configured)"}.`;
+    case "git.push": {
+      const target = gitPushTarget ?? await inspectGitPushTarget();
+      return `Push exact commit ${target.commitSha} from local branch ${target.branch} to ${displayGitRemote(target.remote)}. The exact origin allowlist is configured locally; force push is not used.`;
+    }
     default:
       return `Approve mailbox operation ${task.operation}.`;
   }
@@ -525,8 +716,20 @@ async function processIssue(issue: any): Promise<void> {
       isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
           durable.state === "agent-succeeded-awaiting-review" || durable.state === "lead-engineer-accepted") return;
-      durable = transitionAssignment(durable, { state: "running", slotHeld: true, startedAt: durable.startedAt ?? new Date().toISOString() });
-      await persistAssignmentState(issue, durable);
+      const assignmentSteps = task.args.steps as Array<{ id: string; operation: string; args: Record<string, unknown> }>;
+      await preflightAssignmentWorkspace(workspace!, assignmentSteps.slice(durable.nextStepIndex));
+      await withMutationLock(async () => {
+        await assertAssignmentEnvelopeUnchanged(issue, task!);
+        const latest = await readAssignmentState(issue.number, task!);
+        if (!latest) throw new Error("Assignment durable state disappeared before execution.");
+        if (latest.planSha256 !== assignmentPlanFingerprint(task!)) throw new Error("Assignment plan changed before execution; refusing to start.");
+        if (latest.state !== "queued" && latest.state !== "reopened-ready-to-resume") {
+          durable = latest;
+          throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
+        }
+        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? new Date().toISOString() });
+        await persistAssignmentState(issue, durable);
+      });
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
     if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && isResuming)) {
@@ -545,39 +748,56 @@ async function processIssue(issue: any): Promise<void> {
         // Never hold the global mutation lane while waiting for human approval.
         const restoreSnapshot = task!.operation === "workspace.restore" && typeof task!.args.backupId === "string"
           ? (await inspectWorkspaceBackup(workspace!, task!.args.backupId)).metadata : undefined;
+        const gitPushTarget = task!.operation === "git.push" ? await inspectGitPushTarget() : undefined;
         const details = restoreSnapshot
           ? `Restore ${restoreSnapshot.relativePath} from backup ${restoreSnapshot.backupId}; recorded SHA-256 ${restoreSnapshot.sha256}. The current file will first be preserved as a new safety backup.`
-          : await approvalDetails(task!);
+          : await approvalDetails(task!, gitPushTarget);
         const approved = await approval(issue.number, task!.taskId, task!.operation, details);
         if (!approved) throw new Error("Local user denied or did not approve the requested mutation.");
-        return await withMutationLock(() => execute(issue.number, task!, true, restoreSnapshot));
+        return await withMutationLock(() => execute(issue.number, task!, true, restoreSnapshot, gitPushTarget));
       }
       return await execute(issue.number, task!);
     };
     const result: unknown = await executeTask();
-    const assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
+    let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
-      durable = await readAssignmentState(issue.number, task) ?? durable;
-      if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
-        durable = transitionAssignment(durable, assignmentFailed
-          ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-          : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task.args.steps as unknown[]).length });
-        await persistAssignmentState(issue, durable);
-      }
+      await withMutationLock(async () => {
+        await assertAssignmentEnvelopeUnchanged(issue, task!);
+        durable = await readAssignmentState(issue.number, task!) ?? durable;
+        if (durable!.state === "running") {
+          durable = transitionAssignment(durable!, assignmentFailed
+            ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
+            : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task!.args.steps as unknown[]).length });
+          await persistAssignmentState(issue, durable!);
+        } else {
+          // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
+          // never convert it into agent success after the executor returns.
+          assignmentFailed = true;
+        }
+        // Keep the externally visible terminal result in the same lifecycle lane
+        // as the durable terminal transition. A rejection cannot land between
+        // state persistence and a stale success result comment.
+        await postComment(issue.number, `bridge-result:${task!.taskId}`, {
+          ok: !assignmentFailed, taskId: task!.taskId, operation: task!.operation, result
+        });
+      });
+    } else {
+      await postComment(issue.number, `bridge-result:${task.taskId}`, {
+        ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
+      });
     }
-    await postComment(issue.number, `bridge-result:${task.taskId}`, {
-      ok: !assignmentFailed, taskId: task.taskId, operation: task.operation, result
-    });
     if (task.operation !== "assignment.execute") await updateLabels(issue, assignmentFailed ? "failed" : "complete");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown task failure.";
     if (task?.operation === "assignment.execute" && durable) {
       try {
-        durable = await readAssignmentState(issue.number, task) ?? durable;
-        if (durable.state !== "invalidated-dependency-review" && durable.state !== "cancelled") {
-          durable = transitionAssignment(durable, { state: "failed-awaiting-resolution", slotHeld: true, error: message.slice(0, 3000) });
-          await persistAssignmentState(issue, durable);
-        }
+        await withMutationLock(async () => {
+          durable = await readAssignmentState(issue.number, task!) ?? durable;
+          if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
+              durable!.state === "lead-engineer-accepted" || durable!.state === "failed-awaiting-resolution") return;
+          durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
+          await persistAssignmentState(issue, durable!);
+        });
       }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
@@ -610,7 +830,7 @@ async function poll() {
       let state = await ensureAssignmentState(issue, parsed);
       // A process restart cannot safely replay uncertain side effects. Convert interrupted work to a held failure.
       if (state.state === "running" && !activeTasks.has(issue.number)) {
-        state = transitionAssignment(state, { state: "failed-awaiting-resolution", error: "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel." });
+        state = recoverInterruptedAssignment(state);
         await persistAssignmentState(issue, state);
       }
       durableRecords.push(state);
@@ -671,6 +891,22 @@ async function poll() {
   }
 }
 
+let wakeMainLoop: (() => void) | undefined;
+
+function waitForNextPoll(): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      wakeMainLoop = undefined;
+      resolve();
+    }, pollMs);
+    wakeMainLoop = () => {
+      clearTimeout(timer);
+      wakeMainLoop = undefined;
+      resolve();
+    };
+  });
+}
+
 async function main() {
   await ensureLabel("bridge-task", "0e8a16");
   await ensureLabel("bridge-complete", "1d76db");
@@ -683,10 +919,28 @@ async function main() {
   while (!stopping) {
     try { await poll(); }
     catch (error) { console.error(error instanceof Error ? error.message : "Mailbox poll error."); }
-    await new Promise(resolve => setTimeout(resolve, pollMs));
+    if (!stopping) await waitForNextPoll();
   }
 }
 
-process.on("SIGINT", () => { stopping = true; });
-process.on("SIGTERM", () => { stopping = true; });
+let shutdownPromise: Promise<void> | undefined;
+
+async function shutdown(): Promise<void> {
+  if (shutdownPromise) return await shutdownPromise;
+  stopping = true;
+  // Wake an idle poll loop immediately rather than waiting up to one full interval.
+  wakeMainLoop?.();
+  // An approval that cannot be answered after shutdown must fail closed, not
+  // leave a worker waiting for the five-minute approval timeout.
+  pendingApprovals.rejectAll();
+  shutdownPromise = (async () => {
+    // Stop scheduling first, then let already-started work unwind and persist
+    // its terminal/held state before the process exits.
+    await Promise.allSettled([...activeTasks.values()]);
+  })();
+  await shutdownPromise;
+}
+
+process.once("SIGINT", () => { void shutdown(); });
+process.once("SIGTERM", () => { void shutdown(); });
 void main();

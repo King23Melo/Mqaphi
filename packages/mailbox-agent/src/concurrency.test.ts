@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock, runSequentially, ApprovalRegistry } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -28,6 +28,19 @@ test("assignment slot release is idempotent and invalid limits are rejected", ()
   const release = slots.acquire()!;
   release(); release();
   assert.equal(slots.size, 0);
+});
+
+test("pending dependency invalidations hold assignments until the whole decision is persisted", () => {
+  const guard = new PendingInvalidations();
+  guard.hold(["A", "B"]);
+  assert.equal(guard.has("A"), true);
+  assert.equal(guard.has("B"), true);
+  assert.equal(guard.has("C"), false);
+  guard.release(["A"]);
+  assert.equal(guard.has("A"), false);
+  assert.equal(guard.has("B"), true);
+  guard.release(["B"]);
+  assert.equal(guard.size, 0);
 });
 
 test("mutation critical sections never overlap across assignments", async () => {
@@ -122,4 +135,76 @@ test("assignment stops after the first failed step and never starts later steps"
   });
   assert.equal(stoppedAt, 1);
   assert.deepEqual(order, ["first", "fails"]);
+});
+
+
+test("checkpointed assignment resumes from the last persisted step without replaying completed work", async () => {
+  const steps = ["create-file-a", "update-file-b", "validate"];
+  const executed: string[] = [];
+  const persisted: string[] = [];
+  let failedStep = "";
+
+  const firstRun = await runCheckpointedSequentially(
+    steps,
+    0,
+    async step => {
+      executed.push(step);
+      if (step === "update-file-b") throw new Error("simulated write failure");
+      return { step, ok: true };
+    },
+    async step => { persisted.push(step); },
+    async step => { failedStep = step; }
+  );
+
+  assert.equal(firstRun.failedIndex, 1);
+  assert.deepEqual(executed, ["create-file-a", "update-file-b"]);
+  assert.deepEqual(persisted, ["create-file-a"]);
+  assert.equal(failedStep, "update-file-b");
+
+  const resumed = await runCheckpointedSequentially(
+    steps,
+    persisted.length,
+    async step => {
+      executed.push(step);
+      return { step, ok: true };
+    },
+    async step => { persisted.push(step); },
+    async step => { failedStep = step; }
+  );
+
+  assert.equal(resumed.failedIndex, -1);
+  assert.deepEqual(executed, ["create-file-a", "update-file-b", "update-file-b", "validate"]);
+  assert.deepEqual(persisted, ["create-file-a", "update-file-b", "validate"]);
+});
+
+test("checkpoint persistence failure stops the assignment at the uncheckpointed step", async () => {
+  const executed: string[] = [];
+  const persisted: string[] = [];
+  let failed = "";
+  const result = await runCheckpointedSequentially(
+    ["step-a", "step-b", "step-c"],
+    0,
+    async step => { executed.push(step); return step; },
+    async step => {
+      if (step === "step-b") throw new Error("checkpoint store unavailable");
+      persisted.push(step);
+    },
+    async (step, _index, error) => { failed = `${step}:${error instanceof Error ? error.message : "unknown"}`; }
+  );
+  assert.equal(result.failedIndex, 1);
+  assert.deepEqual(executed, ["step-a", "step-b"]);
+  assert.deepEqual(persisted, ["step-a"]);
+  assert.equal(failed, "step-b:checkpoint store unavailable");
+});
+
+
+test("orderly shutdown denies every pending approval and clears the registry", async () => {
+  const approvals = new ApprovalRegistry();
+  const first = approvals.request("shutdown-A", 5_000);
+  const second = approvals.request("shutdown-B", 5_000);
+  approvals.rejectAll();
+  assert.equal(await first, false);
+  assert.equal(await second, false);
+  assert.equal(approvals.size, 0);
+  assert.equal(approvals.resolve("shutdown-A", true), false);
 });

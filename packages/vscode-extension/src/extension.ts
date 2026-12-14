@@ -67,7 +67,7 @@ function handleAgentMessage(line: string): void {
     if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
     const child = agentProcess;
     void vscode.window.showWarningMessage(
-      `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 350)}`,
+      `The Bridge task requests approval: ${message.action ?? "change"}\nIssue #${message.issueNumber ?? "?"} · Task ${message.taskId ?? "?"}\n${(message.details ?? "").slice(0, 2800)}`,
       { modal: true },
       "Approve",
       "Reject"
