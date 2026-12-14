@@ -242,8 +242,19 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     await waitFor(() => harness.remainingStateWriteFailures === 0, "simulated dependent persistence failure", 8_000, () => harness.diagnostics(child!));
     // Approve the already-pending mutation while durable propagation has
     // failed once. The in-memory invalidation guard must still block the write.
-    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result", 8_000, () => harness.diagnostics(child!));
+    const approvalLine = stdout.split(/\r?\n/).find(line => line.includes('"type":"approval_required"'));
+    assert.ok(approvalLine, "agent must publish a correlated approval request");
+    const approval = JSON.parse(approvalLine);
+    child.stdin?.write(JSON.stringify({ type: "approval_response", approvalId: approval.approvalId, approved: true }) + "\n");
+    await new Promise(resolve => setTimeout(resolve, 250));
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+    await waitFor(() => commentBodies(harness, 704)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .some(body => {
+        const record = JSON.parse(body.slice(body.indexOf("-->") + 3).trim());
+        return record.state === "invalidated-dependency-review";
+      }), "dependent durable invalidation after retry", 8_000, () => harness.diagnostics(child!));
+    await waitFor(() => commentBodies(harness, 704).some(body => body.includes("<!-- bridge-result:dependent-task -->")), "dependent terminal result", 8_000, () => harness.diagnostics(child!));
     const latest = commentBodies(harness, 704)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim())).at(-1);
