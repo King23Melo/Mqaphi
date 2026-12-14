@@ -440,8 +440,12 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
 
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
   const latest = await readAssignmentState(issue.number, task);
-  if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") {
-    throw new Error("Assignment was invalidated by Lead Engineer review; execution stopped at a safe step boundary.");
+  if (!latest) throw new Error("Assignment durable state is missing; refusing to execute without a checkpoint.");
+  if (latest.state !== "running") {
+    throw new Error(`Assignment is no longer executable (current state: ${latest.state}); execution stopped at a safe step boundary.`);
+  }
+  if (latest.planSha256 !== assignmentPlanFingerprint(task)) {
+    throw new Error("Assignment plan fingerprint changed; refusing to execute another step.");
   }
 }
 
