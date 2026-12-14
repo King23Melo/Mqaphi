@@ -12,6 +12,12 @@ test("workspace paths reject traversal and secret locations", () => {
   assert.throws(() => assertSafeRelativePath(".ssh/id_rsa"));
   assert.throws(() => assertSafeRelativePath("certs/server.pem"));
   assert.doesNotThrow(() => assertSafeRelativePath("src/index.ts"));
+  if (process.platform === "win32") {
+    assert.throws(() => assertSafeRelativePath("file.txt:secret-stream"), /alternate-stream/);
+    assert.throws(() => assertSafeRelativePath("trailing-dot."), /trailing-dot/);
+    assert.throws(() => assertSafeRelativePath("CON.txt"), /reserved device/);
+    assert.throws(() => assertSafeRelativePath("trailing-space "), /trailing-dot/);
+  }
 });
 
 test("read returns exact SHA-256 and content", async () => {
