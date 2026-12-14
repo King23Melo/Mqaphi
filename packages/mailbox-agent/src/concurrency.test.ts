@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock, runSequentially, ApprovalRegistry } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -122,4 +122,64 @@ test("assignment stops after the first failed step and never starts later steps"
   });
   assert.equal(stoppedAt, 1);
   assert.deepEqual(order, ["first", "fails"]);
+});
+
+
+test("checkpointed assignment resumes from the last persisted step without replaying completed work", async () => {
+  const steps = ["create-file-a", "update-file-b", "validate"];
+  const executed: string[] = [];
+  const persisted: string[] = [];
+  let failedStep = "";
+
+  const firstRun = await runCheckpointedSequentially(
+    steps,
+    0,
+    async step => {
+      executed.push(step);
+      if (step === "update-file-b") throw new Error("simulated write failure");
+      return { step, ok: true };
+    },
+    async step => { persisted.push(step); },
+    async step => { failedStep = step; }
+  );
+
+  assert.equal(firstRun.failedIndex, 1);
+  assert.deepEqual(executed, ["create-file-a", "update-file-b"]);
+  assert.deepEqual(persisted, ["create-file-a"]);
+  assert.equal(failedStep, "update-file-b");
+
+  const resumed = await runCheckpointedSequentially(
+    steps,
+    persisted.length,
+    async step => {
+      executed.push(step);
+      return { step, ok: true };
+    },
+    async step => { persisted.push(step); },
+    async step => { failedStep = step; }
+  );
+
+  assert.equal(resumed.failedIndex, -1);
+  assert.deepEqual(executed, ["create-file-a", "update-file-b", "update-file-b", "validate"]);
+  assert.deepEqual(persisted, ["create-file-a", "update-file-b", "validate"]);
+});
+
+test("checkpoint persistence failure stops the assignment at the uncheckpointed step", async () => {
+  const executed: string[] = [];
+  const persisted: string[] = [];
+  let failed = "";
+  const result = await runCheckpointedSequentially(
+    ["step-a", "step-b", "step-c"],
+    0,
+    async step => { executed.push(step); return step; },
+    async step => {
+      if (step === "step-b") throw new Error("checkpoint store unavailable");
+      persisted.push(step);
+    },
+    async (step, _index, error) => { failed = `${step}:${error instanceof Error ? error.message : "unknown"}`; }
+  );
+  assert.equal(result.failedIndex, 1);
+  assert.deepEqual(executed, ["step-a", "step-b"]);
+  assert.deepEqual(persisted, ["step-a"]);
+  assert.equal(failed, "step-b:checkpoint store unavailable");
 });
