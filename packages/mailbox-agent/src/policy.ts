@@ -103,7 +103,11 @@ async function createBackup(root: string, relativePath: string, bytes: Buffer): 
   return { backupId, sha256: digest };
 }
 
-async function atomicWrite(target: string, bytes: Buffer): Promise<void> {
+async function atomicWrite(
+  target: string,
+  bytes: Buffer,
+  beforeRenameForTesting?: () => Promise<void>
+): Promise<void> {
   const parentPath = path.dirname(target);
   const parentInfo = await lstat(parentPath);
   const canonicalParent = await realpath(parentPath);
@@ -116,10 +120,20 @@ async function atomicWrite(target: string, bytes: Buffer): Promise<void> {
   }
   const temp = path.join(parentPath, "." + path.basename(target) + "." + randomUUID() + ".bridge-tmp");
   try {
-    // Recheck the parent immediately before creating the sibling temporary file.
     const parentAgain = await realpath(parentPath);
     if (parentAgain !== canonicalParent) throw new Error("Workspace parent changed during atomic replacement.");
     await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
+    // Deterministic race injection is used only by policy tests. Production
+    // callers never provide this callback.
+    await beforeRenameForTesting?.();
+    const [latestParent, latestTarget] = await Promise.all([realpath(parentPath), lstat(target)]);
+    if (latestParent !== canonicalParent) throw new Error("Workspace parent changed immediately before atomic replacement.");
+    if (!latestTarget.isFile() || latestTarget.isSymbolicLink() || latestTarget.nlink > 1 ||
+        latestTarget.dev !== targetInfo.dev || latestTarget.ino !== targetInfo.ino ||
+        latestTarget.size !== targetInfo.size || latestTarget.mtimeMs !== targetInfo.mtimeMs ||
+        latestTarget.ctimeMs !== targetInfo.ctimeMs) {
+      throw new Error("Workspace target identity or content metadata changed immediately before atomic replacement; external changes were preserved.");
+    }
     await rename(temp, target);
     if (await realpath(parentPath) !== canonicalParent) {
       throw new Error("Workspace parent changed during atomic replacement; verify the target manually.");
