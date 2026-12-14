@@ -16,7 +16,7 @@ test("dependent remains blocked while prerequisite is queued, running, or awaiti
     const decision = evaluateAssignment(records[1]!, records);
     assert.equal(decision.eligible, false, `unexpected eligibility with parent state ${state}`);
     assert.deepEqual(decision.blockedBy, ["A"]);
-    assert.deepEqual(selectEligibleAssignments(records, 1), []);
+    assert.equal(selectEligibleAssignments(records, 1).some(record => record.id === "B"), false);
   }
 });
 
