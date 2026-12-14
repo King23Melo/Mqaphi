@@ -78,7 +78,6 @@ test("process restart converts running work to held failure without losing check
     startedAt: new Date().toISOString(),
     nextStepIndex: 2,
     completedStepIds: ["inspect", "prepare"],
-    failedStepId: undefined
   });
 
   const recovered = recoverInterruptedAssignment(JSON.parse(JSON.stringify(running)));
