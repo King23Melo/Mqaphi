@@ -11,12 +11,28 @@ import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArgumen
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, type DurableAssignment } from "./assignment-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
-const API = "https://api.github.com";
+const API = (() => {
+  const configured = process.env.BRIDGE_TEST_API_URL;
+  if (!configured) return "https://api.github.com";
+  if (process.env.BRIDGE_TEST_MODE !== "1") {
+    throw new Error("BRIDGE_TEST_API_URL is only accepted when BRIDGE_TEST_MODE=1.");
+  }
+  const endpoint = new URL(configured);
+  const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
+  if (endpoint.protocol !== "http:" || !localHosts.has(endpoint.hostname) ||
+      endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("Test API endpoint must be an unauthenticated localhost HTTP URL without query or fragment.");
+  }
+  return endpoint.origin;
+})();
 const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/chatgpt-vscode-bridge";
 const allowedActor = (process.env.BRIDGE_MAILBOX_ACTOR || "King23Melo").toLowerCase();
 const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
 const token = process.env.GITHUB_TOKEN;
-const pollMs = Math.max(30_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000));
+const requestedPollMs = Number(process.env.BRIDGE_POLL_INTERVAL_MS || 60_000);
+const pollMs = process.env.BRIDGE_TEST_MODE === "1"
+  ? Math.max(25, Math.min(5_000, requestedPollMs))
+  : Math.max(30_000, requestedPollMs);
 const maxResultChars = 48_000;
 const pendingApprovals = new ApprovalRegistry();
 const processed = new Set<number>();
