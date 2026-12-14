@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -136,8 +135,12 @@ function commentBodies(harness: AgentHarness, number: number): string[] {
 
 async function stopAgent(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGTERM");
-  await Promise.race([once(child, "exit"), new Promise((_, reject) => setTimeout(() => reject(new Error("Agent did not shut down within 5 seconds.")), 5_000))]);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Agent did not shut down within 5 seconds.")), 5_000);
+    child.once("exit", () => { clearTimeout(timer); resolve(); });
+    child.kill("SIGTERM");
+    child.stdin?.end();
+  });
 }
 
 test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
