@@ -225,7 +225,9 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         handledLeadCommands.add(comment.id); continue;
       }
       try {
-        let updated = applyLeadEngineerCommand(target, command, comment.user.login);
+        // Do not reopen an assignment while its prior process is still unwinding.
+        // Leave the command unhandled; the next poll will apply it after that task exits.
+        if (command.action === "resolve" && activeTasks.has(issue.number)) continue;
         if (command.action === "reject") {
           // Serialize rejection with mutation execution and durable step checkpoints.
           // A rejection cannot race a side effect or be overwritten by its checkpoint.
@@ -237,6 +239,9 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
               const latest = await readAssignmentState(record.issueNumber, parseTask(issueForRecord.body));
               latestRecords.push(latest ?? record);
             }
+            const latestTarget = latestRecords.find(record => record.assignmentId === command.assignmentId);
+            if (!latestTarget) throw new Error("Assignment durable state is unavailable.");
+            applyLeadEngineerCommand(latestTarget, command, comment.user.login);
             const affected = invalidateDurableDependents(latestRecords, command.assignmentId, comment.user.login, command.reason);
             for (const item of affected) {
               const original = byId.get(item.assignmentId);
@@ -248,11 +253,14 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
                 byId.set(item.assignmentId, item);
               }
             }
-            updated = byId.get(command.assignmentId)!;
           });
         } else {
-          await persistAssignmentState(issue, updated);
-          byId.set(command.assignmentId, updated);
+          await withMutationLock(async () => {
+            const latest = await readAssignmentState(issue.number, parseTask(issue.body)) ?? target;
+            const updated = applyLeadEngineerCommand(latest, command, comment.user.login);
+            await persistAssignmentState(issue, updated);
+            byId.set(command.assignmentId, updated);
+          });
           if (command.action === "resolve") {
             assignmentReleases.get(issue.number)?.();
             assignmentReleases.delete(issue.number);
