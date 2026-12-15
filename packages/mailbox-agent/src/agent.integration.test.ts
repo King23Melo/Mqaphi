@@ -1088,6 +1088,55 @@ test("expected envelope rejection is reported separately from execution failure"
   }
 });
 
+test("durable queued state removes stale lifecycle labels without scheduling untrusted work", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-label-reconcile-"));
+  const args = {
+    assignmentId: "queued-label-reconcile",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Verify lifecycle labels are reconciled from durable state",
+    guidelines: ["Do not execute work from an unauthorized actor"],
+    steps: [{ id: "inspect", instruction: "Inspect the workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const task = { taskId: "queued-label-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1002, taskBody(task.taskId, task.operation, args));
+  issue.user = { login: "untrusted-contributor" };
+  issue.labels.push({ name: "bridge-blocked" });
+  const durable = makeDurableAssignment({
+    assignmentId: args.assignmentId,
+    issueNumber: 1002,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: workspace,
+    envelopeRevision: 1
+  });
+  const seed: MockComment = {
+    id: 1200,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(durable)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[1002, [seed]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => !issue.labels.some(label => label.name === "bridge-blocked"),
+      "stale queued lifecycle label removal",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.ok(issue.labels.some(label => label.name === "bridge-task"));
+    assert.equal(issue.labels.some(label => label.name.startsWith("bridge-") && label.name !== "bridge-task"), false);
+    assert.equal(commentBodies(harness, 1002).some(body => body.includes("bridge-started:queued-label-task")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("completed assignment report includes immutable plan and Git/validation evidence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-evidence-integration-"));
   const args = {
