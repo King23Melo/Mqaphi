@@ -937,3 +937,48 @@ test("restart recovery refuses to resume when the active workspace differs from 
     await rm(originalWorkspace, { recursive: true, force: true });
   }
 });
+
+
+test("recovery inventory IPC verifies workspace identity and remains read-only", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-recovery-ipc-"));
+  const localAppData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-recovery-ipc-data-"));
+  const issue = makeIssue(792, taskBody("recovery-ipc-idle", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, localAppData);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    child.stdin?.write(JSON.stringify({
+      type: "workspace_backups_request",
+      requestId: "recovery-inventory-test"
+    }) + "\n");
+    await waitFor(
+      () => stdout.includes('"type":"workspace_backups_response"') && stdout.includes('"requestId":"recovery-inventory-test"'),
+      "workspace recovery inventory response",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const responseLine = stdout.split(/\r?\n/).find(line =>
+      line.includes('"type":"workspace_backups_response"') && line.includes('"requestId":"recovery-inventory-test"')
+    );
+    assert.ok(responseLine);
+    const response = JSON.parse(responseLine) as {
+      workspaceRoot: string; backups: unknown[]; truncated: boolean; error?: string
+    };
+    assert.equal(response.workspaceRoot, await realpath(workspace));
+    assert.deepEqual(response.backups, []);
+    assert.equal(response.truncated, false);
+    assert.equal(response.error, undefined);
+    await assert.rejects(
+      import("node:fs/promises").then(fs => fs.readdir(path.join(localAppData, "TheBridge"))),
+      { code: "ENOENT" }
+    );
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(localAppData, { recursive: true, force: true });
+  }
+});
