@@ -16,13 +16,15 @@ This release carries forward the 0.11.0 workspace identity/recovery, durable ass
 
 ## Validation evidence
 
-Candidate head: `2e9e993796788fa9862329782186dba8fe818d15` (before the release metadata-only version bump).
+Validated release head: `1ff4886a1ab18d76b00ce337ae8f060f621fcd18`.
 
-- Ubuntu: 142/142 tests passed.
-- Windows: 142/142 tests passed.
-- VSIX build and artifact upload: passed.
+- Ubuntu: 142/142 tests passed (CI run 457).
+- Windows: 142/142 tests passed (CI run 457).
+- VSIX build and artifact upload: passed (Build VSIX run 408).
+- Artifact: `mqaphi-vscode-0.11.1` (artifact ID `16864050196`).
+- Artifact SHA-256: `743049783c86e1ce84ff6c988f52f9ac7f0b83f71dd7895a4b3ece8e2381248e`.
 
-The 0.11.1 package version and output filename are set in this release branch. The version-bumped head must complete its own exact-commit CI and packaging runs before this document is treated as final release evidence.
+These checks validate the exact release head. Local operational acceptance and the six isolated-workspace qualification gates remain outstanding.
 
 ## Operational qualification still required
 
