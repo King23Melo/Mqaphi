@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -978,7 +978,7 @@ test("actual mailbox-agent publishes a dashboard snapshot with assignment progre
       workspaceRoot: string; maxSlots: number; occupiedSlots: number;
       assignments: Array<{ assignmentId: string; checkpoint: number; totalSteps: number; currentStepId?: string; slotHeld: boolean }>
     };
-    assert.equal(snapshot.workspaceRoot, workspace);
+    assert.equal(snapshot.workspaceRoot, await realpath(workspace));
     assert.equal(snapshot.maxSlots, 2);
     assert.ok(snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= 2);
     const assignment = snapshot.assignments.find(item => item.assignmentId === "dashboard-assignment");
