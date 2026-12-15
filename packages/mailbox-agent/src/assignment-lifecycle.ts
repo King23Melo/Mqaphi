@@ -271,6 +271,6 @@ export function assertAssignmentCanInitialize(
 
 /** Progress comments prove an assignment entered execution even if its state comment disappears. */
 export function hasAssignmentProgressMarker(commentBodies: readonly string[]): boolean {
-  const marker = /<!--\\s*bridge-(?:started|assignment-started|step-started|step-result|result|assignment-report):/;
+  const marker = /<!--\s*bridge-(?:started|assignment-started|step-started|step-result|result|assignment-report):/;
   return commentBodies.some(body => marker.test(body));
 }
