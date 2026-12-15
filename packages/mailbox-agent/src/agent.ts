@@ -1625,21 +1625,45 @@ async function poll() {
     }))
   };
   // Durable comments are authoritative. Reconcile convenience labels on every poll,
-  // including after restart or a partially successful GitHub state write.
+  // including after restart or a partially successful GitHub state write. A queued
+  // assignment can still be governance-blocked by dependencies or invalid ranking
+  // metadata; preserve bridge-blocked until that condition is actually cleared.
+  const { evaluateAssignment, parseAssignmentRankingLabels } = await import("./assignment-scheduler.js");
+  const schedulingRecords = currentRecords.map(record => {
+    const issue = assignmentIssues.find(item => item.number === record.issueNumber);
+    const labels = (issue?.labels ?? []).map((label: any) => String(typeof label === "string" ? label : label.name ?? ""));
+    let ranking: ReturnType<typeof parseAssignmentRankingLabels> = {};
+    let invalidRanking = false;
+    try { ranking = parseAssignmentRankingLabels(labels); }
+    catch { invalidRanking = true; }
+    return {
+      id: record.assignmentId,
+      dependsOn: record.dependsOn,
+      state: invalidRanking ? "blocked" as const :
+        record.state === "cancelled" ? "invalidated-dependency-review" as const : record.state as any,
+      ...ranking
+    };
+  });
+  const schedulingById = new Map(schedulingRecords.map(record => [record.id, record]));
   for (const record of currentRecords) {
     const issue = assignmentIssues.find(item => item.number === record.issueNumber);
     if (!issue) continue;
+    const schedulingRecord = schedulingById.get(record.assignmentId);
+    const governanceBlocked = record.state === "queued" && (
+      schedulingRecord?.state === "blocked" ||
+      (schedulingRecord !== undefined && !evaluateAssignment(schedulingRecord, schedulingRecords).eligible)
+    );
     const expectedLabel = record.state === "running" ? "bridge-running" :
       record.state === "failed-awaiting-resolution" ? "bridge-failed" :
       record.state === "agent-succeeded-awaiting-review" ? "bridge-review" :
       record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "bridge-complete" :
       record.state === "invalidated-dependency-review" ? "bridge-invalidated" :
-      record.state === "blocked" ? "bridge-blocked" : undefined;
+      record.state === "blocked" || governanceBlocked ? "bridge-blocked" : undefined;
     const lifecycleLabels = ["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"];
     const actual = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name);
     if ((expectedLabel ? !actual.includes(expectedLabel) : lifecycleLabels.some(name => actual.includes(name))) ||
         actual.some((name: string) => lifecycleLabels.includes(name) && name !== expectedLabel)) {
-      try { await updateLabels(issue, record.state === "running" ? "running" : record.state === "failed-awaiting-resolution" ? "failed" : record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "complete" : record.state === "invalidated-dependency-review" ? "invalidated" : record.state === "blocked" ? "blocked" : "queued"); }
+      try { await updateLabels(issue, record.state === "running" ? "running" : record.state === "failed-awaiting-resolution" ? "failed" : record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "complete" : record.state === "invalidated-dependency-review" ? "invalidated" : record.state === "blocked" || governanceBlocked ? "blocked" : "queued"); }
       catch (error) { console.error(`Lifecycle label reconciliation failed for ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`); }
     }
   }
