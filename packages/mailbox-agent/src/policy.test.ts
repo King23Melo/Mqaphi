@@ -48,6 +48,34 @@ test("workspace reads reject hard links that can alias files outside the workspa
   }
 });
 
+test("workspace replacement and assignment preflight reject hard-linked targets without changing external content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-write-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "bridge-hardlink-write-outside-"));
+  try {
+    const external = path.join(outside, "external.txt");
+    await writeFile(external, "external original");
+    await link(external, path.join(root, "linked.txt"));
+    const expectedSha256 = createHash("sha256").update("external original").digest("hex");
+    await assert.rejects(
+      replaceWorkspaceFile(root, "linked.txt", "must not replace external content", expectedSha256),
+      /Hard-linked files are not supported/
+    );
+    await assert.rejects(
+      preflightAssignmentWorkspace(root, [{
+        id: "write-hardlink",
+        operation: "workspace.write",
+        args: { path: "linked.txt", content: "must not write", expectedSha256 }
+      }]),
+      /Hard-linked files are not supported/
+    );
+    assert.equal(await readFile(external, "utf8"), "external original");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+
 test("workspace reads and replacement reject invalid UTF-8", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-invalid-utf8-"));
   try {
