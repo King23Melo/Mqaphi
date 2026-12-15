@@ -135,7 +135,7 @@ const ASSIGNMENT_TRANSITIONS: Readonly<Record<DurableAssignment["state"], Readon
   queued: new Set(["queued", "running", "failed-awaiting-resolution", "invalidated-dependency-review"]),
   blocked: new Set(["blocked", "failed-awaiting-resolution", "invalidated-dependency-review"]),
   running: new Set(["running", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review"]),
-  "paused-at-checkpoint": new Set(["paused-at-checkpoint", "failed-awaiting-resolution", "reopened-ready-to-resume", "cancelled"]),
+  "paused-at-checkpoint": new Set(["paused-at-checkpoint", "failed-awaiting-resolution", "invalidated-dependency-review", "reopened-ready-to-resume", "cancelled"]),
   "agent-succeeded-awaiting-review": new Set(["agent-succeeded-awaiting-review", "lead-engineer-accepted", "invalidated-dependency-review"]),
   "lead-engineer-accepted": new Set(["lead-engineer-accepted", "invalidated-dependency-review"]),
   "failed-awaiting-resolution": new Set(["failed-awaiting-resolution", "invalidated-dependency-review", "reopened-ready-to-resume", "cancelled"]),
