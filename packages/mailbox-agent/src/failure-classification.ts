@@ -37,7 +37,7 @@ export function classifyAssignmentFailure(message: string | undefined): FailureD
   if (/npm run|validation|test failed|exit code/.test(value)) {
     return { category: "validation", retryable: true, severity: "warning", summary: "A project validation step did not pass.", recommendedAction: "Inspect the recorded command and output, fix the underlying defect, then explicitly resolve the assignment for a controlled retry." };
   }
-  if (/git|branch|commit|push|remote|refspec/.test(value)) {
+  if (/\b(?:git|branch|commit|push|remote|refspec)\b/.test(value)) {
     return { category: "git", retryable: false, severity: "warning", summary: "A Git operation failed or was blocked by policy.", recommendedAction: "Inspect branch, repository identity and Git evidence; do not retry a push until the allowed remote and approval are verified." };
   }
   if (/file|path|directory|backup|restore|symlink|permission|eacces|enoent/.test(value)) {
