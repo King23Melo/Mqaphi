@@ -1094,7 +1094,10 @@ async function assertArveloWorkspaceGate(): Promise<void> {
       cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
     });
   } catch {
-    return; // A non-Git workspace cannot be an Arvelo repository.
+    if (process.env.BRIDGE_ARVELO_GATE_REQUIRED === "1") {
+      throw new Error("M0/A0 execution gate blocked: the accepted Arvelo workspace is no longer a verifiable Git repository.");
+    }
+    return; // An unrelated non-Git workspace cannot be an Arvelo repository.
   }
   // A Git workspace without a readable origin is ambiguous. Fail closed rather
   // than assuming it is unrelated to Arvelo.
