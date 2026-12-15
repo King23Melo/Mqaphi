@@ -81,6 +81,7 @@ test("classifies Windows generic exit-128 failures using Git metadata presence",
 
 test("does not misclassify genuine Git execution and repository failures", () => {
   assert.equal(classifyGitFailure({ message: "fatal: loose object is corrupt", exitCode: 128, hasGitMetadata: true }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "fatal: bad config value", exitCode: 128, hasGitMetadata: false }), "unavailable");
   assert.equal(classifyGitFailure({ message: "spawn git ENOENT", exitCode: "ENOENT", hasGitMetadata: false }), "unavailable");
   assert.equal(classifyGitFailure({ message: "fatal: bad config value", exitCode: 128, hasGitMetadata: false, gitEnvironmentOverride: true }), "unavailable");
 });
