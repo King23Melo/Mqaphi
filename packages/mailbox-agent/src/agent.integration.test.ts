@@ -996,7 +996,9 @@ test("completed assignment report includes immutable plan and Git/validation evi
     assert.equal(report.evidenceVersion, 1);
     assert.match(report.planSha256, /^[a-f0-9]{64}$/);
     assert.deepEqual(report.completedStepIds, ["inspect"]);
-    assert.equal(report.gitEvidence.available, false, "non-Git workspace is reported honestly");
+    assert.equal(report.gitEvidence.comparisonAvailable, false, "non-Git workspace is reported honestly");
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.after.available, false);
     assert.equal(report.completed[0].id, "inspect");
   } finally {
     if (child) await stopAgent(child);
