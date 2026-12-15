@@ -1625,14 +1625,17 @@ async function poll() {
       const match = label.match(new RegExp("^" + prefix + ":(\\d{1,3})$"));
       return match ? Number(match[1]) : undefined;
     };
+    const priority = priorityLabel?.slice("priority:".length) as "critical" | "high" | "normal" | "low" | undefined;
+    const criticalPathScore = scoreLabel("critical-path");
+    const riskScore = scoreLabel("risk");
     return {
       id: r.assignmentId, dependsOn: r.dependsOn,
       state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any,
-      priority: priorityLabel?.slice("priority:".length) as "critical" | "high" | "normal" | "low" | undefined,
-      criticalPathScore: scoreLabel("critical-path"),
-      riskScore: scoreLabel("risk"),
+      ...(priority ? { priority } : {}),
+      ...(criticalPathScore !== undefined ? { criticalPathScore } : {}),
+      ...(riskScore !== undefined ? { riskScore } : {}),
       createdAt: typeof issue?.created_at === "string" ? issue.created_at : r.updatedAt,
-      lastDispatchedAt: r.lastDispatchedAt
+      ...(r.lastDispatchedAt ? { lastDispatchedAt: r.lastDispatchedAt } : {})
     };
   });
   const { selectEligibleAssignments } = await import("./assignment-scheduler.js");
