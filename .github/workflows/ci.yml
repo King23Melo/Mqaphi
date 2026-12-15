@@ -1,4 +1,5 @@
 name: CI
+# Qualification branches must exercise the same cross-platform dependency audit and test gate.
 on:
   push:
     branches: [main, 'foundation/**', 'architecture/**', 'security/**', 'upgrade/mqaphi-complete-suite-0.11.0', 'qualification/mqaphi-0.11.3-testing-toolchain']
