@@ -1405,7 +1405,7 @@ async function poll() {
       // Reconcile only that exact, verifiable window; all other in-flight work
       // remains a held failure and is never replayed automatically.
       if (state.state === "running" && !activeTasks.has(issue.number)) {
-        state = await reconcileCompletionReport(issue, task, state);
+        state = await reconcileCompletionReport(issue, parsed, state);
         if (state.state === "running") {
           state = recoverInterruptedAssignment(state);
           await persistAssignmentState(issue, state);
