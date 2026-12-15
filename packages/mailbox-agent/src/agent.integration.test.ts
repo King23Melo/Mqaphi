@@ -1193,10 +1193,10 @@ test("missing assignment identity is rejected before slot allocation or workspac
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
-    await waitFor(() => commentBodies(harness, 793).some(body => body.includes("<!-- bridge-result:missing-identity-task -->")) &&
+    await waitFor(() => commentBodies(harness, 793).some(body => body.includes("<!-- bridge-result:793 -->")) &&
       commentBodies(harness, 794).some(body => body.includes("<!-- bridge-result:valid-after-invalid-identity -->")),
       "invalid identity rejection and subsequent valid assignment completion", 10_000, () => harness.diagnostics(child!));
-    const rejected = commentBodies(harness, 793).find(body => body.includes("<!-- bridge-result:missing-identity-task -->")) ?? "";
+    const rejected = commentBodies(harness, 793).find(body => body.includes("<!-- bridge-result:793 -->")) ?? "";
     const payload = rejected.slice(rejected.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
     const result = JSON.parse(payload) as { ok: boolean; outcome?: string; phase?: string; checkpoint?: number };
     assert.equal(result.ok, false);
