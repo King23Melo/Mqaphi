@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateAssignment,
   invalidateDependents,
+  parseAssignmentRankingLabels,
   selectEligibleAssignments,
   validateDependencyGraph,
   type AssignmentRecord,
@@ -137,4 +138,72 @@ describe("Mqaphi assignment scheduler qualification", () => {
       assignment("two", "queued", ["one"])
     ], "one")).toThrow(/Dependency cycle detected/);
   });
+
+
+  it("orders eligible assignments by critical path, risk, priority, dispatch fairness, age and stable ID", () => {
+    const records: AssignmentRecord[] = [
+      { ...assignment("normal-old"), createdAt: "2026-01-01T00:00:00.000Z" },
+      { ...assignment("low"), priority: "low", createdAt: "2026-01-02T00:00:00.000Z" },
+      { ...assignment("critical-path"), criticalPathScore: 100, createdAt: "2026-01-03T00:00:00.000Z" },
+      { ...assignment("high-risk"), riskScore: 99, createdAt: "2026-01-04T00:00:00.000Z" },
+      { ...assignment("critical-priority"), priority: "critical", createdAt: "2026-01-05T00:00:00.000Z" },
+      { ...assignment("recent-dispatch"), lastDispatchedAt: "2026-12-10T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z" },
+      { ...assignment("same-age-b"), createdAt: "2026-03-01T00:00:00.000Z" },
+      { ...assignment("same-age-a"), createdAt: "2026-03-01T00:00:00.000Z" }
+    ];
+    expect(selectEligibleAssignments(records, 8).map(item => item.id)).toEqual([
+      "critical-path", "high-risk", "critical-priority", "normal-old", "same-age-a", "same-age-b", "low", "recent-dispatch"
+    ]);
+    expect(selectEligibleAssignments([...records].reverse(), 8).map(item => item.id)).toEqual([
+      "critical-path", "high-risk", "critical-priority", "normal-old", "same-age-a", "same-age-b", "low", "recent-dispatch"
+    ]);
+  });
+
+  it("rejects malformed ranking metadata, unsafe scores and invalid timestamps", () => {
+    expect(() => validateDependencyGraph([{ ...assignment("bad-priority"), priority: "urgent" as any }])).toThrow(/priority/);
+    for (const score of [-1, 101, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => validateDependencyGraph([{ ...assignment("bad-critical"), criticalPathScore: score }])).toThrow(/criticalPathScore/);
+      expect(() => validateDependencyGraph([{ ...assignment("bad-risk"), riskScore: score }])).toThrow(/riskScore/);
+    }
+    for (const timestamp of ["not-a-date", ""]) {
+      expect(() => validateDependencyGraph([{ ...assignment("bad-created"), createdAt: timestamp }])).toThrow(/createdAt/);
+      expect(() => validateDependencyGraph([{ ...assignment("bad-dispatch"), lastDispatchedAt: timestamp }])).toThrow(/lastDispatchedAt/);
+    }
+  });
+
+  it("parses one valid value for each ranking label and ignores unrelated labels", () => {
+    expect(parseAssignmentRankingLabels([
+      "priority:critical", "critical-path:100", "risk:0", "bug", "bridge-task"
+    ])).toEqual({ priority: "critical", criticalPathScore: 100, riskScore: 0 });
+    expect(parseAssignmentRankingLabels(["priority:low", "risk:42"])).toEqual({
+      priority: "low", riskScore: 42
+    });
+    expect(parseAssignmentRankingLabels(["bug", "enhancement"])).toEqual({});
+    expect(parseAssignmentRankingLabels([" PRIORITY:HIGH ", "RISK:5"])).toEqual({
+      priority: "high", riskScore: 5
+    });
+  });
+
+  it("rejects malformed, duplicate, conflicting and out-of-range ranking labels", () => {
+    for (const labels of [
+      ["priority:urgent"], ["priority:"], ["priority:critical", "priority:low"],
+      ["critical-path:101"], ["critical-path:-1"], ["critical-path:1.5"],
+      ["critical-path:abc"], ["critical-path:10", "critical-path:90"],
+      ["risk:999"], ["risk: 10"], ["risk:5", "risk:5"]
+    ]) {
+      expect(() => parseAssignmentRankingLabels(labels)).toThrow();
+    }
+  });
+
+  it("ranking never allows a dependent assignment to bypass Lead Engineer acceptance", () => {
+    const records: AssignmentRecord[] = [
+      { ...assignment("upstream", "agent-succeeded-awaiting-review"), priority: "low" },
+      { ...assignment("dependent", "queued", ["upstream"]), priority: "critical", criticalPathScore: 100, riskScore: 100 },
+      { ...assignment("independent"), priority: "normal" }
+    ];
+    expect(selectEligibleAssignments(records, 3).map(item => item.id)).toEqual(["independent"]);
+    records[0]!.state = "lead-engineer-accepted";
+    expect(selectEligibleAssignments(records, 3).map(item => item.id)).toEqual(["dependent", "independent"]);
+  });
+
 });
