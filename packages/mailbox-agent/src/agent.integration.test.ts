@@ -37,6 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
@@ -75,6 +76,10 @@ class AgentHarness {
 
   failNextCommentReads(issueNumber: number, count = 1): void {
     this.failedCommentReads.set(issueNumber, count);
+  }
+
+  failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
+    this.ambiguousStateWrites.set(issueNumber, count);
   }
 
   failNextLabelWrites(issueNumber: number, count = 1): void {
@@ -159,6 +164,14 @@ class AgentHarness {
         const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
         list.push(comment);
         this.comments.set(number, list);
+        if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
+          const ambiguous = this.ambiguousStateWrites.get(number) ?? 0;
+          if (ambiguous > 0) {
+            this.ambiguousStateWrites.set(number, ambiguous - 1);
+            json(response, 503, { message: "simulated response loss after durable state comment was stored" });
+            return;
+          }
+        }
         json(response, 201, comment); return;
       }
     }
@@ -1550,5 +1563,46 @@ test("workspace.list rejects a symbolic link that resolves outside the assigned 
   } finally {
     await rm(workspace, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
+  }
+});
+
+
+test("ambiguous durable comment write is reconciled without duplicate checkpoint records", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-ambiguous-"));
+  const args = {
+    assignmentId: "comment-ambiguous-assignment",
+    objective: "Verify reconciliation when GitHub stores a comment but returns a transient error",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1108, taskBody("comment-ambiguous", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failAfterNextDurableStateWrite(1108, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1108).some(body => body.includes("<!-- bridge-result:comment-ambiguous -->")),
+      "assignment completion after ambiguous durable comment response",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1108).find(body => body.includes("<!-- bridge-result:comment-ambiguous -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const durable = commentBodies(harness, 1108).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
+    assert.equal(new Set(revisions).size, revisions.length, "no duplicate durable revisions should be created");
+    assert.ok(durable.length >= 2);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
   }
 });
