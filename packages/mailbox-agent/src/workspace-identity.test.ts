@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, symlink, writeFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertWorkspaceIdentity } from "./workspace-identity.js";
+import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 
 test("workspace identity accepts only the exact canonical expected root", async () => {
   const parent = await mkdtemp(path.join(os.tmpdir(), "mqaphi-workspace-identity-"));
@@ -59,4 +59,16 @@ test("workspace identity rejects a missing expected root", async () => {
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
+});
+
+test("Git remote reporting redacts credentials and query material", () => {
+  assert.equal(redactGitRemote("https://user:secret@example.test/owner/repo.git?token=hidden#fragment"), "https://example.test/owner/repo.git");
+  assert.equal(redactGitRemote("git@example.test:owner/repo.git"), "git@example.test:owner/repo.git");
+});
+
+test("secret-file discovery is filename-only and does not classify ordinary source files", () => {
+  assert.deepEqual(
+    findSensitiveFilenameCandidates([".env", ".env.local", "certs/client.pem", "id_ed25519", "src/index.ts", "README.md"]),
+    [".env", ".env.local", "certs/client.pem", "id_ed25519"]
+  );
 });
