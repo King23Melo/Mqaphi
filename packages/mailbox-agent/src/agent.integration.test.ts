@@ -1174,6 +1174,47 @@ test("mailbox diagnostics inventory paginates beyond the first 100 issues", asyn
   }
 });
 
+test("missing assignment identity is rejected before slot allocation or workspace execution", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-missing-identity-"));
+  const invalid = makeIssue(793, taskBody("missing-identity-task", "assignment.execute", {
+    objective: "This assignment must be rejected",
+    guidelines: ["Do not execute any step."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    steps: [{ id: "must-not-run", instruction: "Create a canary file.", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "executed" } }]
+  }));
+  const valid = makeIssue(794, taskBody("valid-after-invalid-identity", "assignment.execute", {
+    assignmentId: "valid-after-invalid-identity", objective: "Prove invalid identity did not consume a slot",
+    guidelines: ["Read-only status check only."], expectedWorkspaceRoot: workspace, assignmentRevision: 1,
+    steps: [{ id: "status", instruction: "Check workspace status.", operation: "workspace.status", args: {} }]
+  }));
+  const harness = new AgentHarness([invalid, valid]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 793).some(body => body.includes("<!-- bridge-result:missing-identity-task -->")) &&
+      commentBodies(harness, 794).some(body => body.includes("<!-- bridge-result:valid-after-invalid-identity -->")),
+      "invalid identity rejection and subsequent valid assignment completion", 10_000, () => harness.diagnostics(child!));
+    const rejected = commentBodies(harness, 793).find(body => body.includes("<!-- bridge-result:missing-identity-task -->")) ?? "";
+    const payload = rejected.slice(rejected.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payload) as { ok: boolean; outcome?: string; phase?: string; checkpoint?: number };
+    assert.equal(result.ok, false);
+    assert.equal(result.outcome, "expected-rejection");
+    assert.equal(result.phase, "envelope-validation");
+    assert.equal(result.checkpoint, 0);
+    assert.equal(commentBodies(harness, 793).some(body => body.includes("bridge-assignment-state:v1") || body.includes("bridge-step-started:")), false);
+    assert.equal(commentBodies(harness, 793).some(body => body.includes("bridge-started:missing-identity-task")), false);
+    await assert.rejects(() => realpath(path.join(workspace, "must-not-exist.txt")));
+    const validResult = commentBodies(harness, 794).find(body => body.includes("<!-- bridge-result:valid-after-invalid-identity -->")) ?? "";
+    assert.match(validResult, /"ok":true/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("expected envelope rejection is reported separately from execution failure", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
   const issue = makeIssue(795, taskBody("expected-rejection-task", "assignment.execute", { assignmentId: "expected-rejection-assignment", assignmentRevision: 1, expectedWorkspaceRoot: workspace, objective: "Reject an unsupported operation before execution", guidelines: ["Do not execute unsupported operations"], steps: [{ id: "invalid-step", instruction: "This operation must be rejected during envelope validation.", operation: "workspace.shell", args: { command: "must-not-run" } }] }));
