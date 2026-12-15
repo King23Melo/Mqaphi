@@ -36,7 +36,8 @@ const GIT_REPOSITORY_OVERRIDE_ENV = new Set([
 function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (GIT_REPOSITORY_OVERRIDE_ENV.has(key) || /^GIT_CONFIG(?:_|$)/i.test(key)) {
+    const normalizedKey = key.toUpperCase();
+    if (GIT_REPOSITORY_OVERRIDE_ENV.has(normalizedKey) || /^GIT_CONFIG(?:_|$)/.test(normalizedKey)) {
       delete env[key];
     }
   }
@@ -44,9 +45,10 @@ function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
 }
 
 function hasGitRepositoryEnvironmentOverride(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).some(key =>
-    GIT_REPOSITORY_OVERRIDE_ENV.has(key) || /^GIT_CONFIG(?:_|$)/i.test(key)
-  );
+  return Object.keys(env).some(key => {
+    const normalizedKey = key.toUpperCase();
+    return GIT_REPOSITORY_OVERRIDE_ENV.has(normalizedKey) || /^GIT_CONFIG(?:_|$)/.test(normalizedKey);
+  });
 }
 
 const API = (() => {
