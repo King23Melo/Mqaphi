@@ -377,13 +377,31 @@ async function approval(issueNumber: number, taskId: string, action: string, det
 }
 
 async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
-  return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+  try {
+    const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+  } catch (error) {
+    const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer; code?: string | number };
+    const stderr = Buffer.isBuffer(failure.stderr) ? failure.stderr.toString("utf8") : String(failure.stderr ?? "");
+    const stdout = Buffer.isBuffer(failure.stdout) ? failure.stdout.toString("utf8") : String(failure.stdout ?? "");
+    const detail = stderr.trim() || failure.message || "Git command failed.";
+    throw new Error(`Git command failed (exit ${String(failure.code ?? "unknown")}): ${detail.slice(0, 1000)}`, { cause: error });
+  }
 }
 
 async function runGit(args: string[], timeout = 30_000): Promise<string> {
   const result = await runGitResult(args, timeout);
-  return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
+  return result.stdout.slice(0, maxResultChars);
+}
+
+async function inspectGitStatus(): Promise<{ available: true; status: string } | { available: false; reason: "not-a-repository" | "unavailable"; error: string }> {
+  try {
+    return { available: true, status: await runGit(["status", "--short", "--branch"]) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Git status could not be inspected.";
+    const notRepository = /not a git repository|outside a work tree/i.test(message);
+    return { available: false, reason: notRepository ? "not-a-repository" : "unavailable", error: message.slice(0, 1000) };
+  }
 }
 
 type GitPushTarget = { branch: string; remote: string; commitSha: string };
@@ -424,8 +442,10 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   switch (task.operation) {
     case "workspace.status": {
       const workspacePath = await realpath(workspace!);
-      const status = await runGit(["status", "--short", "--branch"]);
-      return { workspacePath, status };
+      const git = await inspectGitStatus();
+      return git.available
+        ? { schemaVersion: 1, workspacePath, gitAvailable: true, status: git.status }
+        : { schemaVersion: 1, workspacePath, gitAvailable: false, reason: git.reason, error: git.error };
     }
     case "workspace.backups": {
       return await listWorkspaceBackups(workspace!);
@@ -440,15 +460,18 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const [git, nodeModules, disk, manifest] = await Promise.all([
         (async () => {
           try {
-            const [branch, commitSha, status] = await Promise.all([
-              runGit(["branch", "--show-current"]),
-              runGit(["rev-parse", "HEAD"]),
-              runGit(["status", "--short", "--branch"])
-            ]);
+            const branch = await runGit(["branch", "--show-current"]);
+            const commitSha = await runGit(["rev-parse", "HEAD"]);
+            const status = await runGit(["status", "--short", "--branch"]);
             return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status };
           } catch (error) {
             readinessIssues.push("Git repository status could not be inspected.");
-            return { available: false, error: error instanceof Error ? error.message.slice(0, 500) : "Git inspection failed." };
+            const message = error instanceof Error ? error.message : "Git inspection failed.";
+            return {
+              available: false,
+              reason: /not a git repository|outside a work tree/i.test(message) ? "not-a-repository" : "unavailable",
+              error: message.slice(0, 1000)
+            };
           }
         })(),
         stat(path.join(workspace!, "node_modules")).then(info => info.isDirectory()).catch(() => false),
@@ -498,14 +521,47 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const requested = typeof a.directory === "string" ? a.directory : ".";
       if (requested !== ".") assertSafeRelativePath(requested);
       const canonicalRoot = await realpath(workspace!);
-      const absolute = await realpath(path.resolve(canonicalRoot, requested));
+      const candidate = path.resolve(canonicalRoot, requested);
+      const lexicalRelative = path.relative(canonicalRoot, candidate);
+      if ((lexicalRelative && (lexicalRelative === ".." || lexicalRelative.startsWith(`..${path.sep}`))) ||
+          path.isAbsolute(lexicalRelative)) {
+        throw new Error("Directory escapes the workspace.");
+      }
+      let absolute: string;
+      try {
+        absolute = await realpath(candidate);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          throw new Error("Directory does not exist or is not a directory.");
+        }
+        throw error;
+      }
       const relative = path.relative(canonicalRoot, absolute);
-      if ((relative && relative.startsWith("..")) || path.isAbsolute(relative) || !(await stat(absolute)).isDirectory()) throw new Error("Directory escapes the workspace or is not a directory.");
+      if ((relative && (relative === ".." || relative.startsWith(`..${path.sep}`))) ||
+          path.isAbsolute(relative)) {
+        throw new Error("Directory escapes the workspace through a symbolic link.");
+      }
       if (relative) assertSafeRelativePath(relative);
+      let info;
+      try {
+        info = await stat(absolute);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          throw new Error("Directory does not exist or is not a directory.");
+        }
+        throw error;
+      }
+      if (!info.isDirectory()) throw new Error("Requested workspace path is not a directory.");
       const entries = await readdir(absolute, { withFileTypes: true });
       const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
-      return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name.toLowerCase()))
-        .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" })) };
+      return {
+        directory: requested,
+        canonicalDirectory: absolute,
+        entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name.toLowerCase()))
+          .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" }))
+      };
     }
     case "workspace.read": {
       if (typeof a.path !== "string") throw new Error("path is required.");
