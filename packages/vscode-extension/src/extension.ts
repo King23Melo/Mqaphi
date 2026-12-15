@@ -234,12 +234,13 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     vscode.window.showWarningMessage("Connect the GitHub mailbox first.");
     return;
   }
+  const arveloGate = await acceptedArveloGate(context, workspace);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GITHUB_TOKEN: token,
     BRIDGE_WORKSPACE_ROOT: workspace,
-    BRIDGE_ARVELO_GATE_ACCEPTED: (await acceptedArveloGate(context, workspace)) ? "1" : "0",
-    BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: (await acceptedArveloGate(context, workspace))?.workspaceRoot ?? "",
+    BRIDGE_ARVELO_GATE_ACCEPTED: arveloGate ? "1" : "0",
+    BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: arveloGate?.workspaceRoot ?? "",
     BRIDGE_MAILBOX_REPO: settings.mailboxRepo,
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
