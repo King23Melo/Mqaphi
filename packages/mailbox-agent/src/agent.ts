@@ -1628,7 +1628,7 @@ async function poll() {
   // including after restart or a partially successful GitHub state write. A queued
   // assignment can still be governance-blocked by dependencies or invalid ranking
   // metadata; preserve bridge-blocked until that condition is actually cleared.
-  // Reuse the scheduler helpers imported above for governance-label reconciliation.
+  const { evaluateAssignment, parseAssignmentRankingLabels, selectEligibleAssignments } = await import("./assignment-scheduler.js");
   const schedulingRecords = currentRecords.map(record => {
     const issue = assignmentIssues.find(item => item.number === record.issueNumber);
     const labels = (issue?.labels ?? []).map((label: any) => String(typeof label === "string" ? label : label.name ?? ""));
@@ -1690,7 +1690,7 @@ async function poll() {
   const eligible = new Set<string>();
   const invalidRankingIds = new Set<string>();
   const issueByNumber = new Map(issues.map((issue: any) => [issue.number, issue]));
-  const { selectEligibleAssignments, parseAssignmentRankingLabels, evaluateAssignment } = await import("./assignment-scheduler.js");
+  // Scheduler helpers are initialized above for label reconciliation and reused here.
   const graph = currentRecords.map(r => {
     const issue = issueByNumber.get(r.issueNumber) as any;
     const labels = (issue?.labels ?? []).map((label: any) => String(typeof label === "string" ? label : label.name ?? ""));
