@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -448,4 +448,17 @@ test("durable assignment identity rejects stale task IDs, assignment IDs, worksp
   assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, assignmentId: "unrelated-assignment" }), /identity.*changed/);
   assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, expectedWorkspaceRoot: "C:\\Other" }), /identity.*changed/);
   assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, envelopeRevision: 4 }), /identity.*changed/);
+});
+
+
+test("progress marker detection recognises persisted execution evidence", () => {
+  assert.equal(hasAssignmentProgressMarker([
+    "<!-- bridge-assignment-started:task-1 -->"
+  ]), true);
+  assert.equal(hasAssignmentProgressMarker([
+    "<!-- bridge-step-result:task-1:inspect -->"
+  ]), true);
+  assert.equal(hasAssignmentProgressMarker([
+    "ordinary discussion without a lifecycle marker"
+  ]), false);
 });
