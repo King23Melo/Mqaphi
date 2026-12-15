@@ -6,6 +6,7 @@ const envelope = (task: Record<string, unknown>) => {
   const normalized = { ...task };
   if (task.operation === "assignment.execute") {
     const args = { ...(task.args as Record<string, unknown>) };
+    if (!Object.prototype.hasOwnProperty.call(args, "assignmentId")) args.assignmentId = `test-${String(task.taskId)}`;
     args.expectedWorkspaceRoot ??= process.cwd();
     args.assignmentRevision ??= 1;
     normalized.args = args;
@@ -28,6 +29,29 @@ test("accepts an explicit guided assignment with ordered atomic steps", () => {
     ]
   };
   assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "assignment-001", operation: "assignment.execute", args })).operation, "assignment.execute");
+});
+
+test("rejects assignments with missing, null, empty, or malformed assignment identifiers", () => {
+  const base = {
+    objective: "Validate mandatory assignment identity",
+    guidelines: ["Reject invalid identity before execution."],
+    steps: [{ id: "must-not-run", instruction: "Read workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const marker = "<!-- the-bridge-task:v1 -->\\n";
+  const raw = (args: Record<string, unknown>) => marker + JSON.stringify({
+    schemaVersion: 1, taskId: "invalid-assignment-id", operation: "assignment.execute", args: {
+      ...base, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 1, ...args
+    }
+  });
+  assert.throws(() => parseTask(marker + JSON.stringify({
+    schemaVersion: 1, taskId: "missing-assignment-id", operation: "assignment.execute", args: {
+      ...base, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 1
+    }
+  })), /Assignment ID is required/);
+  for (const assignmentId of [null, "", "has spaces", "x".repeat(81), "../escape", 42]) {
+    assert.throws(() => parseTask(raw({ assignmentId })), /Assignment ID is required/);
+  }
+  assert.equal(parseTask(raw({ assignmentId: "valid.ID-123" })).args.assignmentId, "valid.ID-123");
 });
 
 test("rejects assignments without explicit steps or with nested assignments", () => {
