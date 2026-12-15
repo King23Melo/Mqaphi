@@ -37,6 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly failedCommentReads = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
@@ -70,6 +71,10 @@ class AgentHarness {
 
   failNextDurableStateWrites(issueNumber: number, count = 1): void {
     this.failedStateWrites.set(issueNumber, count);
+  }
+
+  failNextCommentReads(issueNumber: number, count = 1): void {
+    this.failedCommentReads.set(issueNumber, count);
   }
 
   failNextLabelWrites(issueNumber: number, count = 1): void {
@@ -125,7 +130,15 @@ class AgentHarness {
     if (commentsMatch) {
       const number = Number(commentsMatch[1]);
       const list = this.comments.get(number) ?? [];
-      if (request.method === "GET") { json(response, 200, list); return; }
+      if (request.method === "GET") {
+        const failures = this.failedCommentReads.get(number) ?? 0;
+        if (failures > 0) {
+          this.failedCommentReads.set(number, failures - 1);
+          json(response, 503, { message: "simulated transient issue-comment read failure" });
+          return;
+        }
+        json(response, 200, list); return;
+      }
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
@@ -1458,6 +1471,44 @@ test("workspace.list rejects missing directories without reporting a GitHub publ
     const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(result.ok, false);
     assert.match(result.error, /does not exist or is not a directory/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("transient GitHub issue-comment read failure is retried before assignment execution", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-read-retry-"));
+  const args = {
+    assignmentId: "comment-read-retry-assignment",
+    objective: "Verify safe retry of transient GitHub comment reads",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1106, taskBody("comment-read-retry", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failNextCommentReads(1106, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1106).some(body => body.includes("<!-- bridge-result:comment-read-retry -->")),
+      "assignment completion after transient comment read failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1106).find(body => body.includes("<!-- bridge-result:comment-read-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(harness.requests.filter(request => request.includes("/issues/1106/comments") && request.startsWith("GET ")).length >= 2, true);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
