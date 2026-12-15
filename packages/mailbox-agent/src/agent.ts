@@ -12,6 +12,7 @@ import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignme
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
+import { arveloGateRejection } from "./arvelo-gate.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1097,32 +1098,15 @@ async function assertArveloWorkspaceGate(): Promise<void> {
     cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
   })).stdout.trim();
   if (!origin) throw new Error("M0/A0 execution gate blocked: Git origin is missing; repository identity cannot be established.");
-  const normalized = origin.trim()
-    .replace(/^git@github.com:/i, "https://github.com/")
-    .replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
-  if (normalized === "https://github.com/melusin90-pixel/arvelo") {
-    throw new Error("M0/A0 execution gate blocked: production repository melusin90-pixel/Arvelo is prohibited. Use ketoecrafts/Arvelo-testing.");
-  }
-  if (normalized !== "https://github.com/ketoecrafts/arvelo-testing") return;
-  const configuredRoot = process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT;
-  if (process.env.BRIDGE_ARVELO_GATE_ACCEPTED !== "1" || !configuredRoot) {
-    throw new Error("M0/A0 execution gate blocked: Arvelo workspace has not completed M0 verification and explicit A0 acceptance in VS Code.");
-  }
-  const [actualRoot, acceptedRoot] = await Promise.all([
-    realpath(workspace!),
-    realpath(configuredRoot)
-  ]);
-  const comparable = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
-  if (comparable(actualRoot) !== comparable(acceptedRoot)) {
-    throw new Error("M0/A0 execution gate blocked: accepted workspace root no longer matches the active Arvelo repository.");
-  }
-  const verifiedOrigin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
-    cwd: actualRoot, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
-  })).stdout.trim().replace(/^git@github.com:/i, "https://github.com/")
-    .replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
-  if (verifiedOrigin !== normalized) {
-    throw new Error("M0/A0 execution gate blocked: Arvelo origin changed after acceptance.");
-  }
+  const actualRoot = await realpath(workspace!);
+  const rejection = arveloGateRejection({
+    origin,
+    accepted: process.env.BRIDGE_ARVELO_GATE_ACCEPTED === "1",
+    acceptedWorkspaceRoot: process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT,
+    actualWorkspaceRoot: actualRoot,
+    platform: process.platform
+  });
+  if (rejection) throw new Error(rejection);
 }
 
 async function processIssue(issue: any): Promise<void> {
