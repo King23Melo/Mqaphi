@@ -27,7 +27,7 @@ function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-function inheritedGitEnvironmentKeys(env: NodeJS.ProcessEnv): string[] {
+function inheritedWorkspaceCommandEnvironmentKeys(env: NodeJS.ProcessEnv): string[] {
   // Record key names only. Never retain or log the corresponding values.
   return Object.keys(env).filter(key => /^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)).sort((left, right) =>
     left.toUpperCase() < right.toUpperCase() ? -1 : left.toUpperCase() > right.toUpperCase() ? 1 : 0
@@ -550,7 +550,7 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
     : String(cause?.stdout ?? failure.stdout ?? "");
   const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
   const code = cause?.code ?? failure.code;
-  const inheritedOverrideKeys = inheritedGitEnvironmentKeys(process.env);
+  const inheritedOverrideKeys = inheritedWorkspaceCommandEnvironmentKeys(process.env);
   // Child Git/npm processes still receive only the sanitized environment. Keep
   // a separate, value-free record so diagnostics can prove an override was
   // detected and stripped without misclassifying an ordinary non-Git folder.
