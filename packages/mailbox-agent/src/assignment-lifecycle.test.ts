@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64) });
 
@@ -489,4 +489,44 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
   const cancelled = applyLeadEngineerCommand(paused, { action: "resolve", assignmentId: "PAUSE", resolution: "cancel" }, "King23Melo");
   assert.equal(cancelled.state, "cancelled");
   assert.equal(cancelled.slotHeld, false);
+});
+
+test("central transition graph rejects every unlisted state change and permits every declared edge", () => {
+  const states = [
+    "queued", "blocked", "running", "paused-at-checkpoint",
+    "agent-succeeded-awaiting-review", "lead-engineer-accepted",
+    "failed-awaiting-resolution", "reopened-ready-to-resume",
+    "invalidated-dependency-review", "cancelled"
+  ] as const;
+  const source = (state: typeof states[number]) => validateDurableAssignment({
+    ...record("GRAPH-" + state.replace(/[^A-Za-z0-9]/g, "-")),
+    state,
+    revision: 2,
+    updatedAt: new Date().toISOString()
+  });
+  for (const from of states) {
+    for (const to of states) {
+      const allowed = isAllowedAssignmentTransition(from, to);
+      assert.equal(allowed, (() => {
+        try { transitionAssignment(source(from), { state: to }); return true; }
+        catch { return false; }
+      })(), `transition graph and enforcement disagree for ${from} -> ${to}`);
+      if (!allowed) {
+        assert.throws(
+          () => transitionAssignment(source(from), { state: to }),
+          new RegExp(`Illegal assignment lifecycle transition: ${from} -> ${to}`)
+        );
+      }
+    }
+  }
+});
+
+test("queued assignments cannot jump directly to agent success, Lead Engineer acceptance, or resume", () => {
+  const queued = record("NO-SKIP");
+  for (const state of ["agent-succeeded-awaiting-review", "lead-engineer-accepted", "reopened-ready-to-resume", "paused-at-checkpoint"] as const) {
+    assert.throws(
+      () => transitionAssignment(queued, { state }),
+      /Illegal assignment lifecycle transition/
+    );
+  }
 });
