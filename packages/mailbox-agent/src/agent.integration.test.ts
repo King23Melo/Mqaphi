@@ -1470,12 +1470,20 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     assignmentRevision: 1,
     objective: "Exercise live mailbox lifecycle reporting",
     guidelines: ["Perform only the supplied read-only workspace listing."],
-    steps: [{
-      id: "inspect",
-      instruction: "List the assigned workspace root.",
-      operation: "workspace.list",
-      args: { directory: "." }
-    }],
+    steps: [
+      {
+        id: "inspect",
+        instruction: "List the assigned workspace root.",
+        operation: "workspace.list",
+        args: { directory: "." }
+      },
+      {
+        id: "inspect-again",
+        instruction: "Repeat the read-only workspace listing after the first durable checkpoint.",
+        operation: "workspace.list",
+        args: { directory: "." }
+      }
+    ],
     ...extra
   });
   const liveIssue = makeIssue(794, taskBody("live-task", "assignment.execute", makeAssignment("live-assignment", "live-task")));
