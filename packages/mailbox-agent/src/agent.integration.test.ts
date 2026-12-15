@@ -198,7 +198,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -238,7 +238,7 @@ class AgentHarness {
         BRIDGE_MAILBOX_ACTOR: "King23Melo",
         BRIDGE_WORKSPACE_ROOT: workspace,
         BRIDGE_POLL_INTERVAL_MS: "40",
-        BRIDGE_MAX_CONCURRENT_TASKS: "2",
+        BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
         BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: "2",
         ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
         GITHUB_TOKEN: "integration-test-token"
@@ -1455,6 +1455,90 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     assert.equal(assignment.totalSteps, 1);
     assert.equal(assignment.slotHeld, false);
   } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("live mailbox diagnostics and dashboard track concurrent running and held assignments", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-live-mailbox-diagnostics-"));
+  const makeAssignment = (assignmentId: string, taskId: string, extra: Record<string, unknown> = {}) => ({
+    assignmentId,
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Exercise live mailbox lifecycle reporting",
+    guidelines: ["Perform only the supplied read-only workspace listing."],
+    steps: [{
+      id: "inspect",
+      instruction: "List the assigned workspace root.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }],
+    ...extra
+  });
+  const liveIssue = makeIssue(794, taskBody("live-task", "assignment.execute", makeAssignment("live-assignment", "live-task")));
+  const heldIssue = makeIssue(795, taskBody("held-task", "assignment.execute", makeAssignment("held-assignment", "held-task", { testPauseAfterCheckpoint: 1 })));
+  const diagnosticsIssue = makeIssue(796, taskBody("live-diagnostics", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([liveIssue, heldIssue, diagnosticsIssue]);
+  const releaseLive = harness.pauseComment(794, "bridge-step-started:live-task:inspect");
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 3);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+
+    await waitFor(
+      () => harness.isPauseReached && commentBodies(harness, 795).some(body => {
+        const marker = "<!-- bridge-assignment-state:v1 -->";
+        if (!body.includes(marker)) return false;
+        try {
+          const record = JSON.parse(body.slice(body.indexOf(marker) + marker.length).trim());
+          return record.state === "paused-at-checkpoint" && record.slotHeld === true;
+        } catch { return false; }
+      }),
+      "one running and one checkpoint-held assignment",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+
+    await waitFor(
+      () => commentBodies(harness, 796).some(body => body.includes("<!-- bridge-result:live-diagnostics -->")),
+      "live mailbox diagnostics result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 796).find(body => body.includes("<!-- bridge-result:live-diagnostics -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const mailbox = result.result.mailbox as {
+      capturedAt: string; maxSlots: number; occupiedSlots: number; availableSlots: number;
+      assignments: Array<{ assignmentId: string; state: string; slotHeld: boolean }>
+    };
+    assert.equal(mailbox.maxSlots, 2);
+    assert.equal(mailbox.occupiedSlots, 2, "diagnostics must count both the running and held assignment");
+    assert.equal(mailbox.availableSlots, 0, "diagnostics must not advertise slots already held by active work");
+    assert.ok(mailbox.assignments.some(item => item.assignmentId === "live-assignment" && item.state === "running" && item.slotHeld));
+    assert.ok(mailbox.assignments.some(item => item.assignmentId === "held-assignment" && item.state === "paused-at-checkpoint" && item.slotHeld));
+
+    await waitFor(
+      () => stdout.split(/\\r?\\n/).some(line => {
+        if (!line.includes('"type":"dashboard_snapshot"')) return false;
+        try {
+          const snapshot = JSON.parse(line);
+          return snapshot.occupiedSlots === 2 &&
+            snapshot.assignments?.some((item: any) => item.assignmentId === "live-assignment" && item.state === "running") &&
+            snapshot.assignments?.some((item: any) => item.assignmentId === "held-assignment" && item.state === "paused-at-checkpoint");
+        } catch { return false; }
+      }),
+      "live dashboard snapshot for concurrent assignments",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+  } finally {
+    releaseLive();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
