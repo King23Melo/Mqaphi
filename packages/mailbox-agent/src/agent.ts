@@ -10,6 +10,7 @@ import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, 
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
+import { getIsolationReadiness } from "./isolation-readiness.js";
 
 const execFileAsync = promisify(execFile);
 const API = (() => {
@@ -426,6 +427,10 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
     }
     case "workspace.backups": {
       return await listWorkspaceBackups(workspace!);
+    }
+    case "workspace.isolation.status": {
+      // This is deliberately read-only. The mailbox cannot enable or execute worktrees.
+      return getIsolationReadiness();
     }
     case "workspace.diagnostics": {
       const workspacePath = await realpath(workspace!);
