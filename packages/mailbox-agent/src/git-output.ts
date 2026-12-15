@@ -72,7 +72,7 @@ export function classifyGitFailure(input: {
   if (/not a git repository|outside a work tree|outside a working tree|must be run in a work tree/i.test(input.message)) {
     return "not-a-repository";
   }
-  const hasExplicitFailureDiagnostic = /\\b(?:fatal|error):/i.test(input.message);
+  const hasExplicitFailureDiagnostic = /\b(?:fatal|error):/i.test(input.message);
   if (String(input.exitCode ?? "") === "128" &&
       input.hasGitMetadata === false &&
       !hasExplicitFailureDiagnostic) {
