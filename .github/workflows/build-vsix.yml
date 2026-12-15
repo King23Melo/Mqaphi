@@ -3,24 +3,41 @@ on:
   pull_request:
     paths:
       - "packages/**"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/build-vsix.yml"
   push:
-    branches: ["wp4/github-mailbox-agent", "upgrade/mqaphi-complete-suite-0.11.0"]
+    branches:
+      - "wp4/github-mailbox-agent"
+      - "upgrade/mqaphi-complete-suite-0.11.0"
+      - "qualification/mqaphi-0.11.3-testing-toolchain"
     paths:
       - "packages/**"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/build-vsix.yml"
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   package:
-    runs-on: ubuntu-latest
+    name: Package VSIX (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu
+            os: ubuntu-latest
+          - name: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
+          cache: npm
+      - run: npm ci
       - name: Enforce dependency security audit
         run: npm audit --audit-level=low
       - name: Build VSIX
@@ -28,7 +45,7 @@ jobs:
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mqaphi-vscode-0.11.3
+          name: mqaphi-vscode-0.11.3-${{ matrix.name }}
           path: packages/vscode-extension/*.vsix
           if-no-files-found: error
           retention-days: 14
