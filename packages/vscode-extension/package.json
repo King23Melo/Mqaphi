@@ -33,6 +33,10 @@
         "title": "Mqaphi: Show Status"
       },
       {
+        "command": "theBridge.showDashboard",
+        "title": "Mqaphi: Show Engineering Dashboard"
+      },
+      {
         "command": "theBridge.refreshRecovery",
         "title": "Mqaphi: Refresh Recovery Centre"
       }
@@ -90,6 +94,10 @@
         {
           "id": "mqaphi.recovery",
           "name": "Mqaphi Recovery Centre"
+        },
+        {
+          "id": "mqaphi.dashboard",
+          "name": "Mqaphi Control"
         }
       ]
     }
