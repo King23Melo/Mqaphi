@@ -1648,6 +1648,76 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
 });
 
 
+test("dependent assignment stays blocked until its prerequisite is Lead Engineer accepted", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dependency-acceptance-gate-"));
+  const prerequisite = makeIssue(802, taskBody("dependency-prerequisite-task", "assignment.execute", {
+    assignmentId: "dependency-prerequisite",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Complete prerequisite work but leave it awaiting Lead Engineer review.",
+    guidelines: ["Read-only workspace listing only."],
+    dependsOn: [],
+    steps: [{ id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  }));
+  const dependent = makeIssue(803, taskBody("dependency-dependent-task", "assignment.execute", {
+    assignmentId: "dependency-dependent",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Remain blocked until the prerequisite is explicitly accepted.",
+    guidelines: ["Do not execute until the scheduler confirms prerequisite acceptance."],
+    dependsOn: ["dependency-prerequisite"],
+    steps: [{ id: "must-wait", instruction: "This step must not run before Lead Engineer acceptance.", operation: "workspace.list", args: { directory: "." } }]
+  }));
+  const harness = new AgentHarness([prerequisite, dependent]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 802).some(body => body.includes("<!-- bridge-result:dependency-prerequisite-task -->")),
+      "prerequisite completion awaiting review",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const readState = (issueNumber: number): Record<string, unknown> | undefined => {
+      const marker = "<!-- bridge-assignment-state:v1 -->";
+      const bodies = commentBodies(harness, issueNumber).filter(body => body.includes(marker));
+      const latest = bodies.at(-1);
+      if (!latest) return undefined;
+      try { return JSON.parse(latest.slice(latest.indexOf(marker) + marker.length).trim()); }
+      catch { return undefined; }
+    };
+    await waitFor(
+      () => readState(802)?.state === "agent-succeeded-awaiting-review" &&
+        readState(803)?.state === "queued" &&
+        dependent.labels.some(label => label.name === "bridge-blocked"),
+      "dependent blocked behind prerequisite awaiting review",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const pollsAfterPrerequisite = harness.requests.filter(request =>
+      request.startsWith("GET ") && request.includes("/issues?state=open&labels=bridge-task")
+    ).length;
+    await waitFor(
+      () => harness.requests.filter(request =>
+        request.startsWith("GET ") && request.includes("/issues?state=open&labels=bridge-task")
+      ).length >= pollsAfterPrerequisite + 3,
+      "three additional scheduler polls while prerequisite remains unaccepted",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(readState(802)?.state, "agent-succeeded-awaiting-review");
+    assert.equal(readState(803)?.state, "queued");
+    assert.equal(commentBodies(harness, 803).some(body => body.includes("<!-- bridge-started:dependency-dependent-task -->")), false);
+    assert.equal(commentBodies(harness, 803).some(body => body.includes("<!-- bridge-step-started:dependency-dependent-task:must-wait -->")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
 test("workspace.status reports a non-Git workspace without failing the read-only operation", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-status-nongit-"));
   const issue = makeIssue(1101, taskBody("status-nongit", "workspace.status", {}));
