@@ -501,3 +501,18 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
   assert.equal(cancelled.state, "cancelled");
   assert.equal(cancelled.slotHeld, false);
 });
+
+test("Lead Engineer resolve command is idempotent after state persistence but before receipt publication", () => {
+  const paused = transitionAssignment(record("RECEIPT-REPLAY"), {
+    state: "paused-at-checkpoint", slotHeld: true, nextStepIndex: 1,
+    completedStepIds: ["step-one"], pausedAtCheckpoint: 1
+  });
+  const command = { action: "resolve" as const, assignmentId: "RECEIPT-REPLAY", resolution: "resume" as const };
+  const applied = applyLeadEngineerCommand(paused, command, "King23Melo");
+  assert.equal(applied.state, "reopened-ready-to-resume");
+  const replayed = applyLeadEngineerCommand(applied, command, "King23Melo");
+  assert.equal(replayed, applied);
+  assert.equal(replayed.revision, applied.revision);
+  assert.equal(replayed.nextStepIndex, 1);
+  assert.deepEqual(replayed.completedStepIds, ["step-one"]);
+});
