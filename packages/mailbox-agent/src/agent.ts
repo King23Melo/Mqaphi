@@ -9,7 +9,7 @@ import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
-import { assertWorkspaceIdentity } from "./workspace-identity.js";
+import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
 
@@ -627,9 +627,59 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
     case "workspace.status": {
       const workspacePath = await realpath(workspace!);
       const git = await inspectGitStatus();
-      return git.available
-        ? { schemaVersion: 1, workspacePath, gitAvailable: true, status: git.status }
-        : { schemaVersion: 1, workspacePath, gitAvailable: false, reason: git.reason, error: git.error };
+      if (!git.available) {
+        return { schemaVersion: 1, workspacePath, gitAvailable: false, reason: git.reason, error: git.error };
+      }
+      try {
+        const [topLevelRaw, branchRaw, headShaRaw, remoteNamesRaw, trackedRaw, untrackedRaw, dirtyRaw] = await Promise.all([
+          runGit(["rev-parse", "--show-toplevel"]),
+          runGit(["branch", "--show-current"]),
+          runGit(["rev-parse", "HEAD"]),
+          runGit(["remote"]),
+          runGit(["ls-files", "-z"]),
+          runGit(["ls-files", "--others", "--exclude-standard", "-z"]),
+          runGit(["status", "--porcelain=v1", "--untracked-files=all"])
+        ]);
+        const topLevel = await realpath(topLevelRaw.trim());
+        const remoteNames = remoteNamesRaw.split(/\\r?\\n/).map(value => value.trim()).filter(Boolean);
+        const remotes = await Promise.all(remoteNames.map(async name => ({
+          name,
+          urls: (await runGit(["remote", "get-url", "--all", name])).split(/\\r?\\n/).map(value => value.trim()).filter(Boolean).map(redactGitRemote)
+        })));
+        const tracked = trackedRaw.split("\\0").filter(Boolean);
+        const untracked = untrackedRaw.split("\\0").filter(Boolean);
+        const allKnownPaths = [...tracked, ...untracked];
+        return {
+          schemaVersion: 1,
+          workspacePath,
+          gitAvailable: true,
+          status: git.status,
+          repositoryIdentity: {
+            available: true,
+            topLevel,
+            matchesWorkspaceRoot: process.platform === "win32"
+              ? topLevel.toLowerCase() === workspacePath.toLowerCase()
+              : topLevel === workspacePath,
+            branch: branchRaw.trim() || null,
+            headSha: headShaRaw.trim(),
+            dirty: dirtyRaw.length > 0,
+            remotes,
+            origin: remotes.find(remote => remote.name === "origin")?.urls[0] ?? null,
+            trackedFileCount: tracked.length,
+            untrackedFiles: untracked,
+            sensitiveFilenameCandidates: findSensitiveFilenameCandidates(allKnownPaths)
+          }
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Git repository identity could not be inspected.";
+        return {
+          schemaVersion: 1,
+          workspacePath,
+          gitAvailable: true,
+          status: git.status,
+          repositoryIdentity: { available: false, reason: message.slice(0, 1000) }
+        };
+      }
     }
     case "workspace.backups": {
       return await listWorkspaceBackups(workspace!);
