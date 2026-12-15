@@ -655,6 +655,7 @@ async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeo
 }
 
 async function captureAssignmentGitEvidence(): Promise<{
+  capturedAt: string;
   available: boolean;
   branch?: string;
   commitSha?: string;
@@ -675,6 +676,7 @@ async function captureAssignmentGitEvidence(): Promise<{
       .slice(0, 500)
       .sort();
     return {
+      capturedAt: new Date().toISOString(),
       available: true,
       branch: branch.trim() || "(detached HEAD)",
       commitSha: commitSha.trim(),
@@ -682,10 +684,39 @@ async function captureAssignmentGitEvidence(): Promise<{
     };
   } catch (error) {
     return {
+      capturedAt: new Date().toISOString(),
       available: false,
       error: error instanceof Error ? error.message.slice(0, 500) : "Git evidence could not be collected."
     };
   }
+}
+
+async function getAssignmentBaselineGitEvidence(
+  issue: any,
+  task: ReturnType<typeof parseTask>
+): Promise<Awaited<ReturnType<typeof captureAssignmentGitEvidence>>> {
+  const marker = `bridge-assignment-inventory-before:${task.taskId}`;
+  const comments = await fetchAllIssueComments(issue.number);
+  const existing = comments.find(comment =>
+    isAuthorizedActor(comment.user?.login, allowedActor) && String(comment.body ?? "").includes(`<!-- ${marker} -->`)
+  );
+  if (existing) {
+    const body = String(existing.body ?? "");
+    const payloadStart = body.indexOf("Mqaphi result:");
+    if (payloadStart < 0) throw new Error("Persisted pre-assignment workspace inventory is malformed; refusing to replace the baseline.");
+    try {
+      const parsed = JSON.parse(body.slice(payloadStart + "Mqaphi result:".length).trim()) as Awaited<ReturnType<typeof captureAssignmentGitEvidence>>;
+      if (typeof parsed.capturedAt !== "string" || typeof parsed.available !== "boolean") {
+        throw new Error("Pre-assignment inventory schema is invalid.");
+      }
+      return parsed;
+    } catch (error) {
+      throw new Error(`Persisted pre-assignment workspace inventory is invalid: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
+  }
+  const baseline = await captureAssignmentGitEvidence();
+  await postComment(issue.number, marker, baseline);
+  return baseline;
 }
 
 async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, durable: DurableAssignment) {
@@ -697,8 +728,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
 
   const expectedWorkspaceRoot = String(task.args.expectedWorkspaceRoot);
   const workspacePath = await assertTaskWorkspaceIdentity(task);
+  const gitEvidenceBefore = await getAssignmentBaselineGitEvidence(issue, task);
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
     status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+    gitEvidenceBefore,
     assignmentRevision: task.args.assignmentRevision, checkpoint: startIndex, executionState: "running",
     objective, guidelines, totalSteps: steps.length,
     executionModel: "sequential; explicit instructions only; no autonomous step generation"
@@ -827,7 +860,20 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   // success report, producing a misleading completed report for invalidated work.
   return await withMutationLock(async () => {
     await assertAssignmentNotInvalidated(issue, task);
-    const gitEvidence = await captureAssignmentGitEvidence();
+    const gitEvidenceAfter = await captureAssignmentGitEvidence();
+    const beforePaths = new Set(gitEvidenceBefore.changedFiles ?? []);
+    const afterPaths = new Set(gitEvidenceAfter.changedFiles ?? []);
+    const gitEvidence = {
+      before: gitEvidenceBefore,
+      after: gitEvidenceAfter,
+      comparisonAvailable: gitEvidenceBefore.available && gitEvidenceAfter.available,
+      newlyChangedPaths: gitEvidenceAfter.available
+        ? [...afterPaths].filter(file => !beforePaths.has(file)).sort()
+        : [],
+      pathsNoLongerChanged: gitEvidenceBefore.available && gitEvidenceAfter.available
+        ? [...beforePaths].filter(file => !afterPaths.has(file)).sort()
+        : []
+    };
     const report = {
       status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
       workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
