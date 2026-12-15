@@ -126,11 +126,11 @@ async function postComment(number: number, marker: string, payload: unknown) {
   });
 }
 
-async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected") {
+async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected" | "queued") {
   const names = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name)
     .filter((name: string) => !["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"].includes(name));
-  const label = ({ complete: "bridge-complete", failed: "bridge-failed", running: "bridge-running", review: "bridge-review", blocked: "bridge-blocked", invalidated: "bridge-invalidated", rejected: "bridge-rejected" } as const)[state];
-  names.push(label);
+  const label = state === "queued" ? undefined : ({ complete: "bridge-complete", failed: "bridge-failed", running: "bridge-running", review: "bridge-review", blocked: "bridge-blocked", invalidated: "bridge-invalidated", rejected: "bridge-rejected" } as const)[state];
+  if (label) names.push(label);
   await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
 }
 
@@ -1281,10 +1281,13 @@ async function poll() {
       record.state === "failed-awaiting-resolution" ? "bridge-failed" :
       record.state === "agent-succeeded-awaiting-review" ? "bridge-review" :
       record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "bridge-complete" :
-      record.state === "invalidated-dependency-review" ? "bridge-invalidated" : "bridge-blocked";
+      record.state === "invalidated-dependency-review" ? "bridge-invalidated" :
+      record.state === "blocked" ? "bridge-blocked" : undefined;
+    const lifecycleLabels = ["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"];
     const actual = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name);
-    if (!actual.includes(expectedLabel) || actual.some((name: string) => name.startsWith("bridge-") && name !== "bridge-task" && name !== expectedLabel && ["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"].includes(name))) {
-      try { await updateLabels(issue, record.state === "running" ? "running" : record.state === "failed-awaiting-resolution" ? "failed" : record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "complete" : record.state === "invalidated-dependency-review" ? "invalidated" : "blocked"); }
+    if ((expectedLabel ? !actual.includes(expectedLabel) : lifecycleLabels.some(name => actual.includes(name))) ||
+        actual.some((name: string) => lifecycleLabels.includes(name) && name !== expectedLabel)) {
+      try { await updateLabels(issue, record.state === "running" ? "running" : record.state === "failed-awaiting-resolution" ? "failed" : record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "complete" : record.state === "invalidated-dependency-review" ? "invalidated" : record.state === "blocked" ? "blocked" : "queued"); }
       catch (error) { console.error(`Lifecycle label reconciliation failed for ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`); }
     }
   }
