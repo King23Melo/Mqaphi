@@ -468,3 +468,25 @@ test("progress marker detection recognises persisted execution evidence", () => 
     "ordinary discussion without a lifecycle marker"
   ]), false);
 });
+
+
+test("deliberate test checkpoint pause is durable, holds its slot, and requires explicit resolution", () => {
+  const running = transitionAssignment(record("PAUSE"), {
+    state: "running", slotHeld: true, nextStepIndex: 1, completedStepIds: ["step-one"]
+  });
+  const paused = transitionAssignment(running, {
+    state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: 1
+  });
+  assert.equal(validateDurableAssignment(JSON.parse(JSON.stringify(paused))).state, "paused-at-checkpoint");
+  assert.equal(countOccupiedSlots([paused]), 1);
+  assert.throws(() => applyLeadEngineerCommand(paused, { action: "accept", assignmentId: "PAUSE" }, "King23Melo"));
+  const resumed = applyLeadEngineerCommand(paused, { action: "resolve", assignmentId: "PAUSE", resolution: "resume" }, "King23Melo");
+  assert.equal(resumed.state, "reopened-ready-to-resume");
+  assert.equal(resumed.pausedAtCheckpoint, undefined);
+  assert.equal(resumed.nextStepIndex, 1);
+  assert.deepEqual(resumed.completedStepIds, ["step-one"]);
+  assert.equal(countOccupiedSlots([resumed]), 0);
+  const cancelled = applyLeadEngineerCommand(paused, { action: "resolve", assignmentId: "PAUSE", resolution: "cancel" }, "King23Melo");
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(cancelled.slotHeld, false);
+});

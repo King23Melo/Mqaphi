@@ -14,6 +14,8 @@ export interface DurableAssignment {
   completedStepIds: string[];
   nextStepIndex: number;
   slotHeld?: boolean;
+  /** Durable test-only pause position; never inferred from an ordinary failure. */
+  pausedAtCheckpoint?: number | undefined;
   failedStepId?: string | undefined;
   activeStepId?: string | undefined;
   /** SHA-256 of the immutable task envelope used to create this assignment. */
@@ -63,6 +65,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       new Set(record.completedStepIds).size !== record.completedStepIds.length ||
       (record.activeStepId !== undefined && !validId(record.activeStepId)) ||
       (record.failedStepId !== undefined && !validId(record.failedStepId)) ||
+      (record.pausedAtCheckpoint !== undefined && (!Number.isSafeInteger(record.pausedAtCheckpoint) || record.pausedAtCheckpoint < 1 || record.pausedAtCheckpoint !== record.nextStepIndex)) ||
       (record.slotHeld !== undefined && typeof record.slotHeld !== "boolean") ||
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
       (record.error !== undefined && typeof record.error !== "string") ||
@@ -72,7 +75,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.envelopeRevision !== undefined && (!Number.isSafeInteger(record.envelopeRevision) || record.envelopeRevision < 1)) ||
       !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
-      !["queued","blocked","running","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
+      !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
   return record;
 }
@@ -157,13 +160,14 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
 export function markAssignmentIntegrityFailure(record: DurableAssignment, reason: string): DurableAssignment {
   if (record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
   const completed = record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted";
-  if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+  if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "paused-at-checkpoint" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
     return transitionAssignment(record, {
       state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
       slotHeld: completed ? false : true,
       activeStepId: undefined,
+      pausedAtCheckpoint: undefined,
       error: `Assignment integrity failure: ${reason}`.slice(0, 3000)
     });
   }
@@ -188,9 +192,9 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     }
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
-  if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review") throw new Error("Resolve applies only to failed or invalidated assignments.");
-  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
-  return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
+  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string, actor?: string, reason?: string): DurableAssignment[] {
@@ -210,7 +214,7 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
 }
 
 export function countOccupiedSlots(records: readonly DurableAssignment[]): number {
-  return records.filter(r => r.state === "running" || r.state === "failed-awaiting-resolution" || (r.state === "invalidated-dependency-review" && r.slotHeld === true)).length;
+  return records.filter(r => r.state === "running" || r.state === "paused-at-checkpoint" || r.state === "failed-awaiting-resolution" || (r.state === "invalidated-dependency-review" && r.slotHeld === true)).length;
 }
 
 export function validateAssignmentCollection(records: readonly DurableAssignment[]): void {

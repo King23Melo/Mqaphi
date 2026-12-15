@@ -37,6 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly failedLabelWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
   private nextCommentId = 1;
@@ -71,6 +72,14 @@ class AgentHarness {
     this.failedStateWrites.set(issueNumber, count);
   }
 
+  failNextLabelWrites(issueNumber: number, count = 1): void {
+    this.failedLabelWrites.set(issueNumber, count);
+  }
+
+  get remainingLabelWriteFailures(): number {
+    return [...this.failedLabelWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   pauseComment(issueNumber: number, marker: string): () => void {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
@@ -87,12 +96,14 @@ class AgentHarness {
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
-    this.requests.push(`${request.method} ${url.pathname}`);
+    this.requests.push(`${request.method} ${url.pathname}${url.search}`);
     if (request.method === "POST" && /\/repos\/[^/]+\/[^/]+\/labels$/.test(url.pathname)) {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
-      json(response, 200, this.issues); return;
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? "1"));
+      const start = (page - 1) * 100;
+      json(response, 200, this.issues.slice(start, start + 100)); return;
     }
     const issueMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)$`));
     if (issueMatch && (request.method === "GET" || request.method === "PATCH")) {
@@ -100,6 +111,12 @@ class AgentHarness {
       const issue = this.issues.find(item => item.number === number);
       if (request.method === "PATCH") {
         const update = await readBody(request);
+        const failures = this.failedLabelWrites.get(number) ?? 0;
+        if (issue && Array.isArray(update.labels) && failures > 0) {
+          this.failedLabelWrites.set(number, failures - 1);
+          json(response, 503, { message: "simulated transient lifecycle-label persistence failure" });
+          return;
+        }
         if (issue && Array.isArray(update.labels)) issue.labels = update.labels.map((name: string) => ({ name }));
       }
       json(response, issue ? 200 : 404, issue ?? { message: "Issue not found" }); return;
@@ -406,6 +423,72 @@ test("actual process restart converts persisted running work to held failure wit
   }
 });
 
+
+
+test("test-only checkpoint pause survives process restart and resumes only after explicit Lead Engineer command", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-test-pause-"));
+  const fixturePath = path.join(workspace, "checkpoint-fixture.txt");
+  const args = {
+    assignmentId: "pause-recovery-proof",
+    objective: "Pause after a durable first checkpoint and prove explicit restart recovery",
+    guidelines: ["Test-only pause must not run in production", "Do not replay the completed fixture creation"],
+    testPauseAfterCheckpoint: 1,
+    steps: [
+      { id: "create-fixture", instruction: "Create the deterministic recovery fixture", operation: "workspace.create", args: { path: "checkpoint-fixture.txt", content: "created-once" } },
+      { id: "read-fixture", instruction: "Read the existing fixture after explicit resume", operation: "workspace.read", args: { path: "checkpoint-fixture.txt", startLine: 1, maxLines: 10 } }
+    ]
+  };
+  const issue = makeIssue(730, taskBody("pause-recovery-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-assignment-state:v1 -->") &&
+      body.includes('"state":"paused-at-checkpoint"')), "durable checkpoint pause", 10_000, () => harness.diagnostics(child!));
+    const fs = await import("node:fs/promises");
+    assert.equal(await fs.readFile(fixturePath, "utf8"), "created-once");
+    let states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    let latest = states[states.length - 1];
+    assert.equal(latest.state, "paused-at-checkpoint");
+    assert.equal(latest.pausedAtCheckpoint, 1);
+    assert.equal(latest.nextStepIndex, 1);
+    assert.deepEqual(latest.completedStepIds, ["create-fixture"]);
+    assert.equal(latest.slotHeld, true);
+
+    await stopAgent(child);
+    child = harness.spawnAgent(workspace);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    latest = states[states.length - 1];
+    assert.equal(latest.state, "paused-at-checkpoint", "restart must preserve deliberate pause, not convert it into an ordinary failure");
+    assert.equal(latest.nextStepIndex, 1);
+    assert.equal(commentBodies(harness, 730).some(body => body.includes("<!-- bridge-step-started:pause-recovery-task:read-fixture -->")), false,
+      "the next step must not execute automatically after restart");
+
+    harness.addComment(730, "/mqaphi resolve pause-recovery-proof resume");
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"')),
+      "completion after explicit resume", 10_000, () => harness.diagnostics(child!));
+    const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"'))!;
+    assert.match(result, /created-once/);
+    assert.equal(await fs.readFile(fixturePath, "utf8"), "created-once", "completed mutation must not be replayed during resume");
+    states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    latest = states[states.length - 1];
+    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.nextStepIndex, 2);
+    assert.deepEqual(latest.completedStepIds, ["create-fixture", "read-fixture"]);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("actual agent restore preserves an external file replacement in a safety backup", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-race-"));
@@ -1007,7 +1090,186 @@ test("actual mailbox-agent returns project health diagnostics without mutating t
     assert.equal(typeof (result.result?.runtime as Record<string, unknown>)?.npm, "string");
     assert.equal(typeof (result.result?.readiness as Record<string, unknown>)?.ready, "boolean");
     assert.equal((result.result?.project as Record<string, unknown>)?.nodeModulesPresent, false);
+    const mailbox = result.result?.mailbox as Record<string, unknown>;
+    assert.equal(mailbox?.available, true);
+    assert.equal(typeof mailbox?.totalAssignments, "number");
+    assert.equal(typeof mailbox?.occupiedSlots, "number");
+    assert.equal(typeof mailbox?.availableSlots, "number");
     assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+
+test("mailbox diagnostics inventory paginates beyond the first 100 issues", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mailbox-pagination-"));
+  const background = Array.from({ length: 100 }, (_, index) => ({
+    number: 900 + index,
+    body: taskBody("untrusted-" + index, "workspace.status", {}),
+    user: { login: "untrusted-contributor" },
+    labels: [{ name: "bridge-task" }]
+  }));
+  const diagnosticsIssue = makeIssue(1001, taskBody("mailbox-page-two", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([...background, diagnosticsIssue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1001).some(body => body.includes("<!-- bridge-result:mailbox-page-two -->")),
+      "second-page mailbox diagnostics result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1001).find(item => item.includes("<!-- bridge-result:mailbox-page-two -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payloadText) as { result?: { mailbox?: { mailboxIssueCount?: number } } };
+    assert.equal(result.result?.mailbox?.mailboxIssueCount, 101);
+    assert.ok(harness.requests.some(request => request.includes("page=2")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("expected envelope rejection is reported separately from execution failure", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
+  const issue = makeIssue(795, taskBody("expected-rejection-task", "assignment.execute", { assignmentId: "expected-rejection-assignment", assignmentRevision: 1, expectedWorkspaceRoot: workspace, objective: "Reject an unsupported operation before execution", guidelines: ["Do not execute unsupported operations"], steps: [{ id: "invalid-step", instruction: "This operation must be rejected during envelope validation.", operation: "workspace.shell", args: { command: "must-not-run" } }] }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:795 -->")) &&
+        (harness.issues.find(item => item.number === 795)?.labels ?? []).some((label: any) =>
+          (typeof label === "string" ? label : label.name) === "bridge-rejected"
+        ),
+      "expected rejection result and lifecycle label",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 795).find(item => item.includes("<!-- bridge-result:795 -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payloadText) as { ok: boolean; outcome?: string; executionState?: string; phase?: string };
+    assert.equal(result.ok, false);
+    assert.equal(result.outcome, "expected-rejection");
+    assert.equal(result.executionState, "expected-rejection");
+    assert.equal(result.phase, "envelope-validation");
+    assert.ok((harness.issues.find(item => item.number === 795)?.labels ?? []).some((label: any) =>
+      (typeof label === "string" ? label : label.name) === "bridge-rejected"
+    ));
+    assert.equal(commentBodies(harness, 795).some(body => body.includes("bridge-started:expected-rejection-task")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("durable queued state removes stale lifecycle labels without scheduling untrusted work", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-label-reconcile-"));
+  const args = {
+    assignmentId: "queued-label-reconcile",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Verify lifecycle labels are reconciled from durable state",
+    guidelines: ["Do not execute work from an unauthorized actor"],
+    steps: [{ id: "inspect", instruction: "Inspect the workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const task = { taskId: "queued-label-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1002, taskBody(task.taskId, task.operation, args));
+  issue.user = { login: "untrusted-contributor" };
+  issue.labels.push({ name: "bridge-blocked" });
+  const durable = makeDurableAssignment({
+    assignmentId: args.assignmentId,
+    issueNumber: 1002,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: workspace,
+    envelopeRevision: 1
+  });
+  const seed: MockComment = {
+    id: 1200,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(durable)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[1002, [seed]]]));
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => !issue.labels.some(label => label.name === "bridge-blocked"),
+      "stale queued lifecycle label removal",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.ok(issue.labels.some(label => label.name === "bridge-task"));
+    assert.equal(issue.labels.some(label => label.name.startsWith("bridge-") && label.name !== "bridge-task"), false);
+    assert.equal(commentBodies(harness, 1002).some(body => body.includes("bridge-started:queued-label-task")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("durable accepted state retries lifecycle-label reconciliation after a transient GitHub failure", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-label-retry-"));
+  const args = {
+    assignmentId: "accepted-label-retry",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Verify durable state repairs labels after a transient API failure",
+    guidelines: ["Do not execute work from an unauthorized actor"],
+    steps: [{ id: "inspect", instruction: "Inspect the workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const task = { taskId: "accepted-label-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1003, taskBody(task.taskId, task.operation, args));
+  issue.user = { login: "untrusted-contributor" };
+  issue.labels.push({ name: "bridge-failed" });
+  const queued = makeDurableAssignment({
+    assignmentId: args.assignmentId,
+    issueNumber: 1003,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: workspace,
+    envelopeRevision: 1
+  });
+  const succeeded = transitionAssignment(queued, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const accepted = transitionAssignment(succeeded, {
+    state: "lead-engineer-accepted",
+    slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const seed: MockComment = {
+    id: 1300,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(accepted)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[1003, [seed]]]));
+  harness.failNextLabelWrites(1003, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => issue.labels.some(label => label.name === "bridge-complete") && harness.remainingLabelWriteFailures === 0,
+      "durable accepted-state label reconciliation retry",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(issue.labels.some(label => label.name === "bridge-failed"), false);
+    assert.equal(commentBodies(harness, 1003).some(body => body.includes("bridge-started:accepted-label-task")), false);
+    assert.equal(harness.requests.filter(request => request.startsWith("PATCH ") && request.includes("/issues/1003")).length >= 2, true);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
