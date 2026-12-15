@@ -1383,3 +1383,79 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+test("restart reconciles a verified completion report before treating the assignment as interrupted", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-finalize-recovery-"));
+  const args = {
+    assignmentId: "finalize-recovery",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Recover terminal evidence after a crash between report and lifecycle persistence",
+    guidelines: ["Do not replay completed work"],
+    steps: [{ id: "already-completed", instruction: "This step is already durably checkpointed", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const task = { taskId: "finalize-recovery-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1010, taskBody(task.taskId, task.operation, args));
+  const base = makeDurableAssignment({
+    assignmentId: args.assignmentId,
+    issueNumber: issue.number,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: workspace,
+    envelopeRevision: 1
+  });
+  const running = transitionAssignment(base, {
+    state: "running",
+    slotHeld: true,
+    startedAt: new Date().toISOString(),
+    completedStepIds: ["already-completed"],
+    nextStepIndex: 1
+  });
+  const report = {
+    status: "completed",
+    taskId: task.taskId,
+    assignmentId: args.assignmentId,
+    workspaceRoot: workspace,
+    assignmentRevision: 1,
+    operation: "assignment.execute",
+    checkpoint: 1,
+    executionState: "agent-succeeded-awaiting-review",
+    evidenceVersion: 1,
+    planSha256: assignmentPlanFingerprint(task),
+    completedStepIds: ["already-completed"],
+    completed: [{ id: "already-completed", operation: "workspace.list", result: { entries: [] } }]
+  };
+  const seeded = new Map<number, MockComment[]>([[issue.number, [
+    { id: 1500, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(running)}` },
+    { id: 1501, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-report:${task.taskId} -->\\nMqaphi result:\\n\\n${JSON.stringify(report)}` }
+  ]]]);
+  const harness = new AgentHarness([issue], seeded);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, issue.number).some(body => body.includes(`<!-- bridge-result:${task.taskId} -->`)),
+      "reconciled terminal assignment result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const states = commentBodies(harness, issue.number)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review");
+    assert.equal(states.at(-1).slotHeld, false);
+    assert.equal(commentBodies(harness, issue.number).some(body => body.includes("bridge-step-started:")), false,
+      "a verified completed step must never be replayed after restart");
+    const result = commentBodies(harness, issue.number).find(body => body.includes(`<!-- bridge-result:${task.taskId} -->`))!;
+    const payload = JSON.parse(result.slice(result.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(payload.ok, true);
+    assert.equal(payload.executionState, "agent-succeeded-awaiting-review");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
