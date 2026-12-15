@@ -30,6 +30,8 @@ jobs:
           npm exec -- playwright --version
           npm exec -- stryker --version
           node --input-type=module -e "const packages = ['vitest', 'vite', '@playwright/test', '@vscode/test-electron', 'fast-check', 'nock', '@stryker-mutator/core']; for (const packageName of packages) { await import(packageName); console.log(packageName + ': import ok'); }"
+      - name: Run Vitest scheduler qualification suite
+        run: npm exec -- vitest run packages/mailbox-agent/vitest/assignment-scheduler.spec.ts
       - name: Enforce dependency security audit
         run: npm audit --audit-level=low
       - run: npm run validate
