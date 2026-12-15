@@ -31,6 +31,10 @@
       {
         "command": "theBridge.showStatus",
         "title": "Mqaphi: Show Status"
+      },
+      {
+        "command": "theBridge.showDashboard",
+        "title": "Mqaphi: Show Engineering Dashboard"
       }
     ],
     "configuration": {
@@ -80,6 +84,14 @@
           "description": "Exact origin URL permitted for approved git push operations. Empty disables pushes."
         }
       }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "mqaphi.dashboard",
+          "name": "Mqaphi Control"
+        }
+      ]
     }
   },
   "scripts": {
