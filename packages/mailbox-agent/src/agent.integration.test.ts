@@ -1092,8 +1092,8 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
       assignments: Array<{ assignmentId: string; checkpoint: number; totalSteps: number; slotHeld: boolean }>
     };
     assert.equal(snapshot.workspaceRoot, await realpath(workspace));
-    assert.equal(snapshot.maxSlots, 3);
-    assert.ok(snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= 3);
+    assert.equal(snapshot.maxSlots, 2);
+    assert.ok(snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= 2);
     const assignment = snapshot.assignments.find(item => item.assignmentId === "dashboard-assignment");
     assert.ok(assignment);
     assert.equal(assignment.checkpoint, 1);
