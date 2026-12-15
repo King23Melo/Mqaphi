@@ -278,7 +278,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
           expectedSyntax: "/mqaphi reject <assignmentId> -- <reason> (legacy /bridge alias also accepted)",
           instruction: "Post a corrected command as a new issue comment. The original command was not applied."
         });
-        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" });
         continue;
       }
       if (!command) {
@@ -290,7 +290,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
             expectedSyntax: "/mqaphi accept <assignmentId> | /mqaphi reject <assignmentId> -- <reason> | /mqaphi resolve <assignmentId> resume|cancel (legacy /bridge alias also accepted)",
             instruction: "Post a corrected command as a new issue comment. The original command was not applied."
           });
-          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
+          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" });
         }
         continue;
       }
@@ -308,8 +308,13 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         continue;
       }
       if (target.issueNumber !== issue.number) {
-        console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
-        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" }); continue;
+        console.error(`Rejecting Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
+        await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+          ok: false, command: commandBody.slice(0, 700),
+          error: "The command must be posted on the issue belonging to the target assignment.",
+          instruction: "Post the command as a new comment on the target assignment issue."
+        });
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" }); continue;
       }
       let rejectionPropagationPending = false;
       try {
