@@ -516,3 +516,20 @@ test("Lead Engineer resolve command is idempotent after state persistence but be
   assert.equal(replayed.nextStepIndex, 1);
   assert.deepEqual(replayed.completedStepIds, ["step-one"]);
 });
+
+
+test("Lead Engineer accept command is idempotent after state persistence but before receipt publication", () => {
+  const completed = transitionAssignment(record("ACCEPT-RECEIPT-REPLAY"), {
+    state: "agent-succeeded-awaiting-review",
+    slotHeld: false,
+    nextStepIndex: 1,
+    completedStepIds: ["final"]
+  });
+  const command = { action: "accept" as const, assignmentId: "ACCEPT-RECEIPT-REPLAY" };
+  const applied = applyLeadEngineerCommand(completed, command, "King23Melo");
+  assert.equal(applied.state, "lead-engineer-accepted");
+  const replayed = applyLeadEngineerCommand(applied, command, "King23Melo");
+  assert.equal(replayed, applied);
+  assert.equal(replayed.revision, applied.revision);
+  assert.deepEqual(replayed.completedStepIds, ["final"]);
+});
