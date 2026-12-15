@@ -2048,7 +2048,11 @@ test("ambiguous durable comment write is reconciled without duplicate checkpoint
     assert.equal(result.ok, true);
     const durable = commentBodies(harness, 1108).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
     const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
-    assert.equal(new Set(revisions).size, revisions.length, "no duplicate durable revisions should be created");
+    assert.equal(
+      new Set(revisions).size,
+      revisions.length,
+      `no duplicate durable revisions should be created; revisions=${JSON.stringify(revisions)}; comments=${JSON.stringify(durable)}`
+    );
     assert.ok(durable.length >= 2);
   } finally {
     if (child) await stopAgent(child);
