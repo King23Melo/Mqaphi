@@ -473,8 +473,8 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
   const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
   return classifyGitFailure({
     message,
-    exitCode: code,
-    hasGitMetadata: hasMetadata,
+    ...(code !== undefined ? { exitCode: code } : {}),
+    ...(hasMetadata !== undefined ? { hasGitMetadata: hasMetadata } : {}),
     gitEnvironmentOverride: hasEnvironmentOverride
   });
 }
