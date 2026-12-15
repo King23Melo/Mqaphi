@@ -1285,12 +1285,16 @@ async function reconcileCompletionReport(
     console.error(`Completion report for assignment ${record.assignmentId} did not match its durable checkpoint; recovery remains held.`);
     return record;
   }
-  const promoted = transitionAssignment(record, {
+  // exactOptionalPropertyTypes forbids assigning undefined to optional
+  // fields. Remove stale in-flight/failure metadata before validating the
+  // recovered terminal record.
+  const completionBase: DurableAssignment = { ...record };
+  delete completionBase.activeStepId;
+  delete completionBase.failedStepId;
+  delete completionBase.error;
+  const promoted = transitionAssignment(completionBase, {
     state: "agent-succeeded-awaiting-review",
     slotHeld: false,
-    activeStepId: undefined,
-    failedStepId: undefined,
-    error: undefined,
     nextStepIndex: stepIds.length
   });
   await persistAssignmentState(issue, promoted);
