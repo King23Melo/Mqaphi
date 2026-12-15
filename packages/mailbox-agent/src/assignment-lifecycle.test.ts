@@ -468,3 +468,5 @@ test("progress marker detection recognises persisted execution evidence", () => 
     "ordinary discussion without a lifecycle marker"
   ]), false);
 });
+
+// Temporary CI trigger; validation branch only.
