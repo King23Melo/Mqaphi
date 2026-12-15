@@ -2110,19 +2110,19 @@ test("inherited GIT_DIR cannot redirect workspace status to an external reposito
   const previousGitDir = process.env.GIT_DIR;
   execFileSync("git", ["init", externalRepository], { windowsHide: true, stdio: "ignore" });
   process.env.GIT_DIR = path.join(externalRepository, ".git");
-  const issue = makeIssue(1108, taskBody("git-env-override", "workspace.status", {}));
+  const issue = makeIssue(1110, taskBody("git-env-override", "workspace.status", {}));
   const harness = new AgentHarness([issue]);
   let child: ChildProcess | undefined;
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
     await waitFor(
-      () => commentBodies(harness, 1108).some(body => body.includes("<!-- bridge-result:git-env-override -->")),
+      () => commentBodies(harness, 1110).some(body => body.includes("<!-- bridge-result:git-env-override -->")),
       "workspace status despite inherited GIT_DIR override",
       10_000,
       () => harness.diagnostics(child!)
     );
-    const body = commentBodies(harness, 1108).find(item => item.includes("<!-- bridge-result:git-env-override -->")) ?? "";
+    const body = commentBodies(harness, 1110).find(item => item.includes("<!-- bridge-result:git-env-override -->")) ?? "";
     const result = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(result.ok, true);
     assert.equal(result.result.gitAvailable, false,
