@@ -7,11 +7,16 @@ import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment } from "./assignment-lifecycle.js";
+import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, validateDurableAssignment } from "./assignment-lifecycle.js";
 
 const repo = "King23Melo/chatgpt-vscode-bridge";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const agentEntry = path.join(root, "packages/mailbox-agent/src/agent.ts");
+
+function persistedState(base: ReturnType<typeof makeDurableAssignment>, state: ReturnType<typeof makeDurableAssignment>["state"], patch: Record<string, unknown> = {}) {
+  return validateDurableAssignment({ ...base, ...patch, state, revision: base.revision + 1, updatedAt: new Date().toISOString() });
+}
+
 
 type MockIssue = { number: number; body: string; user: { login: string }; labels: { name: string }[] };
 type MockComment = { id: number; user: { login: string }; body: string };
@@ -330,7 +335,7 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     assignmentId: "root-assignment", issueNumber: 703, taskId: "root-task", dependsOn: [],
     planSha256: assignmentPlanFingerprint(rootTask)
   });
-  const rootSucceeded = transitionAssignment(rootBase, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const rootSucceeded = persistedState(rootBase, "agent-succeeded-awaiting-review", { slotHeld: false });
   const rootAccepted = transitionAssignment(rootSucceeded, {
     state: "lead-engineer-accepted", slotHeld: false,
     leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
@@ -1338,7 +1343,7 @@ test("durable accepted state retries lifecycle-label reconciliation after a tran
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
-  const succeeded = transitionAssignment(queued, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const succeeded = persistedState(queued, "agent-succeeded-awaiting-review", { slotHeld: false });
   const accepted = transitionAssignment(succeeded, {
     state: "lead-engineer-accepted",
     slotHeld: false,
