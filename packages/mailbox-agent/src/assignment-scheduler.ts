@@ -80,7 +80,7 @@ export function selectEligibleAssignments(records: readonly AssignmentRecord[], 
     priorityRank[right.priority ?? "normal"] - priorityRank[left.priority ?? "normal"] ||
     timestamp(left.lastDispatchedAt) - timestamp(right.lastDispatchedAt) ||
     timestamp(left.createdAt) - timestamp(right.createdAt) ||
-    left.id.localeCompare(right.id)
+    (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
   );
   return eligible.slice(0, availableSlots);
 }
