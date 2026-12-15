@@ -1579,7 +1579,8 @@ async function poll() {
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
-      if (process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
+      if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
+          Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
         await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 1000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
