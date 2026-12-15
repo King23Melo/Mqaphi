@@ -88,7 +88,7 @@ async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
       `HEAD: ${evidence.headSha}`,
       `Untracked files inventoried: ${evidence.untrackedFiles.length}`,
       `Evidence SHA-256: ${evidence.fingerprint}`
-    ].join("\\n");
+    ].join("\n");
     const choice = await vscode.window.showInformationMessage(acceptanceSummary, { modal: true }, "Accept A0");
     if (choice !== "Accept A0") {
       vscode.window.showWarningMessage("M0 evidence saved. A0 remains unaccepted; Arvelo execution stays blocked.");
