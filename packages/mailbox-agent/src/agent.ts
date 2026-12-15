@@ -192,6 +192,53 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
   return latest;
 }
 
+/**
+ * Untrusted issue authors are never parsed, scheduled, or used as a source of
+ * executable task envelopes. A previously trusted durable record may still
+ * repair stale convenience labels, but only when the issue already carries a
+ * lifecycle label and the record itself was authored by an allowed actor.
+ */
+async function reconcileTrustedLabelsForUntrustedIssues(issues: any[]): Promise<void> {
+  const lifecycleLabels = ["bridge-complete", "bridge-failed", "bridge-running", "bridge-review", "bridge-blocked", "bridge-invalidated", "bridge-rejected"];
+  for (const issue of issues) {
+    if (issue.pull_request || isAuthorizedActor(issue.user?.login, allowedActor)) continue;
+    const actual = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name);
+    if (!actual.some((name: string) => lifecycleLabels.includes(name))) continue;
+    try {
+      const comments = await fetchAllIssueComments(issue.number);
+      let latest: DurableAssignment | undefined;
+      for (const comment of comments) {
+        if (!isAuthorizedActor(comment.user?.login, allowedActor)) continue;
+        const body = String(comment.body ?? "");
+        const marker = "<!-- bridge-assignment-state:v1 -->";
+        const index = body.indexOf(marker);
+        if (index < 0) continue;
+        let parsed: DurableAssignment;
+        try { parsed = validateDurableAssignment(JSON.parse(body.slice(index + marker.length).trim())); }
+        catch { throw new Error("Corrupt trusted durable assignment record."); }
+        if (parsed.issueNumber !== issue.number) throw new Error("Trusted durable assignment record has a mismatched issue number.");
+        if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
+          throw new Error("Conflicting trusted durable assignment records share a revision.");
+        }
+        if (!latest || parsed.revision > latest.revision) latest = parsed;
+      }
+      if (!latest) continue;
+      const label = latest.state === "running" ? "running" :
+        latest.state === "failed-awaiting-resolution" ? "failed" :
+        latest.state === "agent-succeeded-awaiting-review" ? "review" :
+        latest.state === "lead-engineer-accepted" || latest.state === "cancelled" ? "complete" :
+        latest.state === "invalidated-dependency-review" ? "invalidated" :
+        latest.state === "blocked" ? "blocked" : "queued";
+      const expected = label === "queued" ? "bridge-blocked" : `bridge-${label}`;
+      if (!actual.includes(expected) || actual.some((name: string) => lifecycleLabels.includes(name) && name !== expected)) {
+        await updateLabels(issue, label);
+      }
+    } catch (error) {
+      console.error(`Trusted lifecycle-label reconciliation failed for untrusted issue #${issue.number}: ${error instanceof Error ? error.message : "unknown"}`);
+    }
+  }
+}
+
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
   // The revisioned issue comment is the durable source of truth. Do not expose
   // the new revision through the in-memory cache until GitHub confirms the write.
@@ -1380,6 +1427,9 @@ async function poll() {
     if (batch.length < 100) break;
     if (page === 100) throw new Error("Mailbox exceeds the 10,000-issue diagnostics limit; refusing to publish incomplete lifecycle counts.");
   }
+  // Reconcile labels from already-authorized durable records without treating
+  // an untrusted issue's task body as executable or reading arbitrary histories.
+  await reconcileTrustedLabelsForUntrustedIssues(issues);
   // Untrusted issue authors must be excluded before parsing assignment envelopes
   // or reading their comment histories. Otherwise arbitrary contributors can
   // force serial GitHub API reads and create durable mailbox state.
