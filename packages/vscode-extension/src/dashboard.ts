@@ -39,7 +39,7 @@ class DashboardTreeItem extends vscode.TreeItem {
         ? vscode.TreeItemCollapsibleState.Collapsed
         : vscode.TreeItemCollapsibleState.None
     );
-    this.description = node.description;
+    if (node.description !== undefined) this.description = node.description;
     this.tooltip = node.tooltip ?? node.label;
     if (node.icon) this.iconPath = new vscode.ThemeIcon(node.icon);
     this.contextValue = node.children?.length ? "mqaphiDashboardGroup" : "mqaphiDashboardDetail";
