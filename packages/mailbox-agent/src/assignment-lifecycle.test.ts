@@ -95,7 +95,7 @@ test("rejection propagation can resume idempotently after a partial durable writ
 
 test("dependency rejection preserves already-cancelled downstream assignments", () => {
   const root = persistedState(record("A"), "agent-succeeded-awaiting-review");
-  const cancelled = transitionAssignment(record("B", ["A"]), { state: "cancelled", slotHeld: false });
+  const cancelled = persistedState(record("B", ["A"]), "cancelled", { slotHeld: false });
   const child = transitionAssignment(record("C", ["B"]), { state: "queued" });
   const result = invalidateDurableDependents([root, cancelled, child], "A", "King23Melo", "Root rejected.");
   assert.equal(result[0]!.state, "invalidated-dependency-review");
@@ -165,7 +165,7 @@ test("active step is recorded before execution and cleared when checkpoint succe
 
 test("process restart leaves completed and queued assignments unchanged", () => {
   const queued = record("Q");
-  const completed = transitionAssignment(record("D"), { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const completed = persistedState(record("D"), "agent-succeeded-awaiting-review", { slotHeld: false });
   assert.equal(recoverInterruptedAssignment(queued), queued);
   assert.equal(recoverInterruptedAssignment(completed), completed);
 });
