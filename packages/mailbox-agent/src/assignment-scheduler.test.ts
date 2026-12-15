@@ -110,7 +110,9 @@ test("scheduler uses never-dispatched first, then oldest dispatch, age and stabl
     { ...item("same-age-b"), createdAt: "2026-03-01T00:00:00.000Z" },
     { ...item("same-age-a"), createdAt: "2026-03-01T00:00:00.000Z" }
   ];
-  assert.deepEqual(selectEligibleAssignments(records, 5).map(record => record.id), ["older", "newer", "same-age-a", "same-age-b", "recent-dispatch"]);
+  assert.deepEqual(selectEligibleAssignments(records, 3).map(record => record.id), ["older", "newer", "same-age-a"]);
+  const remaining = records.filter(record => !["older", "newer", "same-age-a"].includes(record.id));
+  assert.deepEqual(selectEligibleAssignments(remaining, 2).map(record => record.id), ["same-age-b", "recent-dispatch"]);
 });
 
 test("scheduler validates optional ranking metadata and never lets ranking bypass dependency acceptance", () => {
