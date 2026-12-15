@@ -450,7 +450,11 @@ async function hasGitMetadataInAncestorChain(): Promise<boolean> {
     try {
       await stat(path.join(current, ".git"));
       return true;
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Missing metadata is normal; permission or I/O errors are ambiguous and
+      // must fail closed as unavailable rather than being called non-repository.
+      if (code !== "ENOENT" && code !== "ENOTDIR") return true;
       const parent = path.dirname(current);
       if (parent === current) return false;
       current = parent;
