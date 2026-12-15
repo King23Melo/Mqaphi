@@ -75,15 +75,26 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
     }
 
     const snapshot = this.snapshot;
+    const assignmentsById = new Map(snapshot.assignments.map(assignment => [assignment.assignmentId, assignment]));
     const assignments = snapshot.assignments.map(assignment => {
       const progress = `${assignment.checkpoint}/${assignment.totalSteps} steps`;
+      const dependencyStates = assignment.dependsOn.map(id => {
+        const dependency = assignmentsById.get(id);
+        return `${id}: ${dependency?.state ?? "missing"}`;
+      });
+      const blockedBy = assignment.dependsOn.filter(id =>
+        assignmentsById.get(id)?.state !== "lead-engineer-accepted"
+      );
       const children: DashboardNode[] = [
         { label: `Issue #${assignment.issueNumber}`, icon: "issues" },
         { label: `Progress: ${progress}`, icon: "list-ordered" },
         { label: `Current step: ${assignment.currentStepId ?? "none"}`, icon: "play" },
         { label: `Execution slot: ${assignment.slotHeld ? "held" : "not held"}`, icon: assignment.slotHeld ? "lock" : "unlock" },
-        { label: `Dependencies: ${assignment.dependsOn.length ? assignment.dependsOn.join(", ") : "none"}`, icon: "git-branch" }
+        { label: `Dependencies: ${dependencyStates.length ? dependencyStates.join("; ") : "none"}`, icon: "git-branch" }
       ];
+      if (blockedBy.length) {
+        children.push({ label: `Dependency gate: waiting for ${blockedBy.join(", ")}`, icon: "alert-circle" });
+      }
       if (assignment.error) children.push({ label: `Blocker: ${assignment.error}`, icon: "warning" });
       return {
         label: `${assignment.assignmentId} — ${assignment.state}`,
