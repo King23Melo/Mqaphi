@@ -1515,7 +1515,7 @@ test("legacy persisted Git evidence receives a normalized reason without rewriti
     available: false,
     error: "Git command failed (exit 128): Command failed: git status --short --branch"
   };
-  const originalBody = `<!-- bridge-assignment-inventory-before:${taskId} -->\\nMqaphi result:\\n\\n${JSON.stringify(legacyBaseline)}`;
+  const originalBody = `<!-- bridge-assignment-inventory-before:${taskId} -->\nMqaphi result:\n\n${JSON.stringify(legacyBaseline)}`;
   const seeded = new Map<number, MockComment[]>([[1104, [{ id: 0, user: { login: "King23Melo" }, body: originalBody }]]]);
   const args = {
     assignmentId,
