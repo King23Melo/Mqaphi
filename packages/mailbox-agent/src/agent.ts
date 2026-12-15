@@ -967,9 +967,15 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         const latest = await readAssignmentState(issue.number, task);
         if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
         else {
+          const rejectedBeforeFirstOperation =
+            /^M0\/A0 execution gate blocked:/.test(failureMessage!) &&
+            durable.nextStepIndex === 0 && durable.completedStepIds.length === 0;
           durable = transitionAssignment(durable, {
-            state: "failed-awaiting-resolution", slotHeld: true,
-            activeStepId: undefined, failedStepId: step.id, error: failureMessage!.slice(0, 3000)
+            state: "failed-awaiting-resolution",
+            slotHeld: !rejectedBeforeFirstOperation,
+            activeStepId: undefined,
+            failedStepId: rejectedBeforeFirstOperation ? undefined : step.id,
+            error: failureMessage!.slice(0, 3000)
           });
           await persistAssignmentState(issue, durable);
         }
@@ -1252,14 +1258,26 @@ async function processIssue(issue: any): Promise<void> {
           if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
               durable!.state === "lead-engineer-accepted" || durable!.state === "agent-succeeded-awaiting-review" ||
               durable!.state === "failed-awaiting-resolution") return;
-          durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
+          const rejectedBeforeFirstOperation =
+            /^M0\/A0 execution gate blocked:/.test(message) &&
+            durable!.nextStepIndex === 0 && durable!.completedStepIds.length === 0;
+          durable = transitionAssignment(durable!, {
+            state: "failed-awaiting-resolution",
+            slotHeld: !rejectedBeforeFirstOperation,
+            activeStepId: undefined,
+            ...(rejectedBeforeFirstOperation ? {} : { failedStepId: durable!.activeStepId }),
+            error: message.slice(0, 3000)
+          });
           await persistAssignmentState(issue, durable!);
         });
       }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
     const workspacePreflightRejection = durable?.error?.startsWith("Pre-execution workspace identity rejection:") === true;
-    const expectedRejection = !envelopeValidated || workspacePreflightRejection;
+    const arveloGatePreflightRejection =
+      durable?.error?.startsWith("M0/A0 execution gate blocked:") === true &&
+      durable.nextStepIndex === 0 && durable.completedStepIds.length === 0 && !durable.slotHeld;
+    const expectedRejection = !envelopeValidated || workspacePreflightRejection || arveloGatePreflightRejection;
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
         ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
@@ -1268,8 +1286,9 @@ async function processIssue(issue: any): Promise<void> {
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
         executionState: durable?.state ?? (expectedRejection ? "expected-rejection" : "rejected-before-execution"), checkpoint: durable?.nextStepIndex ?? 0,
         outcome: expectedRejection ? "expected-rejection" : "failure",
-        phase: workspacePreflightRejection ? "workspace-identity-preflight" : task ? "execution" : "envelope-validation",
-        operation: task?.operation, error: workspacePreflightRejection ? durable!.error : message
+        phase: workspacePreflightRejection ? "workspace-identity-preflight" :
+          arveloGatePreflightRejection ? "arvelo-m0-a0-preflight" : task ? "execution" : "envelope-validation",
+        operation: task?.operation, error: workspacePreflightRejection || arveloGatePreflightRejection ? durable!.error : message
       });
       await updateLabels(issue, expectedRejection ? "rejected" : "failed");
     } catch (reportError) {
