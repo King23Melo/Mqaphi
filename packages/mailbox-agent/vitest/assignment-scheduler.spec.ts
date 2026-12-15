@@ -82,7 +82,7 @@ describe("Mqaphi assignment scheduler qualification", () => {
     expect(selectEligibleAssignments(records, 0)).toEqual([]);
     expect(selectEligibleAssignments(records, 1).map(item => item.id)).toEqual(["one"]);
     expect(selectEligibleAssignments([prerequisite, ...records], 2).map(item => item.id)).toEqual(["one", "two"]);
-    expect(selectEligibleAssignments(records, 3).map(item => item.id)).toEqual(["one", "two", "three"]);
+    expect(selectEligibleAssignments([prerequisite, ...records], 3).map(item => item.id)).toEqual(["one", "two", "three"]);
   });
 
   it("rejects capacity outside the global three-slot limit", () => {
