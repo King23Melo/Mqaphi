@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
   assert.throws(() => assertSafeRelativePath("../outside.txt"));
+  assert.throws(() => assertSafeRelativePath(path.resolve(os.tmpdir(), "outside-workspace.txt")));
   assert.throws(() => assertSafeRelativePath(".env"));
   assert.throws(() => assertSafeRelativePath(".ssh/id_rsa"));
   assert.throws(() => assertSafeRelativePath("certs/server.pem"));
@@ -211,7 +212,13 @@ test("symlinks cannot escape the workspace", async () => {
   try {
     await writeFile(path.join(outside, "secret.txt"), "secret");
     await symlink(path.join(outside, "secret.txt"), path.join(root, "escape.txt"));
-    await assert.rejects(readWorkspaceFile(root, "escape.txt"));
+    await assert.rejects(readWorkspaceFile(root, "escape.txt"), /Symlink target escapes the configured workspace/);
+    const secretHash = createHash("sha256").update("secret").digest("hex");
+    await assert.rejects(
+      replaceWorkspaceFile(root, "escape.txt", "must not overwrite external target", secretHash),
+      /Symlink target escapes the configured workspace/
+    );
+    assert.equal(await readFile(path.join(outside, "secret.txt"), "utf8"), "secret");
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
