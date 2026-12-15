@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, realpath } from "node:fs/promises";
+import { mkdtemp, rm, realpath, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1513,5 +1513,42 @@ test("transient GitHub issue-comment read failure is retried before assignment e
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace.list rejects a symbolic link that resolves outside the assigned workspace", async t => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-symlink-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-symlink-outside-"));
+  try {
+    try {
+      await symlink(outside, path.join(workspace, "escape"), process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      t.skip(`Directory symlinks are unavailable in this environment: ${error instanceof Error ? error.message : "unknown error"}`);
+      return;
+    }
+    const issue = makeIssue(1107, taskBody("list-symlink", "workspace.list", { directory: "escape" }));
+    const harness = new AgentHarness([issue]);
+    let child: ChildProcess | undefined;
+    try {
+      await harness.start();
+      child = harness.spawnAgent(workspace);
+      await waitFor(
+        () => commentBodies(harness, 1107).some(body => body.includes("<!-- bridge-result:list-symlink -->")),
+        "symlink escape rejection result",
+        10_000,
+        () => harness.diagnostics(child!)
+      );
+      const resultBody = commentBodies(harness, 1107).find(body => body.includes("<!-- bridge-result:list-symlink -->")) ?? "";
+      const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+      assert.equal(result.ok, false);
+      assert.match(result.error, /escapes the workspace through a symbolic link/);
+    } finally {
+      if (child) await stopAgent(child);
+      await harness.close();
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
   }
 });
