@@ -1399,3 +1399,57 @@ test("workspace.status reports a non-Git workspace without failing the read-only
 
 
 
+
+
+test("transient durable comment write failure is reconciled and retried without failing the assignment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-retry-"));
+  const issue = makeIssue(1104, taskBody("comment-retry", "workspace.list", { directory: "." }));
+  const harness = new AgentHarness([issue]);
+  harness.failNextDurableStateWrites(1104, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1104).some(body => body.includes("<!-- bridge-result:comment-retry -->")),
+      "assignment completion after transient durable comment failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1104).find(body => body.includes("<!-- bridge-result:comment-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(harness.remainingStateWriteFailures, 0);
+    const durable = commentBodies(harness, 1104).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    assert.ok(durable.length >= 2, "initial state and completed checkpoint should both be persisted");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("workspace.list rejects missing directories without reporting a GitHub publication error", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-missing-"));
+  const issue = makeIssue(1105, taskBody("list-missing", "workspace.list", { directory: "does-not-exist" }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1105).some(body => body.includes("<!-- bridge-result:list-missing -->")),
+      "missing directory result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1105).find(body => body.includes("<!-- bridge-result:list-missing -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /does not exist or is not a directory/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
