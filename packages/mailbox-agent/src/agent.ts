@@ -1084,14 +1084,19 @@ async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return mutationLock.run(work); }
 
 async function assertArveloWorkspaceGate(): Promise<void> {
-  let origin: string;
   try {
-    origin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
+    await execFileAsync("git", ["rev-parse", "--is-inside-work-tree"], {
       cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
-    })).stdout.trim();
+    });
   } catch {
-    return; // Non-Git workspaces are not Arvelo repositories; ordinary workspace identity still applies.
+    return; // A non-Git workspace cannot be an Arvelo repository.
   }
+  // A Git workspace without a readable origin is ambiguous. Fail closed rather
+  // than assuming it is unrelated to Arvelo.
+  const origin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
+    cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
+  })).stdout.trim();
+  if (!origin) throw new Error("M0/A0 execution gate blocked: Git origin is missing; repository identity cannot be established.");
   const normalized = origin.trim()
     .replace(/^git@github.com:/i, "https://github.com/")
     .replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
