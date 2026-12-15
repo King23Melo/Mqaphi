@@ -183,3 +183,18 @@ test("reports invalid JSON and rejects common non-actionable assignment instruct
     }
   })), /ambiguous or non-actionable instructions/);
 });
+
+
+test("accepts read-only workspace diagnostics as an atomic operation", () => {
+  const task = envelope({
+    schemaVersion: 1,
+    taskId: "health-diagnostics",
+    operation: "workspace.diagnostics",
+    args: {}
+  });
+  assert.deepEqual(parseTask(task), {
+    taskId: "health-diagnostics",
+    operation: "workspace.diagnostics",
+    args: {}
+  });
+});
