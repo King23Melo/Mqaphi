@@ -177,6 +177,11 @@ export function markAssignmentIntegrityFailure(record: DurableAssignment, reason
 export function applyLeadEngineerCommand(record: DurableAssignment, command: LeadEngineerCommand, actor: string): DurableAssignment {
   if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
   if (command.action === "accept") {
+    // The state transition may be durable even when publishing the command
+    // receipt fails. Permit an exact actor replay to finish receipt recovery.
+    if (record.state === "lead-engineer-accepted" &&
+        record.leadEngineer?.decision === "accepted" &&
+        record.leadEngineer.actor === actor) return record;
     if (record.state !== "agent-succeeded-awaiting-review") throw new Error("Only agent-succeeded assignments can be accepted.");
     return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
