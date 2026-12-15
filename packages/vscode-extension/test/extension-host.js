@@ -5,6 +5,8 @@ const path = require("node:path");
 const vscode = require("vscode");
 
 async function run() {
+  console.log("MQP-EXTENSION-HOST-TEST: started");
+  try {
   const extension = vscode.extensions.getExtension("the-bridge-project.the-bridge-vscode");
   assert.ok(extension, "Mqaphi extension must be discoverable by its published extension ID");
   await extension.activate();
@@ -59,6 +61,11 @@ async function run() {
       vscode.workspace.updateWorkspaceFolders(1, 1);
     }
     await fs.rm(secondWorkspace, { recursive: true, force: true });
+  }
+  console.log("MQP-EXTENSION-HOST-TEST: passed");
+  } catch (error) {
+    console.error("MQP-EXTENSION-HOST-TEST: failed", error);
+    throw error;
   }
 }
 
