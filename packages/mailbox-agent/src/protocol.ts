@@ -175,6 +175,13 @@ function validateAssignment(args: Record<string, unknown>): void {
     throw new Error("An assignment cannot depend on itself.");
   }
   validateAssignmentSteps(args.steps);
+  if (args.testPauseAfterCheckpoint !== undefined) {
+    if (process.env.BRIDGE_TEST_MODE !== "1") throw new Error("testPauseAfterCheckpoint is accepted only by an agent running with BRIDGE_TEST_MODE=1.");
+    const stepCount = (args.steps as unknown[]).length;
+    if (!Number.isSafeInteger(args.testPauseAfterCheckpoint) || Number(args.testPauseAfterCheckpoint) < 1 || Number(args.testPauseAfterCheckpoint) >= stepCount) {
+      throw new Error("testPauseAfterCheckpoint must identify a checkpoint before the final assignment step.");
+    }
+  }
 }
 
 export function parseTask(body: string | null): BridgeTask {

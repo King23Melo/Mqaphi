@@ -217,3 +217,28 @@ test("accepts read-only isolated workspace qualification status", () => {
   const body = envelope({ schemaVersion: 1, taskId: "isolation-status-001", operation: "workspace.isolation.status", args: {} });
   assert.deepEqual(parseTask(body), { taskId: "isolation-status-001", operation: "workspace.isolation.status", args: {} });
 });
+
+
+test("checkpoint pause directive is rejected outside test mode and must precede a remaining step", () => {
+  const prior = process.env.BRIDGE_TEST_MODE;
+  const args = {
+    assignmentId: "test-pause",
+    objective: "Exercise deterministic restart recovery",
+    guidelines: ["Use only in isolated tests"],
+    testPauseAfterCheckpoint: 1,
+    steps: [
+      { id: "first", instruction: "Inspect the workspace", operation: "workspace.status", args: {} },
+      { id: "second", instruction: "List the workspace", operation: "workspace.list", args: { directory: "." } }
+    ]
+  };
+  try {
+    delete process.env.BRIDGE_TEST_MODE;
+    assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "pause-guard", operation: "assignment.execute", args })), /only.*BRIDGE_TEST_MODE=1/);
+    process.env.BRIDGE_TEST_MODE = "1";
+    assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "pause-guard", operation: "assignment.execute", args })).args.testPauseAfterCheckpoint, 1);
+    assert.throws(() => parseTask(envelope({ schemaVersion: 1, taskId: "pause-last", operation: "assignment.execute", args: { ...args, testPauseAfterCheckpoint: 2 } })), /before the final assignment step/);
+  } finally {
+    if (prior === undefined) delete process.env.BRIDGE_TEST_MODE;
+    else process.env.BRIDGE_TEST_MODE = prior;
+  }
+});
