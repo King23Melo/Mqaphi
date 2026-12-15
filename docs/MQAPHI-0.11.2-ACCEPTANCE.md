@@ -1,5 +1,16 @@
 # Mqaphi 0.11.2 — Lifecycle and Checkpoint Recovery Acceptance
 
+## Release identity
+
+- Version: `0.11.2`
+- Release branch: `release/mqaphi-0.11.2-phase1`
+- Pull request: [#133 — Mqaphi 0.11.2 — lifecycle reliability and deterministic restart recovery](https://github.com/King23Melo/chatgpt-vscode-bridge/pull/133)
+- PR head commit: `1d4170a93f17266bec012f0aa3d9860e073ae27f`
+- PR status: open draft; not merged.
+- VSIX build: [Build run #418](https://github.com/King23Melo/chatgpt-vscode-bridge/actions/runs/49516064339)
+- Artifact: `mqaphi-vscode-0.11.2` (artifact ID `16867290946`)
+- Artifact SHA-256: `26ce76ed45ac11b08b98bc3f6121a895fc6c1e09979ee8e8d83633809520c9ea`
+
 ## Release scope
 
 This release carries forward the 0.11.0 workspace identity/recovery, durable assignment lifecycle, evidence, diagnostics, dashboard and isolated-workspace qualification foundations, together with the 0.11.1 lifecycle reliability corrections and Phase 1 deterministic checkpoint recovery.
@@ -8,18 +19,38 @@ This release carries forward the 0.11.0 workspace identity/recovery, durable ass
 
 | Area | Change | Evidence |
 |---|---|---|
-| Expected rejection outcomes | Invalid task envelopes are reported as `expected-rejection`, distinct from execution failures. | Existing integration coverage verifies result, label and no execution start. |
-| Durable state and labels | Revisioned assignment comments remain authoritative; lifecycle labels reconcile from durable state. | Existing integration tests cover stale labels and transient label API failures. |
-| Mailbox diagnostics | Includes mailbox issue count, assignment count, lifecycle counts, slot occupancy and checkpoint/dependency summaries. | Existing pagination and diagnostics integration tests. |
+| Expected rejection outcomes | Invalid task envelopes are reported as `expected-rejection`, distinct from execution failures. | Integration coverage verifies result, label and no execution start. |
+| Durable state and labels | Revisioned assignment comments remain authoritative; lifecycle labels reconcile from durable state. | Integration tests cover stale labels and transient label API failures. |
+| Mailbox diagnostics | Includes mailbox issue count, assignment count, lifecycle counts, slot occupancy and checkpoint/dependency summaries. | Pagination and diagnostics integration tests. |
 | Deterministic checkpoint pause | `testPauseAfterCheckpoint` is accepted only in `BRIDGE_TEST_MODE=1`, and only before a remaining step. | Protocol test verifies production-mode rejection and checkpoint bounds. |
 | Durable pause lifecycle | Mqaphi persists `paused-at-checkpoint` after a completed checkpoint, holds the slot and does not schedule the next step after restart. | Lifecycle tests and actual child-process restart/resume integration test. |
 | Explicit recovery | A paused assignment requires `/mqaphi resolve <assignmentId> resume` or `cancel`; workspace identity is revalidated after restart. | Integration test checks no automatic continuation and explicit resume. |
 
-## Validation
+## CI validation
 
-The consolidated Phase 1 head is undergoing the Ubuntu and Windows CI matrix and VSIX build. Record exact run numbers, test totals, artifact ID and SHA-256 here after those runs complete. No local acceptance is implied by CI.
+Workflow run [#467](https://github.com/King23Melo/chatgpt-vscode-bridge/actions/runs/49516051035) completed successfully on 15 December 2026. Both matrix jobs completed `npm install` and `npm run validate`.
+
+| Platform | Job ID | Result | Tests | Passed | Failed | Skipped |
+|---|---:|---|---:|---:|---:|---:|
+| Ubuntu | 152442870632 | Success | 145 | 145 | 0 | 0 |
+| Windows | 152442870966 | Success | 145 | 145 | 0 | 0 |
+
+The validation script ran workspace TypeScript checks and the Node test suite. Both platforms reported zero failed and zero skipped tests. The deterministic checkpoint pause/restart test passed on both platforms, as did workspace identity and malformed-envelope rejection coverage.
+
+### Log observations and outstanding warnings
+
+No failing test or failed workflow step was found in either job log. The logs do contain non-blocking maintenance/security warnings:
+
+- `npm install` reported **2 moderate-severity dependency vulnerabilities** on each platform. They were not remediated as part of this acceptance update; review with `npm audit` before treating dependency security as clean.
+- npm reported the deprecated `@secretlint/secretlint-rule-preset-recommend@10.2.2` package.
+- Node emitted a `punycode` deprecation warning.
+- GitHub Actions warned that `actions/checkout@v4` and `actions/setup-node@v4` target the deprecated Node.js 20 runtime and were being forced onto Node.js 24.
+
+These warnings did not fail validation, but should be tracked separately. They are not evidence of a test failure.
 
 ## Operational qualification still required
+
+CI validation is complete; local installed-runtime acceptance is not. The following remain required:
 
 - Install this exact 0.11.2 VSIX in the user's VS Code environment.
 - Confirm extension and bundled mailbox-agent version identity.
@@ -28,10 +59,11 @@ The consolidated Phase 1 head is undergoing the Ubuntu and Windows CI matrix and
 - Separately exercise real interruption at mutation boundaries, approval allow/deny/timeout, shutdown with pending approval, recovery integrity and Windows filesystem fault injection.
 - Complete all six isolated-workspace qualification gates before enabling isolated execution.
 
-## Safety
+## Safety and release status
 
 - Source-only changes; no edits to `Bridge-Test-Workspace`.
 - No merge to `main`.
 - No Arvelo dispatch; hourly integration remains paused.
 - Isolated-workspace execution remains disabled.
-- This record does not declare local operational acceptance or the six isolation gates complete.
+- PR #133 remains open and unmerged.
+- This record confirms CI validation and artifact production only. It does not declare local operational acceptance or the six isolation gates complete.
