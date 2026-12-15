@@ -41,8 +41,8 @@ class AgentHarness {
   private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
-  private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
-  private pauseReached = false;
+  private readonly pauseRules = new Map<number, { marker: string; wait: Promise<void>; release: () => void }>();
+  private readonly reachedPauses = new Set<number>();
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -99,12 +99,13 @@ class AgentHarness {
   pauseComment(issueNumber: number, marker: string): () => void {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
-    this.pauseRule = { issueNumber, marker, wait, release };
-    this.pauseReached = false;
+    this.pauseRules.set(issueNumber, { marker, wait, release });
+    this.reachedPauses.delete(issueNumber);
     return release;
   }
 
-  get isPauseReached(): boolean { return this.pauseReached; }
+  get isPauseReached(): boolean { return this.reachedPauses.size > 0; }
+  isPauseReachedFor(issueNumber: number): boolean { return this.reachedPauses.has(issueNumber); }
 
   get remainingStateWriteFailures(): number {
     return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
@@ -153,11 +154,11 @@ class AgentHarness {
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
-        const pause = this.pauseRule;
-        if (pause && pause.issueNumber === number && commentBody.includes(pause.marker)) {
-          this.pauseReached = true;
+        const pause = this.pauseRules.get(number);
+        if (pause && commentBody.includes(pause.marker)) {
+          this.reachedPauses.add(number);
           await pause.wait;
-          if (this.pauseRule === pause) this.pauseRule = undefined;
+          if (this.pauseRules.get(number) === pause) this.pauseRules.delete(number);
         }
         if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
           const skips = this.stateWriteSkips.get(number) ?? 0;
@@ -198,7 +199,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -239,7 +240,7 @@ class AgentHarness {
         BRIDGE_WORKSPACE_ROOT: workspace,
         BRIDGE_POLL_INTERVAL_MS: "40",
         BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
-        BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: "2",
+        BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(maxConcurrentAssignments),
         ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
         GITHUB_TOKEN: "integration-test-token"
       },
@@ -1491,6 +1492,7 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
   const diagnosticsIssue = makeIssue(796, taskBody("live-diagnostics", "workspace.diagnostics", {}));
   const harness = new AgentHarness([liveIssue, heldIssue, diagnosticsIssue]);
   const releaseLive = harness.pauseComment(794, "bridge-step-started:live-task:inspect");
+  const releaseDiagnostics = harness.pauseComment(796, "bridge-started:live-diagnostics");
   let child: ChildProcess | undefined;
   let stdout = "";
   try {
@@ -1499,7 +1501,7 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
 
     await waitFor(
-      () => harness.isPauseReached && commentBodies(harness, 795).some(body => {
+      () => harness.isPauseReachedFor(794) && harness.isPauseReachedFor(796) && commentBodies(harness, 795).some(body => {
         const marker = "<!-- bridge-assignment-state:v1 -->";
         if (!body.includes(marker)) return false;
         try {
@@ -1512,6 +1514,7 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
       () => harness.diagnostics(child!)
     );
 
+    releaseDiagnostics();
     await waitFor(
       () => commentBodies(harness, 796).some(body => body.includes("<!-- bridge-result:live-diagnostics -->")),
       "live mailbox diagnostics result",
@@ -1546,7 +1549,94 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
       () => harness.diagnostics(child!)
     );
   } finally {
+    releaseDiagnostics();
     releaseLive();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("mailbox scheduler holds exactly three concurrent assignment slots and leaves the fourth queued", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-three-slot-mailbox-"));
+  const makeAssignment = (assignmentId: string) => ({
+    assignmentId,
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Verify the global three-slot execution limit",
+    guidelines: ["Perform only the supplied read-only workspace listing."],
+    steps: [
+      { id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } },
+      { id: "inspect-again", instruction: "Repeat the read-only listing after the checkpoint.", operation: "workspace.list", args: { directory: "." } }
+    ],
+    testPauseAfterCheckpoint: 1
+  });
+  const assignments = [797, 798, 799].map((number, index) =>
+    makeIssue(number, taskBody(`three-slot-task-${index + 1}`, "assignment.execute", makeAssignment(`three-slot-assignment-${index + 1}`)))
+  );
+  const fourth = makeIssue(800, taskBody("fourth-queued-task", "assignment.execute", makeAssignment("fourth-queued-assignment")));
+  const diagnostics = makeIssue(801, taskBody("three-slot-diagnostics", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([...assignments, fourth, diagnostics]);
+  const releaseDiagnostics = harness.pauseComment(801, "bridge-started:three-slot-diagnostics");
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 4, 3);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    const readState = (number: number): Record<string, unknown> | undefined => {
+      const marker = "<!-- bridge-assignment-state:v1 -->";
+      const bodies = commentBodies(harness, number).filter(body => body.includes(marker));
+      const latest = bodies.at(-1);
+      if (!latest) return undefined;
+      try { return JSON.parse(latest.slice(latest.indexOf(marker) + marker.length).trim()); }
+      catch { return undefined; }
+    };
+    await waitFor(
+      () => harness.isPauseReachedFor(801) &&
+        assignments.every(issue => readState(issue.number)?.state === "paused-at-checkpoint" && readState(issue.number)?.slotHeld === true) &&
+        readState(800)?.state === "queued",
+      "three held assignments and a fourth queued assignment",
+      15_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseDiagnostics();
+    await waitFor(
+      () => commentBodies(harness, 801).some(body => body.includes("<!-- bridge-result:three-slot-diagnostics -->")),
+      "three-slot diagnostics result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 801).find(body => body.includes("<!-- bridge-result:three-slot-diagnostics -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const mailbox = result.result.mailbox as {
+      maxSlots: number; occupiedSlots: number; availableSlots: number;
+      assignments: Array<{ assignmentId: string; state: string; slotHeld: boolean }>
+    };
+    assert.equal(mailbox.maxSlots, 3);
+    assert.equal(mailbox.occupiedSlots, 3);
+    assert.equal(mailbox.availableSlots, 0);
+    for (let index = 1; index <= 3; index++) {
+      assert.ok(mailbox.assignments.some(item => item.assignmentId === `three-slot-assignment-${index}` && item.state === "paused-at-checkpoint" && item.slotHeld));
+    }
+    assert.ok(mailbox.assignments.some(item => item.assignmentId === "fourth-queued-assignment" && item.state === "queued" && !item.slotHeld));
+    await waitFor(
+      () => stdout.split(/\\r?\\n/).some(line => {
+        if (!line.includes('"type":"dashboard_snapshot"')) return false;
+        try {
+          const snapshot = JSON.parse(line);
+          return snapshot.maxSlots === 3 && snapshot.occupiedSlots === 3 &&
+            snapshot.assignments?.some((item: any) => item.assignmentId === "fourth-queued-assignment" && item.state === "queued");
+        } catch { return false; }
+      }),
+      "dashboard snapshot proving the fourth assignment remains queued",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+  } finally {
+    releaseDiagnostics();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
