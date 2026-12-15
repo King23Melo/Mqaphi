@@ -256,7 +256,7 @@ async function assertTaskWorkspaceIdentity(task: ReturnType<typeof parseTask>): 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
   // Serialize identity/fingerprint checks with execution checkpoints and Lead Engineer decisions.
   return await withMutationLock(async () => {
-  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const assignmentId = String(task.args.assignmentId);
   const dependsOn = Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [];
   const planSha256 = assignmentPlanFingerprint(task);
   let record = await readAssignmentState(issue.number, task);
@@ -779,7 +779,7 @@ async function assertAssignmentEnvelopeUnchanged(issue: any, task: ReturnType<ty
 }
 
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
-  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const assignmentId = String(task.args.assignmentId);
   if (pendingInvalidations.has(assignmentId)) {
     throw new Error("A prerequisite rejection is being persisted; dependent execution is held at a safe step boundary.");
   }
@@ -872,7 +872,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const workspacePath = await assertTaskWorkspaceIdentity(task);
   const gitEvidenceBefore = await getAssignmentBaselineGitEvidence(issue, task);
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
-    status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+    status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
     gitEvidenceBefore,
     assignmentRevision: task.args.assignmentRevision, checkpoint: startIndex, executionState: "running",
     objective, guidelines, totalSteps: steps.length,
@@ -888,7 +888,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       const verifiedWorkspace = await assertTaskWorkspaceIdentity(task);
       await assertAssignmentNotInvalidated(issue, task);
       await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
-        status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+        status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId),
         workspaceRoot: verifiedWorkspace, assignmentRevision: task.args.assignmentRevision, checkpoint: index,
         executionState: "running", step: index + 1, totalSteps: steps.length,
         instruction: step.instruction, operation: step.operation
@@ -964,7 +964,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       completed.push({ id: step.id, operation: step.operation, result });
       try {
         await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-          ok: true, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+          ok: true, taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
         assignmentRevision: task.args.assignmentRevision, checkpoint: index + 1, executionState: "step-completed",
         step: index + 1, totalSteps: steps.length, operation: step.operation, result
         });
@@ -989,7 +989,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         }
       });
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+        ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
         assignmentRevision: task.args.assignmentRevision, checkpoint: index, executionState: "step-failed",
         step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
@@ -1028,7 +1028,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         : []
     };
     const report = {
-      status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+      status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId),
       workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
       operation: "assignment.execute", checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
       evidenceVersion: 1, planSha256: durable.planSha256,
@@ -1119,9 +1119,9 @@ async function processIssue(issue: any): Promise<void> {
         const priorComments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
         if (!priorComments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
           await postComment(issue.number, `bridge-result:${task.taskId}`, {
-            ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+            ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId),
             durableAssignmentId: durable.assignmentId, durableTaskId: durable.taskId,
-            workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+            workspaceRoot: !expectedRejection && workspace ? await realpath(workspace).catch(() => workspace) : undefined,
             expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
             assignmentRevision: task.args.assignmentRevision, operation: task.operation,
             executionState: durable.state, checkpoint: durable.nextStepIndex,
@@ -1195,7 +1195,7 @@ async function processIssue(issue: any): Promise<void> {
         // as the durable terminal transition. A rejection cannot land between
         // state persistence and a stale success result comment.
         await postComment(issue.number, `bridge-result:${task!.taskId}`, {
-          ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId ?? task!.taskId),
+          ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId),
           workspaceRoot: (result as { workspaceRoot?: string }).workspaceRoot ?? await assertTaskWorkspaceIdentity(task!), assignmentRevision: task!.args.assignmentRevision,
           executionState: durable!.state, checkpoint: durable!.nextStepIndex, operation: task!.operation, result
         });
@@ -1226,7 +1226,7 @@ async function processIssue(issue: any): Promise<void> {
     const expectedRejection = !envelopeValidated;
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
-        ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
+        ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId) : undefined,
         workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
         expectedWorkspaceRoot: task?.operation === "assignment.execute" ? task.args.expectedWorkspaceRoot : undefined,
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
@@ -1251,7 +1251,7 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
   await postComment(issue.number, `bridge-result:${task.taskId}`, {
     ok: false,
     taskId: task.taskId,
-    assignmentId: String(task.args.assignmentId ?? task.taskId),
+    assignmentId: String(task.args.assignmentId),
     durableAssignmentId: record.assignmentId,
     durableTaskId: record.taskId,
     workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
@@ -1443,8 +1443,8 @@ async function poll() {
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId))) {
-      const assignmentId = String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId);
+    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId))) {
+      const assignmentId = String(parseTask(issue.body).args.assignmentId);
       const record = currentRecords.find(item => item.assignmentId === assignmentId);
       if (record?.state === "queued" && record.dependsOn.length > 0 &&
           !issue.labels?.some((label: any) => (typeof label === "string" ? label : label.name) === "bridge-blocked")) {
