@@ -1506,6 +1506,53 @@ test("a present but broken Git metadata marker remains unavailable, not not-a-re
   }
 });
 
+test("legacy persisted Git evidence receives a normalized reason without rewriting its original comment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-legacy-git-evidence-"));
+  const taskId = "legacy-git-evidence-task";
+  const assignmentId = "legacy-git-evidence-assignment";
+  const legacyBaseline = {
+    capturedAt: "2026-12-15T15:32:18.137Z",
+    available: false,
+    error: "Git command failed (exit 128): Command failed: git status --short --branch"
+  };
+  const originalBody = `<!-- bridge-assignment-inventory-before:${taskId} -->\\nMqaphi result:\\n\\n${JSON.stringify(legacyBaseline)}`;
+  const seeded = new Map<number, MockComment[]>([[1104, [{ id: 0, user: { login: "King23Melo" }, body: originalBody }]]]);
+  const args = {
+    assignmentId,
+    objective: "Normalize a legacy non-Git evidence baseline without changing its historical record.",
+    guidelines: ["Read-only status check only."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "status", instruction: "Check Git status.", operation: "workspace.status", args: {} }]
+  };
+  const issue = makeIssue(1104, taskBody(taskId, "assignment.execute", args));
+  const harness = new AgentHarness([issue], seeded);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1104).some(body => body.includes(`<!-- bridge-assignment-report:${taskId} -->`)),
+      "legacy Git evidence normalization",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const reportBody = commentBodies(harness, 1104).find(body => body.includes(`<!-- bridge-assignment-report:${taskId} -->`)) ?? "";
+    const report = JSON.parse(reportBody.slice(reportBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.before.reason, "not-a-repository");
+    assert.equal(report.gitEvidence.after.reason, "not-a-repository");
+    const persisted = commentBodies(harness, 1104).find(body => body.includes(`<!-- bridge-assignment-inventory-before:${taskId} -->`)) ?? "";
+    assert.equal(persisted, originalBody);
+    assert.equal(JSON.parse(persisted.slice(persisted.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim()).reason, undefined);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("non-Git classification is consistent across status, diagnostics and assignment evidence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-nongit-consistency-"));
   const args = {
