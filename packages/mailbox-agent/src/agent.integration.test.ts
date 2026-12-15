@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -2100,5 +2100,40 @@ test("transient later checkpoint write is retried despite earlier durable revisi
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("inherited GIT_DIR cannot redirect workspace status to an external repository", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-git-env-workspace-"));
+  const externalRepository = await mkdtemp(path.join(os.tmpdir(), "mqaphi-git-env-external-"));
+  const previousGitDir = process.env.GIT_DIR;
+  execFileSync("git", ["init", externalRepository], { windowsHide: true, stdio: "ignore" });
+  process.env.GIT_DIR = path.join(externalRepository, ".git");
+  const issue = makeIssue(1108, taskBody("git-env-override", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1108).some(body => body.includes("<!-- bridge-result:git-env-override -->")),
+      "workspace status despite inherited GIT_DIR override",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1108).find(item => item.includes("<!-- bridge-result:git-env-override -->")) ?? "";
+    const result = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(result.result.gitAvailable, false,
+      "workspace status must not report the external repository selected by GIT_DIR");
+    assert.equal(result.result.reason, "not-a-repository");
+  } finally {
+    if (previousGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previousGitDir;
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(externalRepository, { recursive: true, force: true });
   }
 });
