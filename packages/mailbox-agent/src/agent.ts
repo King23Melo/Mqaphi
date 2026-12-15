@@ -22,14 +22,14 @@ const execFileAsync = promisify(execFile);
 function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^GIT_/i.test(key)) delete env[key];
+    if (/^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)) delete env[key];
   }
   return env;
 }
 
 function inheritedGitEnvironmentKeys(env: NodeJS.ProcessEnv): string[] {
   // Record key names only. Never retain or log the corresponding values.
-  return Object.keys(env).filter(key => /^GIT_/i.test(key)).sort((left, right) =>
+  return Object.keys(env).filter(key => /^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)).sort((left, right) =>
     left.toUpperCase() < right.toUpperCase() ? -1 : left.toUpperCase() > right.toUpperCase() ? 1 : 0
   );
 }
@@ -555,7 +555,7 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
   // a separate, value-free record so diagnostics can prove an override was
   // detected and stripped without misclassifying an ordinary non-Git folder.
   if (inheritedOverrideKeys.length > 0) {
-    console.warn(`Mqaphi stripped inherited Git environment keys: ${inheritedOverrideKeys.join(", ")}`);
+    console.warn(`Mqaphi stripped inherited Git/SSH helper environment keys: ${inheritedOverrideKeys.join(", ")}`);
   }
   const hasMetadata = await hasGitMetadataInAncestorChain();
   return classifyGitFailure({
