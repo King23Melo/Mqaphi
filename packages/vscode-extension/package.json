@@ -2,7 +2,7 @@
   "name": "the-bridge-vscode",
   "displayName": "Mqaphi",
   "description": "Autonomous local engineering agent for VS Code workspaces and software projects.",
-  "version": "0.9.0-rc.1",
+  "version": "0.10.0",
   "publisher": "the-bridge-project",
   "engines": {
     "vscode": "^1.95.0"
@@ -105,7 +105,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json && npm run build --workspace=@the-bridge/mailbox-agent && node scripts/copy-agent.mjs",
-    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.9.0-rc.1.vsix"
+    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.10.0.vsix"
   },
   "devDependencies": {
     "@types/vscode": "1.95.0",
