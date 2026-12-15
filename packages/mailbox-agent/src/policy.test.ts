@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, atomicWrite, listWorkspaceBackups } from "./policy.js";
 import { createHash } from "node:crypto";
+import fc from "fast-check";
 
 test("workspace paths reject traversal and secret locations", () => {
   assert.throws(() => assertSafeRelativePath("../outside.txt"));
@@ -23,6 +24,20 @@ test("workspace paths reject traversal and secret locations", () => {
     assert.throws(() => assertSafeRelativePath("trailing-space "), /trailing-dot/);
   }
 });
+
+test("property-based traversal probes are rejected for generated safe path prefixes", () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.stringMatching(/^[a-z][a-z0-9_-]{0,10}$/), { minLength: 1, maxLength: 6 }),
+      segments => {
+        const candidate = [...segments, "..", "outside.txt"].join("/");
+        assert.throws(() => assertSafeRelativePath(candidate), /Path traversal is not permitted/);
+      }
+    ),
+    { seed: 20261215, numRuns: 250 }
+  );
+});
+
 
 test("read returns exact SHA-256 and content", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-"));
