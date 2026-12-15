@@ -30,6 +30,18 @@ test("blocks the testing repository until explicit A0 acceptance", () => {
   assert.match(reason ?? "", /M0 verification and explicit A0 acceptance/i);
 });
 
+test("blocks an origin changed after M0 even when it now points elsewhere", () => {
+  const reason = arveloGateRejection({
+    origin: "https://github.com/other-owner/other-repository.git",
+    required: true,
+    accepted: true,
+    acceptedWorkspaceRoot: "C:/Arvelo-testing",
+    actualWorkspaceRoot: "C:/Arvelo-testing",
+    platform: "win32"
+  });
+  assert.match(reason ?? "", /origin changed after M0/i);
+});
+
 test("blocks accepted evidence bound to a different workspace root", () => {
   const reason = arveloGateRejection({
     origin: "https://github.com/ketoecrafts/Arvelo-testing",
