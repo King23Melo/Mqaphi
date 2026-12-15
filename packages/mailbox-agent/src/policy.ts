@@ -422,9 +422,10 @@ export async function listWorkspaceBackups(root: string): Promise<{
   await realpath(root);
   const directory = await validatedBackupRoot();
   const entries = await readdir(directory, { withFileTypes: true });
-  const metadataFiles = entries
-    .filter(entry => entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(entry.name))
-    .slice(0, 500);
+  const allMetadataFiles = entries.filter(entry =>
+    entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(entry.name)
+  );
+  const metadataFiles = allMetadataFiles.slice(0, 500);
   const backups: Array<{
     backupId: string;
     relativePath?: string;
@@ -455,7 +456,7 @@ export async function listWorkspaceBackups(root: string): Promise<{
     }
   }
   backups.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
-  return { backups, truncated: entries.length > metadataFiles.length };
+  return { backups, truncated: allMetadataFiles.length > metadataFiles.length };
 }
 
 export async function restoreWorkspaceBackup(root: string, backupId: string, approvedSnapshot?: BackupMetadata) {
