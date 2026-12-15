@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, realpath } from "node:fs/promises";
 import os from "node:os";
@@ -163,7 +163,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, extraEnv: NodeJS.ProcessEnv = {}): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -206,7 +206,8 @@ class AgentHarness {
         BRIDGE_MAX_CONCURRENT_TASKS: "2",
         BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: "2",
         ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
-        GITHUB_TOKEN: "integration-test-token"
+        GITHUB_TOKEN: "integration-test-token",
+        ...extraEnv
       },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
@@ -1380,6 +1381,64 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     assert.equal(assignment.totalSteps, 1);
     assert.equal(assignment.slotHeld, false);
   } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+
+
+test("Arvelo M0/A0 gate is revalidated between assignment steps when the origin changes", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-arvelo-live-gate-"));
+  execFileSync("git", ["init"], { cwd: workspace, windowsHide: true });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/ketoecrafts/Arvelo-testing.git"], { cwd: workspace, windowsHide: true });
+  const canonicalRoot = await realpath(workspace);
+  const args = {
+    assignmentId: "arvelo-live-gate",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: canonicalRoot,
+    objective: "Verify M0/A0 is rechecked before every atomic step.",
+    guidelines: ["The second step must not run after the repository origin changes."],
+    steps: [
+      { id: "initial-status", instruction: "Read repository status.", operation: "workspace.status", args: {} },
+      { id: "must-not-create", instruction: "This write must be blocked after origin drift.", operation: "workspace.create", args: { path: "m0-gate-must-block.txt", content: "must not exist" } }
+    ]
+  };
+  const taskId = "arvelo-live-gate-task";
+  const issue = makeIssue(1011, taskBody(taskId, "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  const releaseSecondStep = harness.pauseComment(issue.number, `bridge-step-started:${taskId}:must-not-create`);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, {
+      BRIDGE_ARVELO_GATE_ACCEPTED: "1",
+      BRIDGE_ARVELO_GATE_REQUIRED: "1",
+      BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: canonicalRoot
+    });
+    await waitFor(
+      () => harness.isPauseReached,
+      "second Arvelo assignment step boundary",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    execFileSync("git", ["remote", "set-url", "origin", "https://github.com/melusin90-pixel/Arvelo.git"], { cwd: workspace, windowsHide: true });
+    releaseSecondStep();
+    await waitFor(
+      () => commentBodies(harness, issue.number).some(body => body.includes(`<!-- bridge-result:${taskId} -->`)),
+      "M0/A0 origin-drift rejection result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "m0-gate-must-block.txt"))));
+    const resultBody = commentBodies(harness, issue.number).find(body => body.includes(`<!-- bridge-result:${taskId} -->`))!;
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, false);
+    assert.match(JSON.stringify(result), /production repository.*prohibited/i);
+  } finally {
+    releaseSecondStep();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
