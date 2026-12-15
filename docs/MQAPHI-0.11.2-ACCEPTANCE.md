@@ -5,11 +5,14 @@
 - Version: `0.11.2`
 - Release branch: `release/mqaphi-0.11.2-phase1`
 - Pull request: [#133 — Mqaphi 0.11.2 — lifecycle reliability and deterministic restart recovery](https://github.com/King23Melo/chatgpt-vscode-bridge/pull/133)
-- PR head commit: `1d4170a93f17266bec012f0aa3d9860e073ae27f`
+- Validated source commit: `1d4170a93f17266bec012f0aa3d9860e073ae27f`
+- Current PR head after this documentation-only acceptance update: `d569e442538aa1ebfbd10849731a9afd8849d676`
 - PR status: open draft; not merged.
 - VSIX build: [Build run #418](https://github.com/King23Melo/chatgpt-vscode-bridge/actions/runs/49516064339)
 - Artifact: `mqaphi-vscode-0.11.2` (artifact ID `16867290946`)
 - Artifact SHA-256: `26ce76ed45ac11b08b98bc3f6121a895fc6c1e09979ee8e8d83633809520c9ea`
+
+The acceptance-record commit changes documentation only. The validated source and VSIX package were both produced from source commit `1d4170a93f17266bec012f0aa3d9860e073ae27f`; no runtime source changed in the subsequent documentation commit.
 
 ## Release scope
 
@@ -28,7 +31,7 @@ This release carries forward the 0.11.0 workspace identity/recovery, durable ass
 
 ## CI validation
 
-Workflow run [#467](https://github.com/King23Melo/chatgpt-vscode-bridge/actions/runs/49516051035) completed successfully on 15 December 2026. Both matrix jobs completed `npm install` and `npm run validate`.
+Workflow run [#467](https://github.com/King23Melo/chatgpt-vscode-bridge/actions/runs/49516051035) completed successfully on 15 December 2026 for the validated source commit. Both matrix jobs completed `npm install` and `npm run validate`.
 
 | Platform | Job ID | Result | Tests | Passed | Failed | Skipped |
 |---|---:|---|---:|---:|---:|---:|
