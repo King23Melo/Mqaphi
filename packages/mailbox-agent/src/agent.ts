@@ -652,7 +652,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const mailboxAgeMs = Number.isFinite(mailboxCapturedAt)
         ? Math.max(0, Date.now() - mailboxCapturedAt)
         : null;
-      const mailboxSnapshotMaxAgeMs = Math.max(60_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 30_000) * 2);
+      const mailboxSnapshotMaxAgeMs = Math.max(60_000, pollMs * 2);
       const mailboxSnapshot = mailboxDiagnosticsSnapshot
         ? {
             ...mailboxDiagnosticsSnapshot,
