@@ -1646,7 +1646,6 @@ async function poll() {
     processed.add(issue.number);
     if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
     const taskPromise = processIssue(issue).finally(async () => {
-      activeTasks.delete(issue.number);
       const parsed = (() => { try { return parseTask(issue.body); } catch { return undefined; } })();
       if (parsed?.operation === "assignment.execute") {
         const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
@@ -1657,7 +1656,10 @@ async function poll() {
           assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
         }
       } else { assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number); }
-
+      // Keep the worker registered until terminal state reconciliation and slot
+      // bookkeeping finish. Otherwise the next poll can mistake a just-finished
+      // worker's durable "running" comment for an orphan after activeTasks.delete.
+      activeTasks.delete(issue.number);
     });
     activeTasks.set(issue.number, taskPromise);
   }
