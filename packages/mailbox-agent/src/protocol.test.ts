@@ -212,3 +212,8 @@ test("accepts read-only workspace diagnostics as an atomic operation", () => {
     args: {}
   });
 });
+
+test("accepts read-only isolated workspace qualification status", () => {
+  const body = envelope({ schemaVersion: 1, taskId: "isolation-status-001", operation: "workspace.isolation.status", args: {} });
+  assert.deepEqual(parseTask(body), { taskId: "isolation-status-001", operation: "workspace.isolation.status", args: {} });
+});
