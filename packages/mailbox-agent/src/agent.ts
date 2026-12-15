@@ -1301,7 +1301,7 @@ async function processIssue(issue: any): Promise<void> {
         workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
         expectedWorkspaceRoot: task?.operation === "assignment.execute" ? task.args.expectedWorkspaceRoot : undefined,
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
-        executionState: durable?.state ?? (expectedRejection ? "expected-rejection" : "rejected-before-execution"), checkpoint: durable?.nextStepIndex ?? 0,
+        executionState: expectedRejection ? "expected-rejection" : durable?.state ?? "rejected-before-execution", checkpoint: durable?.nextStepIndex ?? 0,
         outcome: expectedRejection ? "expected-rejection" : "failure",
         phase: workspacePreflightRejection ? "workspace-identity-preflight" :
           arveloGatePreflightRejection ? "arvelo-m0-a0-preflight" : task ? "execution" : "envelope-validation",
