@@ -242,3 +242,37 @@ test("checkpoint pause directive is rejected outside test mode and must precede 
     else process.env.BRIDGE_TEST_MODE = prior;
   }
 });
+
+
+test("rejects malformed task JSON with a controlled parser diagnostic", () => {
+  const malformed = [
+    "This is not JSON.",
+    "{ \"schemaVersion\": 1, \"taskId\": \"bad-json\", \"operation\": \"workspace.status\", \"args\": {}, }",
+    "{ \"schemaVersion\": 1, \"taskId\": \"bad-json\", \"operation\": \"workspace.status\", \"args\": { \"directory\": \"unterminated }"
+  ];
+  for (const json of malformed) {
+    assert.throws(
+      () => parseTask("<!-- the-bridge-task:v1 -->\\n" + json),
+      /Task envelope contains invalid JSON/
+    );
+  }
+});
+
+test("accepts escaped quoted directory names in assignment instructions", () => {
+  const body = envelope({
+    schemaVersion: 1,
+    taskId: "quoted-instruction",
+    operation: "assignment.execute",
+    args: {
+      objective: "Validate a quoted path safely",
+      guidelines: ["Read-only validation only."],
+      steps: [{
+        id: "quoted-list",
+        instruction: 'Call workspace.list with directory "." exactly once.',
+        operation: "workspace.list",
+        args: { directory: "." }
+      }]
+    }
+  });
+  assert.equal(parseTask(body).taskId, "quoted-instruction");
+});
