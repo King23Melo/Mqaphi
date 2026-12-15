@@ -1430,8 +1430,8 @@ test("restart reconciles a verified completion report before treating the assign
     completed: [{ id: "already-completed", operation: "workspace.list", result: { entries: [] } }]
   };
   const seeded = new Map<number, MockComment[]>([[issue.number, [
-    { id: 1500, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(running)}` },
-    { id: 1501, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-report:${task.taskId} -->\\nMqaphi result:\\n\\n${JSON.stringify(report)}` }
+    { id: 1500, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(running)}` },
+    { id: 1501, user: { login: "King23Melo" }, body: `<!-- bridge-assignment-report:${task.taskId} -->\nMqaphi result:\n\n${JSON.stringify(report)}` }
   ]]]);
   const harness = new AgentHarness([issue], seeded);
   let child: ChildProcess | undefined;
