@@ -53,3 +53,23 @@ export async function assertWorkspaceIdentity(
   }
   return expected;
 }
+
+/** Remove URL credentials and query material before repository metadata is reported. */
+export function redactGitRemote(remote: string): string {
+  try {
+    const parsed = new URL(remote);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return remote.replace(/\/\/[^/@]+@/, "//[credentials-redacted]@");
+  }
+}
+
+/** Return filename-only candidates; this function never opens or reads a file. */
+export function findSensitiveFilenameCandidates(paths: readonly string[]): string[] {
+  const pattern = /(^|[\\/])(?:\.env(?:\.[^\\/]*)?|id_(?:rsa|ed25519)|credentials?(?:\.[^\\/]*)?|secrets?(?:\.[^\\/]*)?|[^\\/]+\.(?:pem|key|p12|pfx))$/i;
+  return paths.filter(value => pattern.test(value)).sort();
+}
