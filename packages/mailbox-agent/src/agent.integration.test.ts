@@ -411,11 +411,18 @@ test("actual process restart converts persisted running work to held failure wit
     assert.equal(latest.slotHeld, true);
     assert.equal(latest.nextStepIndex, 0);
     assert.deepEqual(latest.completedStepIds, []);
-    await new Promise(resolve => setTimeout(resolve, 150));
+    await waitFor(
+      () => commentBodies(harness, 702).some(body => body.includes("<!-- bridge-result:restart-task -->")),
+      "recovered interrupted assignment terminal evidence",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
     const bodies = commentBodies(harness, 702);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
-    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), true,
-      "recovered interrupted assignments must publish their held-failure evidence");
+    const terminal = bodies.find(body => body.includes("<!-- bridge-result:restart-task -->"))!;
+    const terminalPayload = JSON.parse(terminal.slice(terminal.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(terminalPayload.executionState, "failed-awaiting-resolution");
+    assert.equal(terminalPayload.checkpoint, 0);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
@@ -951,7 +958,14 @@ test("wrong assignment workspace is rejected before the first operation and repo
     assert.equal(payload.assignmentId, "wrong-root-proof");
     assert.equal(payload.assignmentRevision, 1);
     assert.equal(payload.executionState, "failed-awaiting-resolution");
-    assert.match(payload.error, /Workspace identity mismatch/);
+    assert.equal(payload.outcome, "expected-rejection");
+    assert.equal(payload.phase, "workspace-identity-preflight");
+    assert.match(payload.error, /Pre-execution workspace identity rejection: Workspace identity mismatch/);
+    const states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(states.at(-1).slotHeld, false);
+    assert.equal(countOccupiedSlots(states.slice(-1)), 0);
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
   } finally {
     if (child) await stopAgent(child);
