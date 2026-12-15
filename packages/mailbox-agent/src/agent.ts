@@ -513,6 +513,10 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
+  // M0/A0 is a live execution precondition, not a one-time poll check.
+  // Revalidate immediately before every atomic operation so origin changes
+  // between assignment steps (or while waiting for the mutation lane) fail closed.
+  await assertArveloWorkspaceGate();
   if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
   const a = task.args;
   switch (task.operation) {
