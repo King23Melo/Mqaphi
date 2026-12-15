@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, realpath, rename, rm, stat, lstat, writeFile, unlink } from "node:fs/promises";
+import { mkdir, open, realpath, rename, rm, stat, lstat, writeFile, unlink, readdir } from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import path from "node:path";
 import os from "node:os";
@@ -82,6 +82,24 @@ async function validatedBackupRoot(): Promise<string> {
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup access.");
+    }
+  }
+  return backups;
+}
+
+/** Read an existing backup directory without creating storage during inspection. */
+async function existingBackupRoot(): Promise<string | undefined> {
+  const appRoot = storageRoot();
+  const backups = backupRoot();
+  for (const directory of [appRoot, backups]) {
+    let info;
+    try { info = await lstat(directory); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup inspection.");
     }
   }
   return backups;
@@ -400,6 +418,64 @@ export async function inspectWorkspaceBackup(root: string, backupId: string) {
   assertUtf8Text(backupBytes, "Backup");
   if (sha256(backupBytes) !== metadata.sha256) throw new Error("Backup integrity check failed; stored SHA-256 does not match metadata.");
   return { metadata, target, backupBytes };
+}
+
+/**
+ * Enumerate recovery points bound to the selected workspace. Each entry is
+ * integrity-checked before it is presented as restorable. Invalid or expired
+ * entries are reported as unavailable and are never silently offered as safe.
+ */
+export async function listWorkspaceBackups(root: string): Promise<{
+  backups: Array<{
+    backupId: string;
+    relativePath?: string;
+    sha256?: string;
+    createdAt?: string;
+    expiresAt?: string;
+    integrityVerified: boolean;
+    reason?: string;
+  }>;
+  truncated: boolean;
+}> {
+  await realpath(root);
+  const directory = await existingBackupRoot();
+  if (!directory) return { backups: [], truncated: false };
+  const entries = await readdir(directory, { withFileTypes: true });
+  const allMetadataFiles = entries.filter(entry =>
+    entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(entry.name)
+  );
+  const metadataFiles = allMetadataFiles.slice(0, 500);
+  const backups: Array<{
+    backupId: string;
+    relativePath?: string;
+    sha256?: string;
+    createdAt?: string;
+    expiresAt?: string;
+    integrityVerified: boolean;
+    reason?: string;
+  }> = [];
+  for (const entry of metadataFiles) {
+    const backupId = entry.name.slice(0, -5);
+    try {
+      const { metadata } = await inspectWorkspaceBackup(root, backupId);
+      backups.push({
+        backupId,
+        relativePath: metadata.relativePath,
+        sha256: metadata.sha256,
+        createdAt: metadata.createdAt,
+        expiresAt: metadata.expiresAt,
+        integrityVerified: true
+      });
+    } catch (error) {
+      backups.push({
+        backupId,
+        integrityVerified: false,
+        reason: error instanceof Error ? error.message.slice(0, 300) : "Backup could not be verified."
+      });
+    }
+  }
+  backups.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+  return { backups, truncated: allMetadataFiles.length > metadataFiles.length };
 }
 
 export async function restoreWorkspaceBackup(root: string, backupId: string, approvedSnapshot?: BackupMetadata) {

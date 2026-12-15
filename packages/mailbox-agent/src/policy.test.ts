@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, symlink, rm, realpath, readFile, mkdir, link } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, atomicWrite } from "./policy.js";
+import { assertSafeRelativePath, readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, atomicWrite, listWorkspaceBackups } from "./policy.js";
 import { createHash } from "node:crypto";
 
 test("workspace paths reject traversal and secret locations", () => {
@@ -568,5 +568,57 @@ test("atomic replacement detects in-place external edits before rename", async (
     assert.equal(await readFile(target, "utf8"), "external");
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace recovery inventory verifies backups and binds them to the selected root", async () => {
+  const old = process.env.LOCALAPPDATA;
+  const appData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-backup-inventory-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "mqaphi-backup-root-"));
+  const otherRoot = await mkdtemp(path.join(os.tmpdir(), "mqaphi-backup-other-root-"));
+  process.env.LOCALAPPDATA = appData;
+  try {
+    const target = path.join(root, "notes.txt");
+    await writeFile(target, "original content");
+    const previousSha256 = createHash("sha256").update("original content").digest("hex");
+    const replacement = await replaceWorkspaceFile(root, "notes.txt", "updated content", previousSha256);
+    const inventory = await listWorkspaceBackups(root);
+    assert.equal(inventory.truncated, false);
+    assert.equal(inventory.backups.length, 1);
+    assert.equal(inventory.backups[0]!.backupId, replacement.backupId);
+    assert.equal(inventory.backups[0]!.relativePath, "notes.txt");
+    assert.equal(inventory.backups[0]!.sha256, previousSha256);
+    assert.equal(inventory.backups[0]!.integrityVerified, true);
+
+    const foreignInventory = await listWorkspaceBackups(otherRoot);
+    assert.equal(foreignInventory.backups.length, 1);
+    assert.equal(foreignInventory.backups[0]!.integrityVerified, false);
+    assert.match(foreignInventory.backups[0]!.reason ?? "", /different workspace/);
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(otherRoot, { recursive: true, force: true });
+    await rm(appData, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace recovery inventory does not create backup storage when no backups exist", async () => {
+  const old = process.env.LOCALAPPDATA;
+  const appData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-empty-backup-inventory-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "mqaphi-empty-backup-root-"));
+  process.env.LOCALAPPDATA = appData;
+  try {
+    const inventory = await listWorkspaceBackups(root);
+    assert.deepEqual(inventory, { backups: [], truncated: false });
+    await assert.rejects(
+      import("node:fs/promises").then(fs => fs.readdir(path.join(appData, "TheBridge"))),
+      { code: "ENOENT" }
+    );
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(appData, { recursive: true, force: true });
   }
 });

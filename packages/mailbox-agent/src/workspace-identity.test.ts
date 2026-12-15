@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
@@ -12,7 +12,7 @@ test("workspace identity accepts only the exact canonical expected root", async 
   await mkdir(expected);
   await mkdir(other);
   try {
-    assert.equal(await assertWorkspaceIdentity(expected, expected, expected), await import("node:fs/promises").then(fs => fs.realpath(expected)));
+    assert.equal(await assertWorkspaceIdentity(expected, expected, expected), await realpath(expected));
     await assert.rejects(assertWorkspaceIdentity(expected, other, other), /process is bound to/);
     await assert.rejects(assertWorkspaceIdentity(expected, expected, other), /VS Code currently selects/);
     await assert.rejects(assertWorkspaceIdentity(expected, expected, undefined), /identity unavailable/);
@@ -28,7 +28,34 @@ test("workspace identity resolves symlink aliases before comparing roots", async
   await mkdir(expected);
   try {
     await symlink(expected, alias, process.platform === "win32" ? "junction" : "dir");
-    assert.equal(await assertWorkspaceIdentity(expected, alias, expected), await import("node:fs/promises").then(fs => fs.realpath(expected)));
+    assert.equal(await assertWorkspaceIdentity(expected, alias, expected), await realpath(expected));
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("workspace identity rejects a file path even when all three bindings agree", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "mqaphi-workspace-file-root-"));
+  const file = path.join(parent, "not-a-workspace.txt");
+  await writeFile(file, "not a directory", { flag: "wx" });
+  try {
+    await assert.rejects(
+      assertWorkspaceIdentity(file, file, file),
+      /is not a directory/
+    );
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("workspace identity rejects a missing expected root", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "mqaphi-workspace-missing-"));
+  const expected = path.join(parent, "missing");
+  try {
+    await assert.rejects(
+      assertWorkspaceIdentity(expected, expected, expected),
+      /could not be verified/
+    );
   } finally {
     await rm(parent, { recursive: true, force: true });
   }

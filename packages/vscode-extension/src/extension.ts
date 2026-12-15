@@ -1,9 +1,11 @@
 import * as vscode from "vscode";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
+import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
@@ -13,6 +15,8 @@ let startPromise: Promise<void> | undefined;
 let workspaceTransitionPromise: Promise<void> | undefined;
 let output: vscode.OutputChannel;
 let stdoutBuffer = "";
+let recoveryProvider: MqaphiRecoveryProvider | undefined;
+let pendingRecoveryRequestId: string | undefined;
 
 function workspaceRoot(): string | undefined {
   const folders = vscode.workspace.workspaceFolders ?? [];
@@ -74,7 +78,28 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
 
 function handleAgentMessage(line: string): void {
   try {
-    const message = JSON.parse(line) as { type?: string; approvalId?: string; issueNumber?: number; taskId?: string; action?: string; details?: string };
+    const message = JSON.parse(line) as {
+      type?: string; approvalId?: string; issueNumber?: number; taskId?: string;
+      action?: string; details?: string; requestId?: string; workspaceRoot?: string | null;
+      backups?: unknown[]; truncated?: boolean; error?: string
+    };
+    if (message.type === "workspace_backups_response") {
+      if (!message.requestId || message.requestId !== pendingRecoveryRequestId) return;
+      pendingRecoveryRequestId = undefined;
+      if ((typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
+          Array.isArray(message.backups) && typeof message.truncated === "boolean") {
+        recoveryProvider?.update({
+          workspaceRoot: message.workspaceRoot,
+          backups: message.backups as RecoverySnapshot["backups"],
+          truncated: message.truncated,
+          refreshedAt: new Date().toISOString(),
+          ...(message.error ? { error: message.error } : {})
+        });
+      } else {
+        output.appendLine("Ignored invalid Mqaphi recovery inventory response.");
+      }
+      return;
+    }
     if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
     const child = agentProcess;
     void vscode.window.showWarningMessage(
@@ -154,6 +179,8 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
       agentProcess = undefined;
       agentWorkspaceRoot = undefined;
       stdoutBuffer = "";
+      pendingRecoveryRequestId = undefined;
+      recoveryProvider?.clear();
     }
   });
   await new Promise(resolve => setTimeout(resolve, 1000));
@@ -219,6 +246,8 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
     const workspace = workspaceRoot();
     if (agentProcess && agentProcess.exitCode === null && agentWorkspaceRoot !== workspace) {
       const previous = agentProcess;
+      pendingRecoveryRequestId = undefined;
+      recoveryProvider?.clear();
       output.appendLine("Workspace identity changed or became ambiguous. Invalidating the previous process binding before shutdown.");
       previous.stdin?.write(JSON.stringify({ type: "workspace_identity", workspaceRoot: workspace ?? null }) + "\n");
       await requestAgentShutdown(previous);
@@ -251,8 +280,25 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("Mqaphi");
-  context.subscriptions.push(output);
+  recoveryProvider = new MqaphiRecoveryProvider();
+  const recoveryView = vscode.window.createTreeView("mqaphi.recovery", {
+    treeDataProvider: recoveryProvider,
+    showCollapseAll: true
+  });
+  context.subscriptions.push(output, recoveryProvider, recoveryView);
   context.subscriptions.push(
+    vscode.commands.registerCommand("theBridge.refreshRecovery", async () => {
+      const child = agentProcess;
+      if (!child || child.exitCode !== null || !child.stdin) {
+        vscode.window.showWarningMessage("Start the Mqaphi mailbox agent before refreshing the Recovery Centre.");
+        return;
+      }
+      const requestId = randomUUID();
+      pendingRecoveryRequestId = requestId;
+      recoveryProvider?.clear();
+      child.stdin.write(JSON.stringify({ type: "workspace_backups_request", requestId }) + "\n");
+      await vscode.commands.executeCommand("workbench.view.explorer");
+    }),
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
     vscode.commands.registerCommand("theBridge.startMailbox", () => startMailbox(context)),
     vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
