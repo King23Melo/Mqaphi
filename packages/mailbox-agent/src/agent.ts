@@ -495,7 +495,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       let npmVersion = "unavailable";
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
-        const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npm.cmd --version"] : ["--version"];
+        const npmArgs = process.platform === "win32" ? ["/d", "/c", "npm.cmd --version"] : ["--version"];
         const version = await execFileAsync(npmCommand, npmArgs, {
           cwd: workspace!, timeout: 2_500, windowsHide: true, maxBuffer: 64 * 1024
         });
@@ -584,7 +584,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
         const npmArgs = process.platform === "win32"
-          ? ["/d", "/s", "/c", "npm.cmd install --no-audit --no-fund"]
+          ? ["/d", "/c", "npm.cmd install --no-audit --no-fund"]
           : ["install", "--no-audit", "--no-fund"];
         const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
           cwd: workspace, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
@@ -609,7 +609,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
-        const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", `npm.cmd run ${script}`] : ["run", script];
+        const npmArgs = process.platform === "win32" ? ["/d", "/c", `npm.cmd run ${script}`] : ["run", script];
         const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
         return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
