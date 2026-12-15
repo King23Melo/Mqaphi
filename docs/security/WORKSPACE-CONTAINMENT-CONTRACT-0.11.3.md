@@ -1,0 +1,122 @@
+# Mqaphi 0.11.3 — Workspace Containment Contract
+
+**Status:** Proposed engineering contract; not implementation evidence  
+**Parent blocker:** [#169](https://github.com/King23Melo/chatgpt-vscode-bridge/issues/169)  
+**Platform workstreams:** [#171 Linux Landlock](https://github.com/King23Melo/chatgpt-vscode-bridge/issues/171), [#172 Windows AppContainer](https://github.com/King23Melo/chatgpt-vscode-bridge/issues/172)  
+**Qualification branch:** `qualification/mqaphi-0.11.3-testing-toolchain`  
+**Release disposition:** HOLD
+
+## 1. Security objective
+
+An assignment selected for workspace `W` must not read or mutate filesystem objects outside the exact workspace directory object approved for that assignment, even if another process concurrently renames, replaces, links, or redirects pathname components.
+
+The security boundary must be enforced by the operation that opens or mutates the object, not by a prior pathname check. Repeating `realpath`, `lstat`, or `stat` immediately before a path-based operation is not an acceptable substitute.
+
+## 2. Threat model
+
+Assume an untrusted or concurrently executing process can modify directory entries beneath the selected workspace and, where the host permissions allow it, its parent directory while Mqaphi is running.
+
+The attacker may attempt:
+- Parent-directory rename/replacement between validation and use.
+- Symlink, junction, mount-point, or other reparse-point substitution.
+- Hard-link aliasing to an object also reachable outside the workspace.
+- Target replacement between content/precondition verification and mutation.
+- Path traversal, alternate data streams, case/normalization aliases, or special filesystem namespaces.
+- Redirecting Git/npm working directories or their descendant processes outside the selected workspace.
+
+The threat model does **not** assume that a pathname remains bound to the same filesystem object after validation.
+
+## 3. Required common contract
+
+### 3.1 Workspace binding
+- Resolve the selected workspace and obtain a stable OS object reference before accepting assignment work.
+- Record the canonical display path, platform object identity, filesystem/device identity where available, and policy version.
+- Bind each assignment envelope and durable checkpoint to that workspace identity, not merely to a string path.
+- Re-check the active VS Code workspace at dispatch, but do not treat that check as a replacement for OS-level object binding.
+- If the selected root is renamed, replaced, unavailable, or cannot be identity-verified, stop and require explicit rebind/recovery. Never silently switch to a path-equivalent directory.
+
+### 3.2 Filesystem operations
+All operations must use the same containment boundary:
+- List/search: enumerate through verified directory handles and reject links/reparse traversal.
+- Read: open relative to a verified parent handle, with no-follow semantics; verify the opened object identity and regular-file type before reading.
+- Create: perform exclusive creation relative to the verified parent handle; never check then path-write.
+- Replace: open and verify the current target, bind expected identity and content preconditions to that object, create a safe temporary object in the same verified directory, and perform handle/descriptor-relative replacement.
+- Restore: treat backup verification and destination replacement as one guarded operation; verify backup identity/content and destination preconditions before handle-relative replacement.
+- Cleanup: delete temporary objects relative to the same trusted directory handle. Cleanup failure must be reported and must not trigger path-based fallback.
+
+A path string may be retained for display and audit, but it must not become the authority for a later filesystem mutation.
+
+### 3.3 Process execution
+- The mailbox agent must establish the platform sandbox before parsing or dispatching assignments.
+- Git, npm, test runners, shell processes and all descendants must inherit the same restricted security context.
+- Set working directories through verified handles or a platform primitive whose semantics are proven to bind the directory object; do not rely solely on a validated cwd string.
+- Network access must be limited to the documented mailbox service needs where the platform supports enforceable policy.
+- The extension host must not perform privileged workspace mutations on behalf of an unsandboxed agent.
+
+### 3.4 Fail-closed behaviour
+If the required primitive, kernel/API version, sandbox setup, directory identity, or descendant containment cannot be verified:
+- Do not start assignment processing.
+- Do not perform workspace mutations.
+- Do not silently downgrade to path-based checks.
+- Emit a diagnostic containing policy version, platform and failure category, but no secrets or sensitive absolute paths.
+- Permit only explicitly reviewed read-only diagnostics that do not cross the unverified boundary.
+
+## 4. Platform implementation decisions to prove
+
+### 4.1 Linux
+Evaluate a small native boundary using directory file descriptors and descriptor-relative operations. Candidate mechanisms include `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`, `O_DIRECTORY`, `O_NOFOLLOW`, and descriptor-relative create/rename/unlink operations.
+
+Landlock is a separate process-confinement layer. Establish its ABI/version requirements, deny-by-default rights, exact workspace grants, minimal runtime/system read grants, temporary/cache requirements, network limitations and child inheritance. Do not grant broad home, repository-parent, or arbitrary temporary-directory access. No unsandboxed fallback.
+
+### 4.2 Windows
+Prove a handle-based component walk and mutation contract. Evaluate documented APIs including `CreateFile3` with `FILE_FLAG_DISALLOW_PATH_REDIRECTS` where supported, and handle-relative rename using `SetFileInformationByHandle(FileRenameInfo)` with `FILE_RENAME_INFO.RootDirectory`.
+
+AppContainer is a separate process-confinement layer. Prove dedicated identity creation, exact workspace/runtime ACL grants, required capabilities, network policy, token inheritance for descendants and complete ACL rollback. `FILE_FLAG_OPEN_REPARSE_POINT` alone is not sufficient. Older Windows versions must not silently use weaker pathname fallbacks.
+
+The exact minimum supported Windows build and Linux kernel/Landlock ABI must be recorded after API verification; they are not assumed by this proposal.
+
+## 5. Deterministic adversarial qualification
+
+Tests must inject the race from inside the native boundary at controlled synchronization points, not only before or after the TypeScript call.
+
+For each supported OS, test at minimum:
+1. Parent rename/replacement immediately before create.
+2. Parent rename/replacement immediately before replace.
+3. Target swap after precondition verification.
+4. Symlink/junction/reparse substitution for every path component.
+5. Hard-link alias attempts.
+6. Traversal and platform-specific path aliases.
+7. Restore destination replacement and backup substitution.
+8. Git/npm child process attempts to access sibling, parent, profile-secret and unrelated-repository paths.
+9. Agent restart/recovery while the workspace path has been renamed or replaced.
+10. Unsupported kernel/API/sandbox setup failure.
+
+For each attempted escape:
+- Keep an outside-workspace sentinel with known bytes and SHA-256.
+- Assert the sentinel remains byte-for-byte unchanged.
+- Assert no outside file was created, read, truncated, renamed or deleted.
+- Capture the operation's fail-closed result and native error category.
+- Repeat stress runs with randomized scheduling after deterministic cases pass.
+
+Run on Ubuntu and Windows. Include actual installed-runtime verification of the built VSIX; unit tests alone are insufficient.
+
+## 6. Acceptance gates
+
+The parent issue #169 can be closed only when all are true:
+- A reviewed threat model and platform API decision record are approved.
+- The native operation contract is implemented without check/use pathname gaps.
+- Linux and Windows implementations independently meet the common contract.
+- Landlock and AppContainer policies are verified for the agent and descendants.
+- Deterministic race-injection and repeated stress suites pass on both OSes.
+- Outside-workspace sentinel and access-denial evidence is attached.
+- Unsupported-platform behaviour demonstrably fails closed.
+- Integrated candidate SHA passes full CI, security audit, mutation, extension-host and VSIX qualification.
+- Installed-runtime tests prove the actual packaged extension enforces the same boundary.
+- Independent source review confirms no weaker fallback remains.
+
+## 7. Explicit non-claims
+
+This document does not claim that the current TypeScript implementation closes TOCTOU.
+It does not claim that Landlock or AppContainer alone closes the mutation race.
+It does not approve isolated-workspace mutation, release, or Arvelo execution.
+It is a design/acceptance contract only. Implementation and evidence must be attached to the parent and platform issues.
