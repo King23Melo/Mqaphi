@@ -1065,8 +1065,11 @@ test("expected envelope rejection is reported separately from execution failure"
     await harness.start();
     child = harness.spawnAgent(workspace);
     await waitFor(
-      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:795 -->")),
-      "expected rejection result",
+      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:795 -->")) &&
+        (harness.issues.find(item => item.number === 795)?.labels ?? []).some((label: any) =>
+          (typeof label === "string" ? label : label.name) === "bridge-rejected"
+        ),
+      "expected rejection result and lifecycle label",
       8_000,
       () => harness.diagnostics(child!)
     );
