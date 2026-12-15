@@ -423,7 +423,7 @@ export async function listWorkspaceBackups(root: string): Promise<{
   const directory = await validatedBackupRoot();
   const entries = await readdir(directory, { withFileTypes: true });
   const metadataFiles = entries
-    .filter(entry => entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.json$/i.test(entry.name))
+    .filter(entry => entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(entry.name))
     .slice(0, 500);
   const backups: Array<{
     backupId: string;
