@@ -1177,6 +1177,10 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
     checkpoint: record.nextStepIndex,
     ...(successful ? { result: report } : {
       failedStepId: record.failedStepId,
+      outcome: record.error?.startsWith("Pre-execution workspace identity rejection:")
+        ? "expected-rejection" : "failure",
+      phase: record.error?.startsWith("Pre-execution workspace identity rejection:")
+        ? "workspace-identity-preflight" : "execution",
       error: record.error ?? `Assignment is ${record.state}; no execution was started.`
     })
   });
@@ -1276,7 +1280,18 @@ async function poll() {
           await assertTaskWorkspaceIdentity(parsed);
         } catch (error) {
           const reason = error instanceof Error ? error.message : "Workspace identity validation failed.";
-          const invalidated = markAssignmentIntegrityFailure(state, reason);
+          // A workspace mismatch detected before the first step is an expected
+          // pre-execution rejection: no operation ran and no worker slot is held.
+          const preExecution = state.state === "queued" && state.nextStepIndex === 0 &&
+            state.completedStepIds.length === 0 && !state.activeStepId;
+          const invalidated = preExecution
+            ? transitionAssignment(state, {
+                state: "failed-awaiting-resolution",
+                slotHeld: false,
+                activeStepId: undefined,
+                error: `Pre-execution workspace identity rejection: ${reason}`.slice(0, 3000)
+              })
+            : markAssignmentIntegrityFailure(state, reason);
           if (invalidated !== state) {
             state = invalidated;
             await persistAssignmentState(issue, state);
