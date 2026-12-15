@@ -62,10 +62,12 @@ class AgentHarness {
     await once(this.server, "close");
   }
 
-  addComment(issueNumber: number, body: string): void {
+  addComment(issueNumber: number, body: string): number {
     const list = this.comments.get(issueNumber) ?? [];
-    list.push({ id: this.nextCommentId++, user: { login: "King23Melo" }, body });
+    const id = this.nextCommentId++;
+    list.push({ id, user: { login: "King23Melo" }, body });
     this.comments.set(issueNumber, list);
+    return id;
   }
 
   failNextDurableStateWrites(issueNumber: number, count = 1): void {
@@ -477,10 +479,10 @@ test("test-only checkpoint pause survives process restart and resumes only after
     assert.equal(commentBodies(harness, 730).some(body => body.includes("<!-- bridge-step-started:pause-recovery-task:read-fixture -->")), false,
       "the next step must not execute automatically after restart");
 
-    harness.addComment(730, "/mqaphi resolve pause-recovery-proof resume");
+    const resumeCommandId = harness.addComment(730, "/mqaphi resolve pause-recovery-proof resume");
     await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"')),
       "completion after explicit resume", 10_000, () => harness.diagnostics(child!));
-    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-command-receipt:1 -->")),
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes(`<!-- bridge-command-receipt:${resumeCommandId} -->`)),
       "durable receipt for the Lead Engineer resume command", 8_000, () => harness.diagnostics(child!));
     const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"'))!;
     assert.match(result, /created-once/);
