@@ -14,6 +14,41 @@ import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
+
+// A host-level Git environment must never be allowed to redirect Mqaphi's
+// workspace-scoped Git/npm subprocesses into another repository or index.
+// Preserve authentication variables such as GIT_SSH_COMMAND and SSH_AUTH_SOCK.
+const GIT_REPOSITORY_OVERRIDE_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_NAMESPACE",
+  "GIT_QUARANTINE_PATH",
+  "GIT_PREFIX",
+  "GIT_SUPER_PREFIX"
+]);
+
+function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (GIT_REPOSITORY_OVERRIDE_ENV.has(key) || /^GIT_CONFIG(?:_|$)/i.test(key)) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
+function hasGitRepositoryEnvironmentOverride(env: NodeJS.ProcessEnv): boolean {
+  return Object.keys(env).some(key =>
+    GIT_REPOSITORY_OVERRIDE_ENV.has(key) || /^GIT_CONFIG(?:_|$)/i.test(key)
+  );
+}
+
 const API = (() => {
   const configured = process.env.BRIDGE_TEST_API_URL;
   if (!configured) return "https://api.github.com";
@@ -484,7 +519,9 @@ async function approval(issueNumber: number, taskId: string, action: string, det
 
 async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileAsync("git", args, {
+      cwd: workspace, env: sanitizedWorkspaceEnvironment(), timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024
+    });
     return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
   } catch (error) {
     const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer; code?: string | number };
@@ -528,7 +565,8 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
     : String(cause?.stdout ?? failure.stdout ?? "");
   const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
   const code = cause?.code ?? failure.code;
-  const hasEnvironmentOverride = Boolean(process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR);
+  const effectiveGitEnvironment = sanitizedWorkspaceEnvironment();
+  const hasEnvironmentOverride = hasGitRepositoryEnvironmentOverride(effectiveGitEnvironment);
   const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
   return classifyGitFailure({
     message,
@@ -637,7 +675,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
         const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npm.cmd --version"] : ["--version"];
         const version = await execFileAsync(npmCommand, npmArgs, {
-          cwd: workspace!, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
+          cwd: workspace!, env: sanitizedWorkspaceEnvironment(), timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
         });
         npmVersion = version.stdout.trim().slice(0, 80);
       } catch {
@@ -774,7 +812,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
           ? ["/d", "/s", "/c", "npm.cmd install --no-audit --no-fund"]
           : ["install", "--no-audit", "--no-fund"];
         const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
-          cwd: workspace, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+          cwd: workspace, env: sanitizedWorkspaceEnvironment(), timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
         });
         return { command: "npm install --no-audit --no-fund", exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
@@ -797,7 +835,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       try {
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
         const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", `npm.cmd run ${script}`] : ["run", script];
-        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
+          cwd: workspace, env: sanitizedWorkspaceEnvironment(), timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+        });
         return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
         const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
