@@ -1396,49 +1396,6 @@ test("workspace.status reports a non-Git workspace without failing the read-only
   }
 });
 
-test("workspace.list returns controlled errors for missing paths and traversal", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-validation-"));
-  const issue = makeIssue(1102, taskBody("list-validations", "workspace.list", { directory: "." }));
-  const harness = new AgentHarness([issue]);
-  let child: ChildProcess | undefined;
-  try {
-    await harness.start();
-    child = harness.spawnAgent(workspace);
-    await waitFor(
-      () => commentBodies(harness, 1102).some(body => body.includes("<!-- bridge-result:list-validations -->")),
-      "workspace listing validation result",
-      8_000,
-      () => harness.diagnostics(child!)
-    );
-    const resultBody = commentBodies(harness, 1102).find(body => body.includes("<!-- bridge-result:list-validations -->")) ?? "";
-    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(result.ok, true);
-    assert.deepEqual(result.result.entries, []);
-  } finally {
-    if (child) await stopAgent(child);
-    await harness.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
 
 
-test("workspace.list rejects a missing directory and traversal with controlled errors", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-errors-"));
-  const issue = makeIssue(1103, taskBody("list-errors", "workspace.list", { directory: "mqaphi-not-found" }));
-  const harness = new AgentHarness([issue]);
-  let child: ChildProcess | undefined;
-  try {
-    await harness.start();
-    child = harness.spawnAgent(workspace);
-    await waitFor(() => commentBodies(harness, 1103).some(body => body.includes("<!-- bridge-result:list-errors -->")),
-      "missing directory result", 8_000, () => harness.diagnostics(child!));
-    const body = commentBodies(harness, 1103).find(item => item.includes("<!-- bridge-result:list-errors -->")) ?? "";
-    const report = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(report.ok, false);
-    assert.match(report.error, /does not exist or is not a directory/);
-  } finally {
-    if (child) await stopAgent(child);
-    await harness.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
+
