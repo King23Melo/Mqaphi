@@ -1367,3 +1367,56 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+test("workspace.status reports a non-Git workspace without failing the read-only operation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-status-nongit-"));
+  const issue = makeIssue(1101, taskBody("status-nongit", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1101).some(body => body.includes("<!-- bridge-result:status-nongit -->")),
+      "non-Git workspace status result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1101).find(body => body.includes("<!-- bridge-result:status-nongit -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(result.result.gitAvailable, false);
+    assert.equal(result.result.reason, "not-a-repository");
+    assert.equal(result.result.workspacePath, await realpath(workspace));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("workspace.list returns controlled errors for missing paths and traversal", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-validation-"));
+  const issue = makeIssue(1102, taskBody("list-validations", "workspace.list", { directory: "." }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1102).some(body => body.includes("<!-- bridge-result:list-validations -->")),
+      "workspace listing validation result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1102).find(body => body.includes("<!-- bridge-result:list-validations -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.result.entries, []);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
