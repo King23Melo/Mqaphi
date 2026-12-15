@@ -641,13 +641,13 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
           runGit(["status", "--porcelain=v1", "--untracked-files=all"])
         ]);
         const topLevel = await realpath(topLevelRaw.trim());
-        const remoteNames = remoteNamesRaw.split(/\\r?\\n/).map(value => value.trim()).filter(Boolean);
+        const remoteNames = remoteNamesRaw.split(String.fromCharCode(10)).map(value => value.trim()).filter(Boolean);
         const remotes = await Promise.all(remoteNames.map(async name => ({
           name,
-          urls: (await runGit(["remote", "get-url", "--all", name])).split(/\\r?\\n/).map(value => value.trim()).filter(Boolean).map(redactGitRemote)
+          urls: (await runGit(["remote", "get-url", "--all", name])).split(String.fromCharCode(10)).map(value => value.trim()).filter(Boolean).map(redactGitRemote)
         })));
-        const tracked = trackedRaw.split("\\0").filter(Boolean);
-        const untracked = untrackedRaw.split("\\0").filter(Boolean);
+        const tracked = trackedRaw.split(String.fromCharCode(0)).filter(Boolean);
+        const tracked = trackedRaw.split(String.fromCharCode(0)).filter(Boolean);
         const allKnownPaths = [...tracked, ...untracked];
         return {
           schemaVersion: 1,
