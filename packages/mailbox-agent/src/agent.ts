@@ -896,8 +896,18 @@ async function getAssignmentBaselineGitEvidence(
     if (payloadStart < 0) throw new Error("Persisted pre-assignment workspace inventory is malformed; refusing to replace the baseline.");
     try {
       const parsed = JSON.parse(body.slice(payloadStart + "Mqaphi result:".length).trim()) as Awaited<ReturnType<typeof captureAssignmentGitEvidence>>;
-      if (typeof parsed.capturedAt !== "string" || typeof parsed.available !== "boolean") {
+      if (typeof parsed.capturedAt !== "string" || typeof parsed.available !== "boolean" ||
+          (parsed.reason !== undefined && parsed.reason !== "not-a-repository" && parsed.reason !== "unavailable") ||
+          (parsed.error !== undefined && typeof parsed.error !== "string")) {
         throw new Error("Pre-assignment inventory schema is invalid.");
+      }
+      // Older 0.11.3 baselines did not persist a classification reason. Normalize
+      // them in memory using the current classifier without rewriting historical evidence.
+      if (!parsed.available && parsed.reason === undefined) {
+        const legacyError = parsed.error ?? "Persisted Git evidence was unavailable.";
+        const exitCode = legacyError.match(/Git command failed \\(exit ([^)]+)\\)/i)?.[1];
+        const failure = Object.assign(new Error(legacyError), ...(exitCode ? [{ code: exitCode }] : []));
+        parsed.reason = await classifyGitInspectionError(failure);
       }
       return parsed;
     } catch (error) {
