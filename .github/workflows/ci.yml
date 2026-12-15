@@ -20,6 +20,21 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Verify qualification toolchain
+        run: |
+          npm exec -- vitest --version
+          npm exec -- vite --version
+          npm exec -- playwright --version
+          npm exec -- stryker --version
+          node --input-type=module -e "const packages = ['vitest', 'vite', '@playwright/test', '@vscode/test-electron', 'fast-check', 'nock', '@stryker-mutator/core']; for (const packageName of packages) { await import(packageName); console.log(packageName + ': import ok'); }"
+      - name: Preserve generated qualification lockfile
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mqaphi-qualification-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Enforce dependency security audit
         run: npm audit --audit-level=low
       - run: npm run validate
