@@ -937,3 +937,58 @@ test("restart recovery refuses to resume when the active workspace differs from 
     await rm(originalWorkspace, { recursive: true, force: true });
   }
 });
+
+
+test("actual mailbox-agent publishes a dashboard snapshot with assignment progress and slot data", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-integration-"));
+  const args = {
+    assignmentId: "dashboard-assignment",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Publish dashboard progress evidence",
+    guidelines: ["Perform only the supplied read-only status step"],
+    steps: [{ id: "inspect", instruction: "Capture workspace status", operation: "workspace.status", args: {} }]
+  };
+  const issue = makeIssue(793, taskBody("dashboard-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line => {
+        if (!line.includes('"type":"dashboard_snapshot"')) return false;
+        try {
+          const snapshot = JSON.parse(line);
+          return snapshot.assignments?.some((assignment: any) =>
+            assignment.assignmentId === "dashboard-assignment" &&
+            assignment.state === "agent-succeeded-awaiting-review"
+          );
+        } catch { return false; }
+      }),
+      "completed assignment dashboard snapshot",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const snapshotLine = stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).at(-1);
+    assert.ok(snapshotLine);
+    const snapshot = JSON.parse(snapshotLine) as {
+      workspaceRoot: string; maxSlots: number; occupiedSlots: number;
+      assignments: Array<{ assignmentId: string; checkpoint: number; totalSteps: number; currentStepId?: string; slotHeld: boolean }>
+    };
+    assert.equal(snapshot.workspaceRoot, workspace);
+    assert.equal(snapshot.maxSlots, 2);
+    assert.ok(snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= 2);
+    const assignment = snapshot.assignments.find(item => item.assignmentId === "dashboard-assignment");
+    assert.ok(assignment);
+    assert.equal(assignment.checkpoint, 1);
+    assert.equal(assignment.totalSteps, 1);
+    assert.equal(assignment.slotHeld, false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
