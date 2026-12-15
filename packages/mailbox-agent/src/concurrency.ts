@@ -118,3 +118,11 @@ export class PendingInvalidations {
   }
   get size(): number { return this.pending.size; }
 }
+
+/** Parse an agent concurrency limit without allowing NaN/fractional fail-open values. */
+export function parseConcurrencyLimit(value: string | undefined, settingName: string): number {
+  if (value === undefined || value.trim() === "") return 1;
+  const normalized = value.trim();
+  if (!/^[1-3]$/.test(normalized)) throw new Error(`${settingName} must be an integer from 1 to 3.`);
+  return Number(normalized);
+}

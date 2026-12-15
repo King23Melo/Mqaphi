@@ -6,7 +6,7 @@ import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially, parseConcurrencyLimit } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
@@ -1217,8 +1217,8 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   });
 }
 
-const maxConcurrentTasks = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
-const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
+const maxConcurrentTasks = parseConcurrencyLimit(process.env.BRIDGE_MAX_CONCURRENT_TASKS, "BRIDGE_MAX_CONCURRENT_TASKS");
+const maxConcurrentAssignments = parseConcurrencyLimit(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS, "BRIDGE_MAX_CONCURRENT_ASSIGNMENTS");
 const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
 const assignmentReleases = new Map<number, () => void>();

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations, parseConcurrencyLimit } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -207,4 +207,21 @@ test("orderly shutdown denies every pending approval and clears the registry", a
   assert.equal(await second, false);
   assert.equal(approvals.size, 0);
   assert.equal(approvals.resolve("shutdown-A", true), false);
+});
+
+
+test("concurrency parser defaults missing values to one and accepts only integer limits 1-3", () => {
+  assert.equal(parseConcurrencyLimit(undefined, "BRIDGE_MAX_CONCURRENT_TASKS"), 1);
+  assert.equal(parseConcurrencyLimit("", "BRIDGE_MAX_CONCURRENT_TASKS"), 1);
+  assert.equal(parseConcurrencyLimit("   ", "BRIDGE_MAX_CONCURRENT_TASKS"), 1);
+  for (const value of ["1", "2", "3", " 2 "]) {
+    const parsed = parseConcurrencyLimit(value, "BRIDGE_MAX_CONCURRENT_TASKS");
+    assert.ok(Number.isInteger(parsed) && parsed >= 1 && parsed <= 3);
+  }
+});
+
+test("concurrency parser rejects malformed, non-finite, fractional and out-of-range values", () => {
+  for (const value of ["2.5", "0", "-1", "4", "abc", "Infinity", "NaN", "1e2", "2x"]) {
+    assert.throws(() => parseConcurrencyLimit(value, "BRIDGE_MAX_CONCURRENT_ASSIGNMENTS"), /integer from 1 to 3/);
+  }
 });
