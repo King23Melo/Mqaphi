@@ -1390,6 +1390,49 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
 
 
 
+
+
+test("accepted Arvelo M0/A0 gate fails closed if Git repository identity disappears", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-arvelo-missing-git-"));
+  const canonicalRoot = await realpath(workspace);
+  const taskId = "arvelo-missing-git-task";
+  const args = {
+    assignmentId: "arvelo-missing-git",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: canonicalRoot,
+    objective: "Verify accepted Arvelo gate rejects a workspace whose Git identity is unavailable.",
+    guidelines: ["Do not execute when the accepted repository identity cannot be verified."],
+    steps: [{ id: "status", instruction: "Read workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const issue = makeIssue(1012, taskBody(taskId, "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, {
+      BRIDGE_ARVELO_GATE_ACCEPTED: "1",
+      BRIDGE_ARVELO_GATE_REQUIRED: "1",
+      BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: canonicalRoot
+    });
+    await waitFor(
+      () => commentBodies(harness, issue.number).some(body => body.includes(`<!-- bridge-result:${taskId} -->`)),
+      "missing Arvelo Git identity rejection",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, issue.number).find(body => body.includes(`<!-- bridge-result:${taskId} -->`))!;
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, false);
+    assert.match(JSON.stringify(result), /no longer a verifiable Git repository/i);
+    assert.equal(commentBodies(harness, issue.number).some(body => body.includes(`bridge-step-started:${taskId}:status`)), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
 test("Arvelo M0/A0 gate is revalidated between assignment steps when the origin changes", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-arvelo-live-gate-"));
   execFileSync("git", ["init"], { cwd: workspace, windowsHide: true });
