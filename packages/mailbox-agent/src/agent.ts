@@ -1610,7 +1610,7 @@ async function poll() {
             : await readAssignmentState(issue.number, parsed);
           if (!latest) throw new Error(`Durable state disappeared while reconciling running assignment #${issue.number}.`);
           if (process.env.BRIDGE_TEST_MODE === "1" && testPollDelay > 0 && latest.state !== "running") {
-            process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_reconciled", issueNumber: issue.number, state: latest.state }) + "\\n");
+            process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_reconciled", issueNumber: issue.number, state: latest.state }) + "\n");
           }
           state = latest;
           if (state.state !== "running" || activeTasks.has(issue.number)) return;
