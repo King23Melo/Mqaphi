@@ -105,14 +105,14 @@ async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
     vscode.window.showErrorMessage(message);
   }
 }
-async function acceptedArveloGate(context: vscode.ExtensionContext, root: string): Promise<ArveloGateEvidence | undefined> {
+async function acceptedArveloGate(context: vscode.ExtensionContext, root: string): Promise<(ArveloGateEvidence & { accepted: boolean }) | undefined> {
   const saved = context.globalState.get<{ phase?: string; evidence?: ArveloGateEvidence }>(ARVELO_GATE_KEY);
-  if (saved?.phase !== "A0_ACCEPTED" || !saved.evidence) return undefined;
+  if ((saved?.phase !== "A0_ACCEPTED" && saved?.phase !== "M0_VERIFIED") || !saved.evidence) return undefined;
   const actualRoot = await fs.promises.realpath(root);
   if (path.resolve(actualRoot).toLowerCase() !== path.resolve(saved.evidence.workspaceRoot).toLowerCase()) return undefined;
-  const origin = await gitValue(actualRoot, "remote", "get-url", "origin");
-  if (normalizeRemote(origin) !== normalizeRemote(ARVELO_TEST_REMOTE)) return undefined;
-  return saved.evidence;
+  // Keep the requirement active even if origin has changed. The agent then
+  // rejects that changed origin instead of treating it as an unrelated repo.
+  return { ...saved.evidence, accepted: saved.phase === "A0_ACCEPTED" };
 }
 let agentProcess: ChildProcess | undefined;
 let agentWorkspaceRoot: string | undefined;
@@ -266,6 +266,7 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     GITHUB_TOKEN: token,
     BRIDGE_WORKSPACE_ROOT: workspace,
     BRIDGE_ARVELO_GATE_ACCEPTED: arveloGate ? "1" : "0",
+    BRIDGE_ARVELO_GATE_REQUIRED: arveloGate ? "1" : "0",
     BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: arveloGate?.workspaceRoot ?? "",
     BRIDGE_MAILBOX_REPO: settings.mailboxRepo,
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
