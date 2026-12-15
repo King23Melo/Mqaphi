@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { evaluateAssignment, invalidateDependents, selectEligibleAssignments, validateDependencyGraph, type AssignmentRecord } from "./assignment-scheduler.js";
+import { evaluateAssignment, invalidateDependents, parseAssignmentRankingLabels, selectEligibleAssignments, validateDependencyGraph, type AssignmentRecord } from "./assignment-scheduler.js";
 
 const item = (id: string, dependsOn: string[] = [], state: AssignmentRecord["state"] = "queued"): AssignmentRecord => ({ id, dependsOn, state });
 
@@ -124,4 +124,40 @@ test("scheduler validates optional ranking metadata and never lets ranking bypas
     { ...item("eligible"), priority: "low" }
   ];
   assert.deepEqual(selectEligibleAssignments(records, 1).map(record => record.id), ["eligible"]);
+});
+
+
+test("ranking label parser accepts valid single values and ignores unrelated labels", () => {
+  assert.deepEqual(parseAssignmentRankingLabels([
+    "priority:critical", "critical-path:100", "risk:0", "bug", "bridge-task"
+  ]), { priority: "critical", criticalPathScore: 100, riskScore: 0 });
+  assert.deepEqual(parseAssignmentRankingLabels(["priority:low", "risk:42"]), {
+    priority: "low", riskScore: 42
+  });
+  assert.deepEqual(parseAssignmentRankingLabels(["bug", "enhancement"]), {});
+});
+
+test("ranking label parser rejects malformed and out-of-range values instead of silently defaulting", () => {
+  for (const labels of [
+    ["priority:urgent"],
+    ["priority:"],
+    ["critical-path:101"],
+    ["critical-path:-1"],
+    ["critical-path:1.5"],
+    ["critical-path:abc"],
+    ["risk:999"],
+    ["risk: 10"]
+  ]) {
+    assert.throws(() => parseAssignmentRankingLabels(labels));
+  }
+});
+
+test("ranking label parser rejects duplicate or conflicting labels", () => {
+  for (const labels of [
+    ["priority:high", "priority:low"],
+    ["critical-path:10", "critical-path:90"],
+    ["risk:5", "risk:5"]
+  ]) {
+    assert.throws(() => parseAssignmentRankingLabels(labels), /Duplicate/);
+  }
 });
