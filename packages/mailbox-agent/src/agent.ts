@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 
 const execFileAsync = promisify(execFile);
@@ -208,7 +208,9 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
   let record = await readAssignmentState(issue.number, task);
   if (!record) {
     const labels = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : String(label.name ?? ""));
-    assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels);
+    const priorComments = await fetchAllIssueComments(issue.number);
+    const hasProgress = hasAssignmentProgressMarker(priorComments.map(comment => String(comment.body ?? "")));
+    assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels, hasProgress);
     record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
