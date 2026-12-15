@@ -192,6 +192,13 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     }
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
+  // A command may have been durably applied before GitHub receipt publication
+  // failed. Accept an exact replay so the next poll can publish the missing
+  // receipt without applying a second lifecycle transition.
+  if (command.resolution === "resume" && record.state === "reopened-ready-to-resume" &&
+      record.leadEngineer?.decision === "resumed" && record.leadEngineer.actor === actor) return record;
+  if (command.resolution === "cancel" && record.state === "cancelled" &&
+      record.leadEngineer?.decision === "cancelled" && record.leadEngineer.actor === actor) return record;
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
   if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
   return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
