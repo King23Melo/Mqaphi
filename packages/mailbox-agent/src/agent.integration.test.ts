@@ -92,7 +92,9 @@ class AgentHarness {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
-      json(response, 200, this.issues); return;
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? "1"));
+      const start = (page - 1) * 100;
+      json(response, 200, this.issues.slice(start, start + 100)); return;
     }
     const issueMatch = url.pathname.match(new RegExp(`^/repos/${repo}/issues/(\\d+)$`));
     if (issueMatch && (request.method === "GET" || request.method === "PATCH")) {
@@ -1020,6 +1022,39 @@ test("actual mailbox-agent returns project health diagnostics without mutating t
   }
 });
 
+
+
+test("mailbox diagnostics inventory paginates beyond the first 100 issues", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mailbox-pagination-"));
+  const background = Array.from({ length: 100 }, (_, index) => ({
+    number: 900 + index,
+    body: taskBody("untrusted-" + index, "workspace.status", {}),
+    user: { login: "untrusted-contributor" },
+    labels: [{ name: "bridge-task" }]
+  }));
+  const diagnosticsIssue = makeIssue(1001, taskBody("mailbox-page-two", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([...background, diagnosticsIssue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1001).some(body => body.includes("<!-- bridge-result:mailbox-page-two -->")),
+      "second-page mailbox diagnostics result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1001).find(item => item.includes("<!-- bridge-result:mailbox-page-two -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payloadText) as { result?: { mailbox?: { mailboxIssueCount?: number } } };
+    assert.equal(result.result?.mailbox?.mailboxIssueCount, 101);
+    assert.ok(harness.requests.some(request => request.includes("page=2")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("expected envelope rejection is reported separately from execution failure", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
