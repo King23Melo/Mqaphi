@@ -654,6 +654,40 @@ async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeo
   }
 }
 
+async function captureAssignmentGitEvidence(): Promise<{
+  available: boolean;
+  branch?: string;
+  commitSha?: string;
+  changedFiles?: string[];
+  error?: string;
+}> {
+  try {
+    const [branch, commitSha, tracked, untracked] = await Promise.all([
+      runGit(["branch", "--show-current"]),
+      runGit(["rev-parse", "HEAD"]),
+      runGit(["diff", "--name-only", "-z", "HEAD", "--"]),
+      runGit(["ls-files", "--others", "--exclude-standard", "-z"])
+    ]);
+    const changedFiles = [...new Set([...tracked, ...untracked].split("\\0").filter(Boolean))]
+      .filter(file => {
+        try { assertSafeRelativePath(file); return true; } catch { return false; }
+      })
+      .slice(0, 500)
+      .sort();
+    return {
+      available: true,
+      branch: branch.trim() || "(detached HEAD)",
+      commitSha: commitSha.trim(),
+      changedFiles
+    };
+  } catch (error) {
+    return {
+      available: false,
+      error: error instanceof Error ? error.message.slice(0, 500) : "Git evidence could not be collected."
+    };
+  }
+}
+
 async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, durable: DurableAssignment) {
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
@@ -793,10 +827,17 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   // success report, producing a misleading completed report for invalidated work.
   return await withMutationLock(async () => {
     await assertAssignmentNotInvalidated(issue, task);
+    const gitEvidence = await captureAssignmentGitEvidence();
     const report = {
       status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
       workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
       operation: "assignment.execute", checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
+      evidenceVersion: 1, planSha256: durable.planSha256,
+      completedStepIds: durable.completedStepIds,
+      gitEvidence,
+      validationEvidence: completed
+        .filter(item => item.operation === "workspace.validate")
+        .map(item => ({ stepId: item.id, result: item.result })),
       objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
       guidelinesApplied: guidelines, completed
     };
