@@ -6,6 +6,7 @@ import path from "node:path";
 import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
+import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
@@ -17,6 +18,7 @@ let output: vscode.OutputChannel;
 let stdoutBuffer = "";
 let recoveryProvider: MqaphiRecoveryProvider | undefined;
 let pendingRecoveryRequestId: string | undefined;
+let dashboardProvider: MqaphiDashboardProvider | undefined;
 
 function workspaceRoot(): string | undefined {
   const folders = vscode.workspace.workspaceFolders ?? [];
@@ -81,8 +83,23 @@ function handleAgentMessage(line: string): void {
     const message = JSON.parse(line) as {
       type?: string; approvalId?: string; issueNumber?: number; taskId?: string;
       action?: string; details?: string; requestId?: string; workspaceRoot?: string | null;
-      backups?: unknown[]; truncated?: boolean; error?: string
+      backups?: unknown[]; truncated?: boolean; error?: string; recordedAt?: string;
+      gitBranch?: string | null; workspaceFilesChanged?: string[]; maxSlots?: number;
+      occupiedSlots?: number; pendingApprovals?: number; assignments?: unknown[]
     };
+    if (message.type === "dashboard_snapshot") {
+      if (typeof message.recordedAt === "string" &&
+          (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
+          (typeof message.gitBranch === "string" || message.gitBranch === null) &&
+          Array.isArray(message.workspaceFilesChanged) &&
+          Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
+          Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments)) {
+        dashboardProvider?.update(message as unknown as DashboardSnapshot);
+      } else {
+        output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
+      }
+      return;
+    }
     if (message.type === "workspace_backups_response") {
       if (!message.requestId || message.requestId !== pendingRecoveryRequestId) return;
       pendingRecoveryRequestId = undefined;
@@ -281,12 +298,20 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("Mqaphi");
   recoveryProvider = new MqaphiRecoveryProvider();
+  dashboardProvider = new MqaphiDashboardProvider();
+  const dashboardView = vscode.window.createTreeView("mqaphi.dashboard", {
+    treeDataProvider: dashboardProvider,
+    showCollapseAll: true
+  });
   const recoveryView = vscode.window.createTreeView("mqaphi.recovery", {
     treeDataProvider: recoveryProvider,
     showCollapseAll: true
   });
-  context.subscriptions.push(output, recoveryProvider, recoveryView);
+  context.subscriptions.push(output, recoveryProvider, recoveryView, dashboardProvider, dashboardView);
   context.subscriptions.push(
+    vscode.commands.registerCommand("theBridge.showDashboard", async () => {
+      await vscode.commands.executeCommand("workbench.view.explorer");
+    }),
     vscode.commands.registerCommand("theBridge.refreshRecovery", async () => {
       const child = agentProcess;
       if (!child || child.exitCode !== null || !child.stdin) {
