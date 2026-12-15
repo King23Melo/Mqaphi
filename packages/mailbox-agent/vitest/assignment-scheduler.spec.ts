@@ -70,7 +70,7 @@ describe("Mqaphi assignment scheduler qualification", () => {
     expect(selectEligibleAssignments([missing, independent], 3).map(item => item.id)).toEqual(["independent"]);
   });
 
-  it("selects no more than the available capacity and preserves queue order", () => {
+  it("selects no more than the available capacity with deterministic ID tie-breaking", () => {
     const prerequisite = assignment("prerequisite", "lead-engineer-accepted");
     const records = [
       assignment("blocked", "queued", ["unknown"]),
@@ -80,9 +80,9 @@ describe("Mqaphi assignment scheduler qualification", () => {
       assignment("four")
     ];
     expect(selectEligibleAssignments(records, 0)).toEqual([]);
-    expect(selectEligibleAssignments(records, 1).map(item => item.id)).toEqual(["one"]);
-    expect(selectEligibleAssignments([prerequisite, ...records], 2).map(item => item.id)).toEqual(["one", "two"]);
-    expect(selectEligibleAssignments([prerequisite, ...records], 3).map(item => item.id)).toEqual(["one", "two", "three"]);
+    expect(selectEligibleAssignments(records, 1).map(item => item.id)).toEqual(["four"]);
+    expect(selectEligibleAssignments([prerequisite, ...records], 2).map(item => item.id)).toEqual(["four", "one"]);
+    expect(selectEligibleAssignments([prerequisite, ...records], 3).map(item => item.id)).toEqual(["four", "one", "three"]);
   });
 
   it("rejects capacity outside the global three-slot limit", () => {
