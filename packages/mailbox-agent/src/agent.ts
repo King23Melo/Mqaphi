@@ -229,8 +229,9 @@ async function reconcileTrustedLabelsForUntrustedIssues(issues: any[]): Promise<
         latest.state === "lead-engineer-accepted" || latest.state === "cancelled" ? "complete" :
         latest.state === "invalidated-dependency-review" ? "invalidated" :
         latest.state === "blocked" ? "blocked" : "queued";
-      const expected = label === "queued" ? "bridge-blocked" : `bridge-${label}`;
-      if (!actual.includes(expected) || actual.some((name: string) => lifecycleLabels.includes(name) && name !== expected)) {
+      const expected = label === "queued" ? undefined : `bridge-${label}`;
+      if ((expected ? !actual.includes(expected) : lifecycleLabels.some(name => actual.includes(name))) ||
+          actual.some((name: string) => lifecycleLabels.includes(name) && name !== expected)) {
         await updateLabels(issue, label);
       }
     } catch (error) {
