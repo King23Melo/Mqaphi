@@ -49,9 +49,30 @@ if (!workspace || !token) {
 const input = createInterface({ input: process.stdin });
 input.on("line", line => {
   try {
-    const message = JSON.parse(line) as { type?: string; approvalId?: string; approved?: boolean; workspaceRoot?: string | null };
+    const message = JSON.parse(line) as {
+      type?: string; approvalId?: string; approved?: boolean; workspaceRoot?: string | null; requestId?: string
+    };
     if (message.type === "workspace_identity") {
       activeWorkspaceRoot = typeof message.workspaceRoot === "string" ? message.workspaceRoot : undefined;
+    } else if (message.type === "workspace_backups_request" && typeof message.requestId === "string" &&
+        /^[A-Za-z0-9._-]{1,80}$/.test(message.requestId)) {
+      const requestId = message.requestId;
+      void (async () => {
+        const workspaceRoot = await assertWorkspaceIdentity(workspace!, workspace!, activeWorkspaceRoot);
+        const inventory = await listWorkspaceBackups(workspaceRoot);
+        process.stdout.write(JSON.stringify({
+          type: "workspace_backups_response", requestId, workspaceRoot, ...inventory
+        }) + "\\n");
+      })().catch(error => {
+        process.stdout.write(JSON.stringify({
+          type: "workspace_backups_response",
+          requestId,
+          workspaceRoot: null,
+          backups: [],
+          truncated: false,
+          error: error instanceof Error ? error.message.slice(0, 500) : "Recovery inventory failed."
+        }) + "\\n");
+      });
     } else if (message.type === "approval_response" && message.approvalId) {
       pendingApprovals.resolve(message.approvalId, message.approved === true);
     } else if (message.type === "shutdown") {
