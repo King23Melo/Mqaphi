@@ -463,9 +463,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         (async () => {
           try {
             const [branch, commitSha, status] = await Promise.all([
-              runGit(["branch", "--show-current"]),
-              runGit(["rev-parse", "HEAD"]),
-              runGit(["status", "--short", "--branch"])
+              runGit(["branch", "--show-current"], 2_500),
+              runGit(["rev-parse", "HEAD"], 2_500),
+              runGit(["status", "--short", "--branch"], 2_500)
             ]);
             return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status };
           } catch (error) {
@@ -492,7 +492,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
         const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npm.cmd --version"] : ["--version"];
         const version = await execFileAsync(npmCommand, npmArgs, {
-          cwd: workspace!, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
+          cwd: workspace!, timeout: 2_500, windowsHide: true, maxBuffer: 64 * 1024)
         });
         npmVersion = version.stdout.trim().slice(0, 80);
       } catch {
@@ -1263,9 +1263,9 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
   let workspaceFilesChanged: string[] = [];
   try {
     const [branch, tracked, untracked] = await Promise.all([
-      runGit(["branch", "--show-current"]),
-      runGit(["diff", "--name-only", "-z", "HEAD", "--"]),
-      runGit(["ls-files", "--others", "--exclude-standard", "-z"])
+      runGit(["branch", "--show-current"], 2_500),
+      runGit(["diff", "--name-only", "-z", "HEAD", "--"], 2_500),
+      runGit(["ls-files", "--others", "--exclude-standard", "-z"], 2_500)
     ]);
     gitBranch = branch.trim() || "(detached HEAD)";
     workspaceFilesChanged = [...new Set([...tracked.split("\0"), ...untracked.split("\0")].filter(Boolean))]
