@@ -149,7 +149,9 @@ async function updateLabels(issue: any, state: "complete" | "failed" | "running"
 
 const STATE_MARKER = "bridge-assignment-state:v1";
 const stateCache = new Map<string, DurableAssignment>();
+const assignmentIssueCache = new Map<number, any>();
 let mailboxDiagnosticsSnapshot: Record<string, unknown> | undefined;
+let dashboardSnapshotQueue: Promise<void> = Promise.resolve();
 const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
@@ -233,6 +235,8 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
   // the new revision through the in-memory cache until GitHub confirms the write.
   await postIssueComment(issue.number, STATE_MARKER, `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}`);
   stateCache.set(record.assignmentId, record);
+  assignmentIssueCache.set(issue.number, issue);
+  refreshMailboxDiagnosticsSnapshot(record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
     record.state === "paused-at-checkpoint" ? "blocked" :
@@ -244,6 +248,57 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
     // Labels are a convenience view; the revisioned comment remains authoritative.
     console.error(`Could not update lifecycle label for assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
   }
+  if (mailboxDiagnosticsSnapshot) queueDashboardSnapshot();
+}
+
+function refreshMailboxDiagnosticsSnapshot(record: DurableAssignment): void {
+  if (!mailboxDiagnosticsSnapshot || mailboxDiagnosticsSnapshot.available !== true) return;
+  const existing = Array.isArray(mailboxDiagnosticsSnapshot.assignments)
+    ? mailboxDiagnosticsSnapshot.assignments as Array<Record<string, unknown>>
+    : [];
+  const nextRecord = {
+    assignmentId: record.assignmentId,
+    issueNumber: record.issueNumber,
+    taskId: record.taskId,
+    state: record.state,
+    checkpoint: record.nextStepIndex,
+    slotHeld: record.slotHeld === true,
+    dependsOn: record.dependsOn
+  };
+  const index = existing.findIndex(item => item.assignmentId === record.assignmentId);
+  const assignments = [...existing];
+  if (index >= 0) assignments[index] = nextRecord;
+  else assignments.push(nextRecord);
+  const stateCounts: Record<string, number> = {};
+  for (const item of assignments) {
+    const state = String(item.state);
+    stateCounts[state] = (stateCounts[state] ?? 0) + 1;
+  }
+  const occupiedSlots = assignments.filter(item =>
+    item.state === "running" ||
+    item.state === "paused-at-checkpoint" ||
+    item.state === "failed-awaiting-resolution" ||
+    (item.state === "invalidated-dependency-review" && item.slotHeld === true)
+  ).length;
+  mailboxDiagnosticsSnapshot = {
+    ...mailboxDiagnosticsSnapshot,
+    capturedAt: new Date().toISOString(),
+    totalAssignments: assignments.length,
+    stateCounts,
+    occupiedSlots,
+    availableSlots: Math.max(0, maxConcurrentAssignments - occupiedSlots),
+    assignments
+  };
+}
+
+function queueDashboardSnapshot(): void {
+  const records = [...stateCache.values()].filter(record => assignmentIssueCache.has(record.issueNumber));
+  const issues = [...assignmentIssueCache.values()];
+  dashboardSnapshotQueue = dashboardSnapshotQueue
+    .then(() => publishDashboardSnapshot(records, issues))
+    .catch(error => {
+      console.error(`Could not publish lifecycle dashboard update: ${error instanceof Error ? error.message : "unknown"}`);
+    });
 }
 
 async function assertTaskWorkspaceIdentity(task: ReturnType<typeof parseTask>): Promise<string> {
@@ -1406,6 +1461,8 @@ async function poll() {
     if (page === 100) throw new Error("Mailbox exceeds the 10,000-issue diagnostics limit; refusing to publish incomplete lifecycle counts.");
   }
   const assignmentIssues = issues.filter(issue => !issue.pull_request);
+  assignmentIssueCache.clear();
+  for (const issue of assignmentIssues) assignmentIssueCache.set(issue.number, issue);
   const durableRecords: DurableAssignment[] = [];
   for (const issue of assignmentIssues) {
     try {
