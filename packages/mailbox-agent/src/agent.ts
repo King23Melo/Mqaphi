@@ -167,7 +167,7 @@ async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
 async function postIssueComment(issueNumber: number, marker: string, commentBody: string): Promise<void> {
   const endpoint = `/repos/${repo}/issues/${issueNumber}/comments`;
   const retryable = (error: unknown): boolean =>
-    error instanceof Error && /GitHub API (?:408|429|5\\d\\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(error.message);
+    error instanceof Error && /GitHub API (?:408|429|5\d\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(error.message);
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
