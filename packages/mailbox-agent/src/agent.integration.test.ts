@@ -1007,7 +1007,45 @@ test("actual mailbox-agent returns project health diagnostics without mutating t
     assert.equal(typeof (result.result?.runtime as Record<string, unknown>)?.npm, "string");
     assert.equal(typeof (result.result?.readiness as Record<string, unknown>)?.ready, "boolean");
     assert.equal((result.result?.project as Record<string, unknown>)?.nodeModulesPresent, false);
+    const mailbox = result.result?.mailbox as Record<string, unknown>;
+    assert.equal(mailbox?.available, true);
+    assert.equal(typeof mailbox?.totalAssignments, "number");
+    assert.equal(typeof mailbox?.occupiedSlots, "number");
+    assert.equal(typeof mailbox?.availableSlots, "number");
     assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("expected envelope rejection is reported separately from execution failure", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
+  const issue = makeIssue(795, taskBody("expected-rejection-task", "workspace.shell", { command: "must-not-run" }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:expected-rejection-task -->")),
+      "expected rejection result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 795).find(item => item.includes("<!-- bridge-result:expected-rejection-task -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payloadText) as { ok: boolean; outcome?: string; executionState?: string; phase?: string };
+    assert.equal(result.ok, false);
+    assert.equal(result.outcome, "expected-rejection");
+    assert.equal(result.executionState, "expected-rejection");
+    assert.equal(result.phase, "envelope-validation");
+    assert.ok((harness.issues.get(795)?.labels ?? []).some((label: any) =>
+      (typeof label === "string" ? label : label.name) === "bridge-rejected"
+    ));
+    assert.equal(commentBodies(harness, 795).some(body => body.includes("bridge-started:expected-rejection-task")), false);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
