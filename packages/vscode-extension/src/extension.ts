@@ -293,7 +293,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const requestId = crypto.randomUUID();
       pendingRecoveryRequestId = requestId;
       recoveryProvider?.clear();
-      child.stdin.write(JSON.stringify({ type: "workspace_backups_request", requestId }) + "\\n");
+      child.stdin.write(JSON.stringify({ type: "workspace_backups_request", requestId }) + "\n");
       await vscode.commands.executeCommand("workbench.view.explorer");
     }),
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
