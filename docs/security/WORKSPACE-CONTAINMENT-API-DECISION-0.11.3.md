@@ -12,7 +12,7 @@
 2. **Linux process confinement:** A native single-threaded launcher must establish Landlock before executing Node. The sandbox is defense in depth, not the atomic mutation primitive. Query Landlock ABI at runtime; require all rights needed by the actual policy. Do not infer support from kernel version alone. Landlock restrictions are inherited by descendants. Network controls are port-based, not domain allowlists.
 3. **Windows path resolution:** `CreateFile3` plus `FILE_FLAG_DISALLOW_PATH_REDIRECTS` can reject reparse/symlink redirection in a path-based open, but it does not take a retained parent-directory handle as a root for relative create/open. It therefore does not by itself implement the required directory-handle-relative create boundary.
 4. **Windows rename:** `SetFileInformationByHandle(FileRenameInfo)` with `FILE_RENAME_INFO.RootDirectory` supports a relative destination name resolved against a directory handle. This is a useful part of the replace primitive, but does not prove the complete create/open/verify/replace transaction.
-5. **Windows create/open:** A native prototype must prove a supported, race-resistant relative create/open mechanism. Investigate `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` only as an experimental candidate; it is not accepted as a supported implementation until ABI, OS-version, filesystem and error semantics are independently reviewed and tested.
+5. **Windows create/open:** Microsoft documents the user-mode `NtCreateFile` API in `winternl.h`. Its `OBJECT_ATTRIBUTES.RootDirectory` member accepts a directory handle and makes `ObjectName` relative to that directory; `FILE_CREATE` provides create-only semantics and `FILE_OPEN_REPARSE_POINT` suppresses normal reparse processing for the opened component. This is the primary Windows prototype candidate. It is not accepted until component-by-component traversal, reparse rejection, share-mode locking, OS/filesystem compatibility and error semantics are independently tested.
 6. **Fail-closed rule:** Until a Windows primitive proves the full contract, disable workspace mutation on Windows. Do not substitute `realpath`/pathname rechecks, `CreateFile3` alone, or AppContainer alone.
 
 ## 2. Linux decision details
@@ -46,9 +46,13 @@ Therefore `openat2` plus `renameat2` must not be described as a complete conditi
 
 ### 3.1 Create/open
 
-Microsoft documents `CreateFile3` as rejecting reparse-point/symlink redirection when `FILE_FLAG_DISALLOW_PATH_REDIRECTS` is set. The function still receives an `lpFileName` path; its documented parameters do not expose a parent-directory `RootDirectory` handle for relative create/open. This is not equivalent to `openat2(dirfd, relativePath, ...)`.
+Microsoft documents the user-mode `NtCreateFile` API in `winternl.h`. Its `OBJECT_ATTRIBUTES.RootDirectory` accepts a directory handle obtained from a preceding `NtCreateFile`; when non-NULL, `ObjectName` is resolved relative to that directory. `FILE_CREATE` fails if the name already exists, while `FILE_OPEN_REPARSE_POINT` bypasses normal reparse processing for the component being opened. This gives Windows a documented handle-relative create/open candidate rather than requiring an unsupported path-only fallback.
 
-`FILE_FLAG_OPEN_REPARSE_POINT` opens the final symlink/reparse point itself; it does not, by itself, prove that all intermediate path components are safe. Component-by-component handle verification and the final mutation must be one race-resistant design.
+The prototype must walk one path component at a time using retained directory handles, reject reparse points at every component, and verify object type/volume/file identity after each open. Test exclusive create and open-existing semantics on supported file systems. Evaluate whether opening the parent and target handles with carefully selected share modes can prevent concurrent rename/delete during the transaction; if an incompatible pre-existing handle exists, fail closed rather than retrying with weaker sharing.
+
+`CreateFile3` separately rejects path redirection when `FILE_FLAG_DISALLOW_PATH_REDIRECTS` is set, but it still receives an `lpFileName` path and has no parent-handle `RootDirectory` parameter. Its current Microsoft Requirements table lists Windows 11 24H2 / Windows Server 2025, while its remarks mention Windows 8 / Server 2012 support for some technologies and `_WIN32_WINNT >= 0x0602`; treat this documentation discrepancy as unresolved and do not make CreateFile3 the baseline dependency.
+
+`FILE_OPEN_REPARSE_POINT` applies to the component being opened, not a blanket proof for an unchecked multi-component path. Component-by-component handle verification remains mandatory.
 
 ### 3.2 Rename
 
@@ -60,7 +64,7 @@ AppContainer is a process security boundary and must be qualified separately fro
 
 ### 3.4 Current decision
 
-No Windows mutation primitive is accepted yet. Prototype the complete operation set using documented handle APIs where possible and an explicitly isolated experimental branch for native NT APIs. If the create/open path cannot meet the same boundary as Linux, Windows workspace mutation remains disabled.
+Windows has a documented handle-relative create/open candidate (`NtCreateFile`) and a documented handle-relative rename destination (`FILE_RENAME_INFO.RootDirectory`). The complete operation set is still not accepted: component traversal, reparse behavior, share-mode exclusion, target identity and file-system differences require a native prototype. If the create/open path cannot meet the common boundary, Windows workspace mutation remains disabled.
 
 ## 4. Cross-platform operation matrix
 
@@ -106,6 +110,7 @@ This record does not close #169, approve #171/#172, establish a native implement
 
 - Linux `openat2(2)`: https://man7.org/linux/man-pages/man2/openat2.2.html
 - Linux Landlock userspace API: https://docs.kernel.org/userspace-api/landlock.html
+- Microsoft user-mode `NtCreateFile`: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
 - Microsoft `CreateFile3`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfile3
 - Microsoft `FILE_RENAME_INFO`: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
 - Microsoft `SetFileInformationByHandle`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle
