@@ -39,6 +39,17 @@ test("property-based traversal probes are rejected for generated safe path prefi
 });
 
 
+test("workspace root and missing paths are rejected as file targets", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "bridge-invalid-file-target-"));
+  try {
+    await assert.rejects(readWorkspaceFile(root, "."));
+    await assert.rejects(readWorkspaceFile(root, "missing-file.txt"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
 test("read returns exact SHA-256 and content", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-"));
   try {
