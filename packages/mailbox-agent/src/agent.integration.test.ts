@@ -38,6 +38,7 @@ class AgentHarness {
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
+  private readonly failedCommandReceiptWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
   private nextCommentId = 1;
@@ -76,6 +77,10 @@ class AgentHarness {
 
   failNextLabelWrites(issueNumber: number, count = 1): void {
     this.failedLabelWrites.set(issueNumber, count);
+  }
+
+  failNextCommandReceiptWrites(issueNumber: number, count = 1): void {
+    this.failedCommandReceiptWrites.set(issueNumber, count);
   }
 
   get remainingLabelWriteFailures(): number {
@@ -131,6 +136,12 @@ class AgentHarness {
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
+        const receiptFailures = this.failedCommandReceiptWrites.get(number) ?? 0;
+        if (commentBody.includes("<!-- bridge-command-receipt:") && receiptFailures > 0) {
+          this.failedCommandReceiptWrites.set(number, receiptFailures - 1);
+          json(response, 503, { message: "simulated transient command-receipt persistence failure" });
+          return;
+        }
         const pause = this.pauseRule;
         if (pause && pause.issueNumber === number && commentBody.includes(pause.marker)) {
           this.pauseReached = true;
@@ -248,6 +259,57 @@ async function stopAgent(child: ChildProcess): Promise<void> {
     child.stdin?.end();
   });
 }
+
+test("a transient command-receipt failure blocks later commands until the earlier receipt is durable", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-command-receipt-order-"));
+  const args = {
+    assignmentId: "receipt-order-assignment",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Verify ordered recovery of command receipts",
+    guidelines: ["Do not execute assignment work during this lifecycle-only test"],
+    steps: [{ id: "inspect", instruction: "Read workspace status", operation: "workspace.status", args: {} }]
+  };
+  const task = { taskId: "receipt-order-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1004, taskBody(task.taskId, task.operation, args));
+  const queued = makeDurableAssignment({
+    assignmentId: args.assignmentId, issueNumber: 1004, taskId: task.taskId, dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task), expectedWorkspaceRoot: workspace, envelopeRevision: 1
+  });
+  const succeeded = transitionAssignment(queued, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const seed: MockComment = {
+    id: 1400, user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(succeeded)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[1004, [seed]]]));
+  const acceptId = harness.addComment(1004, `/mqaphi accept ${args.assignmentId}`);
+  const rejectId = harness.addComment(1004, `/mqaphi reject ${args.assignmentId} -- Later review rejected this work`);
+  harness.failNextCommandReceiptWrites(1004, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1004).some(body => body.includes(`<!-- bridge-command-receipt:${acceptId} -->`)) &&
+        commentBodies(harness, 1004).some(body => body.includes(`<!-- bridge-command-receipt:${rejectId} -->`)) &&
+        commentBodies(harness, 1004).some(body => body.includes("bridge-assignment-state:v1") && body.includes('"state":"invalidated-dependency-review"')),
+      "ordered processing and durable receipts for both commands", 10_000, () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 1004);
+    const acceptReceipt = bodies.find(body => body.includes(`<!-- bridge-command-receipt:${acceptId} -->`))!;
+    assert.match(acceptReceipt, /"status":"processed"/);
+    assert.equal(bodies.some(body => body.includes(`<!-- bridge-command-error:${acceptId} -->`)), false,
+      "the earlier accepted command must not be misclassified after the later rejection");
+    const records = bodies.filter(body => body.includes("<!-- bridge-assignment-state:v1 -->")
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(records.at(-1)?.state, "invalidated-dependency-review");
+    assert.equal(records.at(-1)?.leadEngineer?.decision, "rejected");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-integration-"));
