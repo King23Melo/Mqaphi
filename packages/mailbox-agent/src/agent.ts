@@ -1083,6 +1083,43 @@ async function approvalDetails(task: ReturnType<typeof parseTask>, gitPushTarget
 
 async function withMutationLock<T>(work: () => Promise<T>): Promise<T> { return mutationLock.run(work); }
 
+async function assertArveloWorkspaceGate(): Promise<void> {
+  let origin: string;
+  try {
+    origin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
+      cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
+    })).stdout.trim();
+  } catch {
+    return; // Non-Git workspaces are not Arvelo repositories; ordinary workspace identity still applies.
+  }
+  const normalized = origin.trim()
+    .replace(/^git@github.com:/i, "https://github.com/")
+    .replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
+  if (normalized === "https://github.com/melusin90-pixel/arvelo") {
+    throw new Error("M0/A0 execution gate blocked: production repository melusin90-pixel/Arvelo is prohibited. Use ketoecrafts/Arvelo-testing.");
+  }
+  if (normalized !== "https://github.com/ketoecrafts/arvelo-testing") return;
+  const configuredRoot = process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT;
+  if (process.env.BRIDGE_ARVELO_GATE_ACCEPTED !== "1" || !configuredRoot) {
+    throw new Error("M0/A0 execution gate blocked: Arvelo workspace has not completed M0 verification and explicit A0 acceptance in VS Code.");
+  }
+  const [actualRoot, acceptedRoot] = await Promise.all([
+    realpath(workspace!),
+    realpath(configuredRoot)
+  ]);
+  const comparable = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+  if (comparable(actualRoot) !== comparable(acceptedRoot)) {
+    throw new Error("M0/A0 execution gate blocked: accepted workspace root no longer matches the active Arvelo repository.");
+  }
+  const verifiedOrigin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
+    cwd: actualRoot, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
+  })).stdout.trim().replace(/^git@github.com:/i, "https://github.com/")
+    .replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
+  if (verifiedOrigin !== normalized) {
+    throw new Error("M0/A0 execution gate blocked: Arvelo origin changed after acceptance.");
+  }
+}
+
 async function processIssue(issue: any): Promise<void> {
   let task: ReturnType<typeof parseTask> | undefined;
   let envelopeValidated = false;
@@ -1091,6 +1128,7 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     envelopeValidated = true;
+    await assertArveloWorkspaceGate();
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
       try {
