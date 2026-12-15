@@ -1248,7 +1248,7 @@ async function poll() {
       // Revalidate the assigned root before scheduling, including after a process
       // restart. A stale or unavailable workspace must become a held failure,
       // never an eligible task that can be resumed in another folder.
-      if (state.state === "queued" || state.state === "running" || state.state === "reopened-ready-to-resume") {
+      if (state.state === "queued" || state.state === "running" || state.state === "paused-at-checkpoint" || state.state === "reopened-ready-to-resume") {
         try {
           await assertTaskWorkspaceIdentity(parsed);
         } catch (error) {
