@@ -1030,12 +1030,12 @@ test("expected envelope rejection is reported separately from execution failure"
     await harness.start();
     child = harness.spawnAgent(workspace);
     await waitFor(
-      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:expected-rejection-task -->")),
+      () => commentBodies(harness, 795).some(body => body.includes("<!-- bridge-result:795 -->")),
       "expected rejection result",
       8_000,
       () => harness.diagnostics(child!)
     );
-    const body = commentBodies(harness, 795).find(item => item.includes("<!-- bridge-result:expected-rejection-task -->")) ?? "";
+    const body = commentBodies(harness, 795).find(item => item.includes("<!-- bridge-result:795 -->")) ?? "";
     const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
     const result = JSON.parse(payloadText) as { ok: boolean; outcome?: string; executionState?: string; phase?: string };
     assert.equal(result.ok, false);
