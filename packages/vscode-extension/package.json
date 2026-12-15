@@ -21,6 +21,10 @@
         "title": "Mqaphi: Connect GitHub Mailbox"
       },
       {
+        "command": "theBridge.verifyArveloM0A0",
+        "title": "Mqaphi: Verify Arvelo Workspace (M0) and Accept A0"
+      },
+      {
         "command": "theBridge.startMailbox",
         "title": "Mqaphi: Start Mailbox Agent"
       },
