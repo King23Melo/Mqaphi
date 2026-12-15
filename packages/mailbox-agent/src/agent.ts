@@ -1265,6 +1265,7 @@ async function poll() {
     available: true,
     capturedAt: new Date().toISOString(),
     repository: repo,
+    mailboxIssueCount: issues.length,
     totalAssignments: currentRecords.length,
     stateCounts,
     maxSlots: maxConcurrentAssignments,
