@@ -947,7 +947,7 @@ test("actual mailbox-agent publishes a dashboard snapshot with assignment progre
     assignmentRevision: 1,
     objective: "Publish dashboard progress evidence",
     guidelines: ["Perform only the supplied read-only status step"],
-    steps: [{ id: "inspect", instruction: "Capture workspace status", operation: "workspace.status", args: {} }]
+    steps: [{ id: "inspect", instruction: "List the workspace root", operation: "workspace.list", args: { directory: "." } }]
   };
   const issue = makeIssue(793, taskBody("dashboard-task", "assignment.execute", args));
   const harness = new AgentHarness([issue]);
