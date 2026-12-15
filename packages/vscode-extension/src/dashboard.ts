@@ -16,6 +16,7 @@ export interface DashboardAssignment {
   validationStepIds: string[];
   failedStepId?: string;
   error?: string;
+  failureDiagnosis?: { category: string; retryable: boolean; severity: string; summary: string; recommendedAction: string };
 }
 
 export interface DashboardSnapshot {
@@ -108,6 +109,11 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
       }
       if (assignment.failedStepId) children.push({ label: `Failed step: ${assignment.failedStepId}`, icon: "alert-triangle" });
       if (assignment.error) children.push({ label: `Blocker: ${assignment.error}`, icon: "warning" });
+      if (assignment.failureDiagnosis) {
+        children.push({ label: `Diagnosis: ${assignment.failureDiagnosis.category} (${assignment.failureDiagnosis.severity})`, icon: assignment.failureDiagnosis.severity === "critical" ? "shield-alert" : "info" });
+        children.push({ label: `Recovery guidance: ${assignment.failureDiagnosis.recommendedAction}`, icon: "wrench" });
+        children.push({ label: `Automatic retry: ${assignment.failureDiagnosis.retryable ? "possible after checkpoint verification" : "blocked"}`, icon: "lock" });
+      }
       return {
         label: `${assignment.assignmentId} — ${assignment.state}`,
         description: progress,
