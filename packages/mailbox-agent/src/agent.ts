@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readdir, realpath, stat, statfs } from "node:fs/promises";
+import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
@@ -448,7 +448,7 @@ async function hasGitMetadataInAncestorChain(): Promise<boolean> {
   let current = path.resolve(workspace!);
   while (true) {
     try {
-      await stat(path.join(current, ".git"));
+      await lstat(path.join(current, ".git"));
       return true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
