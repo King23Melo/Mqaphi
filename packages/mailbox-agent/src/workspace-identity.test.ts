@@ -72,3 +72,17 @@ test("secret-file discovery is filename-only and does not classify ordinary sour
     [".env", ".env.local", "certs/client.pem", "id_ed25519"]
   );
 });
+
+test("sensitive filename inventory handles nested paths and Windows separators", () => {
+  assert.deepEqual(
+    findSensitiveFilenameCandidates(["config\\.env.production", "keys\\service.pfx", "src\\main.ts", "public\\logo.svg"]),
+    ["config\\.env.production", "keys\\service.pfx"]
+  );
+});
+
+test("remote redaction preserves repository identity while removing embedded credentials", () => {
+  assert.equal(
+    redactGitRemote("https://oauth2:ghp_exampletoken@github.com/ketoecrafts/Arvelo-testing.git"),
+    "https://github.com/ketoecrafts/Arvelo-testing.git"
+  );
+});
