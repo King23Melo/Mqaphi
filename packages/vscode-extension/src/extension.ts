@@ -49,6 +49,18 @@ async function collectArveloM0Evidence(): Promise<ArveloGateEvidence> {
   return { version: 1, ...payload, fingerprint: createHash("sha256").update(JSON.stringify(payload)).digest("hex"), verifiedAt: new Date().toISOString() };
 }
 async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
+  // Re-verification invalidates any prior A0 decision before evidence is collected.
+  await context.globalState.update(ARVELO_GATE_KEY, undefined);
+  if (agentProcess && agentProcess.exitCode === null) {
+    const previous = agentProcess;
+    output.appendLine("Invalidating the prior Arvelo A0 process binding before M0 re-verification.");
+    await requestAgentShutdown(previous);
+    if (agentProcess === previous) {
+      agentProcess = undefined;
+      agentWorkspaceRoot = undefined;
+      stdoutBuffer = "";
+    }
+  }
   try {
     const evidence = await collectArveloM0Evidence();
     await context.globalState.update(ARVELO_GATE_KEY, { phase: "M0_VERIFIED", evidence });
@@ -80,6 +92,7 @@ async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
     }
     await context.globalState.update(ARVELO_GATE_KEY, { phase: "A0_ACCEPTED", evidence, acceptedAt: new Date().toISOString() });
     vscode.window.showInformationMessage("A0 accepted for this exact Arvelo workspace identity. Mqaphi will recheck the workspace root and origin before execution.");
+    // Restart so the child process receives the newly accepted gate evidence.
     await ensureMailboxForCurrentWorkspace(context);
   } catch (error) {
     await context.globalState.update(ARVELO_GATE_KEY, undefined);
