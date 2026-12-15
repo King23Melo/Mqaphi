@@ -5,8 +5,7 @@ export function normalizeGitRemote(value: string): string {
   return value.trim()
     .replace(/^git@github.com:/i, "https://github.com/")
     .replace(/^ssh:\/\/git@github\.com\//i, "https://github.com/")
-    .replace(/^http:\/\/(?:www\.)?github\.com\//i, "https://github.com/")
-    .replace(/^https:\/\/(?:www\.)?github\.com\//i, "https://github.com/")
+    .replace(/^(?:https?|git):\/\/(?:[^/@]+@)?(?:www\.)?github\.com\//i, "https://github.com/")
     .replace(/\.git$/i, "")
     .replace(/\/$/, "")
     .toLowerCase();
