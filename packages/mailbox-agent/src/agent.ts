@@ -96,17 +96,33 @@ function apiHeaders(extra: Record<string, string> = {}) {
 }
 
 async function github<T>(route: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(API + route, {
-    ...init,
-    headers: apiHeaders((init.headers ?? {}) as Record<string, string>),
-    signal: AbortSignal.timeout(20_000)
-  });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`GitHub API ${response.status}: ${body.slice(0, 1200)}`);
+  const method = (init.method ?? "GET").toUpperCase();
+  const retryableStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(API + route, {
+        ...init,
+        headers: apiHeaders((init.headers ?? {}) as Record<string, string>),
+        signal: AbortSignal.timeout(20_000)
+      });
+      if (!response.ok) {
+        const body = await response.text();
+        const error = new Error(`GitHub API ${response.status}: ${body.slice(0, 1200)}`);
+        // Only replay safe reads here. Comment POSTs use marker reconciliation;
+        // label PATCHes are reconciled from durable state on the next poll.
+        if (method !== "GET" || !retryableStatus(response.status) || attempt === 2) throw error;
+      } else {
+        if (response.status === 204) return undefined as T;
+        return await response.json() as T;
+      }
+    } catch (error) {
+      const transientNetwork = error instanceof Error &&
+        /fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|aborted/i.test(error.message);
+      if (method !== "GET" || !transientNetwork || attempt === 2) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
   }
-  if (response.status === 204) return undefined as T;
-  return await response.json() as T;
+  throw new Error("GitHub API read failed after bounded retries.");
 }
 
 async function ensureLabel(name: string, color: string) {
