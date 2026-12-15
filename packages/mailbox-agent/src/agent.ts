@@ -185,12 +185,18 @@ async function postIssueComment(issueNumber: number, marker: string, commentBody
           { cause: error }
         );
       }
-      const existing = comments.find(comment =>
+      const matching = comments.find(comment =>
+        isAuthorizedActor(comment.user?.login, allowedActor) &&
+        String(comment.body ?? "") === commentBody
+      );
+      if (matching) return;
+      // Durable assignment state intentionally reuses one marker across
+      // revisions. Earlier revisions are not conflicts; only an exact body
+      // match proves that this particular revision was persisted.
+      if (marker !== STATE_MARKER && comments.some(comment =>
         isAuthorizedActor(comment.user?.login, allowedActor) &&
         String(comment.body ?? "").includes(`<!-- ${marker} -->`)
-      );
-      if (existing) {
-        if (String(existing.body ?? "") === commentBody) return;
+      )) {
         throw new Error(`Comment marker conflict for ${marker}; refusing to create a duplicate or overwrite existing evidence.`);
       }
       if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
