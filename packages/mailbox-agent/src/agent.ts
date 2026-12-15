@@ -1121,7 +1121,7 @@ async function processIssue(issue: any): Promise<void> {
           await postComment(issue.number, `bridge-result:${task.taskId}`, {
             ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId),
             durableAssignmentId: durable.assignmentId, durableTaskId: durable.taskId,
-            workspaceRoot: !expectedRejection && workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+            workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
             expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
             assignmentRevision: task.args.assignmentRevision, operation: task.operation,
             executionState: durable.state, checkpoint: durable.nextStepIndex,
