@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
@@ -400,6 +400,65 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const workspacePath = await realpath(workspace!);
       const status = await runGit(["status", "--short", "--branch"]);
       return { workspacePath, status };
+    }
+    case "workspace.diagnostics": {
+      const workspacePath = await realpath(workspace!);
+      const readinessIssues: string[] = [];
+      const [git, nodeModules, disk, manifest] = await Promise.all([
+        (async () => {
+          try {
+            const [branch, commitSha, status] = await Promise.all([
+              runGit(["branch", "--show-current"]),
+              runGit(["rev-parse", "HEAD"]),
+              runGit(["status", "--short", "--branch"])
+            ]);
+            return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status };
+          } catch (error) {
+            readinessIssues.push("Git repository status could not be inspected.");
+            return { available: false, error: error instanceof Error ? error.message.slice(0, 500) : "Git inspection failed." };
+          }
+        })(),
+        stat(path.join(workspace!, "node_modules")).then(info => info.isDirectory()).catch(() => false),
+        statfs(workspace!).then(info => ({
+          availableBytes: Number(info.bavail) * Number(info.bsize),
+          totalBytes: Number(info.blocks) * Number(info.bsize)
+        })).catch(() => undefined),
+        readWorkspaceFile(workspace!, "package.json").then(file => {
+          try { return JSON.parse(file.content) as { packageManager?: unknown; scripts?: Record<string, unknown> }; }
+          catch { throw new Error("package.json contains invalid JSON."); }
+        }).catch(error => {
+          readinessIssues.push(error instanceof Error ? error.message : "package.json could not be read.");
+          return undefined;
+        })
+      ]);
+      const nodeVersion = process.version;
+      let npmVersion = "unavailable";
+      try {
+        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
+        const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npm.cmd --version"] : ["--version"];
+        const version = await execFileAsync(npmCommand, npmArgs, {
+          cwd: workspace!, timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024
+        });
+        npmVersion = version.stdout.trim().slice(0, 80);
+      } catch {
+        readinessIssues.push("npm version could not be determined.");
+      }
+      if (!nodeModules) readinessIssues.push("node_modules is not present; dependencies may not be installed.");
+      if (!git.available) readinessIssues.push("Workspace is not confirmed as a usable Git repository.");
+      if (!disk) readinessIssues.push("Available disk space could not be determined.");
+      return {
+        schemaVersion: 1,
+        workspacePath,
+        runtime: { node: nodeVersion, npm: npmVersion, platform: process.platform, architecture: process.arch },
+        git,
+        project: manifest ? {
+          packageManager: typeof manifest.packageManager === "string" ? manifest.packageManager : "unspecified",
+          scripts: Object.keys(manifest.scripts ?? {}).sort(),
+          nodeModulesPresent: nodeModules
+        } : { manifestAvailable: false, nodeModulesPresent: nodeModules },
+        disk: disk ?? { available: false },
+        readiness: { ready: readinessIssues.length === 0, issues: readinessIssues }
+      };
     }
     case "workspace.list": {
       const requested = typeof a.directory === "string" ? a.directory : ".";
