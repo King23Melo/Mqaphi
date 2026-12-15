@@ -829,7 +829,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
     const states = commentBodies(harness, 707)
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
-    assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review");
+    assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review", JSON.stringify(states.at(-1)));
     assert.equal(states.at(-1).slotHeld, false);
   } finally {
     if (child) await stopAgent(child);
