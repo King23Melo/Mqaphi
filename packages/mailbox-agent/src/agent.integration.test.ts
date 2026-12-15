@@ -462,7 +462,9 @@ test("actual process restart converts persisted running work to held failure wit
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:restart-task:inspect -->")), false);
     const resultBody = bodies.find(body => body.includes("<!-- bridge-result:restart-task -->"));
     assert.ok(resultBody, "recovered interrupted assignments must publish their held-failure evidence");
-    const result = JSON.parse(resultBody.slice(resultBody.indexOf("-->") + 3).trim());
+    const resultMarker = resultBody.indexOf("Mqaphi result:");
+    assert.notEqual(resultMarker, -1, "terminal result comment must contain its structured payload");
+    const result = JSON.parse(resultBody.slice(resultMarker + "Mqaphi result:".length).trim());
     assert.equal(result.ok, false);
     assert.equal(result.executionState, "failed-awaiting-resolution");
     assert.equal(result.checkpoint, 0);
