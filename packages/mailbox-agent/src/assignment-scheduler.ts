@@ -11,6 +11,45 @@ export interface AssignmentRecord {
   lastDispatchedAt?: string;
 }
 export interface AssignmentDecision { id: string; eligible: boolean; reason: string; blockedBy: string[]; }
+export interface AssignmentRankingMetadata {
+  priority?: AssignmentPriority;
+  criticalPathScore?: number;
+  riskScore?: number;
+}
+
+/** Parse operational ranking labels strictly; ambiguous metadata must never silently affect dispatch order. */
+export function parseAssignmentRankingLabels(labels: readonly string[]): AssignmentRankingMetadata {
+  const normalized = labels.map(label => label.trim().toLowerCase());
+  const readSingle = (prefix: string): string | undefined => {
+    const matches = normalized.filter(label => label.startsWith(prefix + ":"));
+    if (matches.length > 1) throw new Error(`Duplicate ${prefix} ranking labels are ambiguous.`);
+    return matches[0];
+  };
+  const priorityLabel = readSingle("priority");
+  const criticalPathLabel = readSingle("critical-path");
+  const riskLabel = readSingle("risk");
+  const result: AssignmentRankingMetadata = {};
+  if (priorityLabel !== undefined) {
+    const match = priorityLabel.match(/^priority:(critical|high|normal|low)$/);
+    if (!match) throw new Error("Malformed priority ranking label; expected priority:critical|high|normal|low.");
+    result.priority = match[1] as AssignmentPriority;
+  }
+  const parseScore = (label: string | undefined, prefix: "critical-path" | "risk"): number | undefined => {
+    if (label === undefined) return undefined;
+    const match = label.match(new RegExp("^" + prefix + ":(\\d{1,3})$"));
+    if (!match) throw new Error(`Malformed ${prefix} ranking label; expected an integer from 0 to 100.`);
+    const score = Number(match[1]);
+    if (!Number.isSafeInteger(score) || score < 0 || score > 100) {
+      throw new Error(`Invalid ${prefix} ranking score; expected an integer from 0 to 100.`);
+    }
+    return score;
+  };
+  const criticalPathScore = parseScore(criticalPathLabel, "critical-path");
+  const riskScore = parseScore(riskLabel, "risk");
+  if (criticalPathScore !== undefined) result.criticalPathScore = criticalPathScore;
+  if (riskScore !== undefined) result.riskScore = riskScore;
+  return result;
+}
 // A dependency is a governance gate, not merely an execution-completion gate.
 // Work is eligible only after every prerequisite has been explicitly accepted by the Lead Engineer.
 const SUCCESS = new Set<AssignmentState>(["lead-engineer-accepted"]);
