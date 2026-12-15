@@ -214,7 +214,7 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
 }
 
 export function countOccupiedSlots(records: readonly DurableAssignment[]): number {
-  return records.filter(r => r.state === "running" || r.state === "paused-at-checkpoint" || r.state === "failed-awaiting-resolution" || (r.state === "invalidated-dependency-review" && r.slotHeld === true)).length;
+  return records.filter(r => r.state === "running" || r.state === "paused-at-checkpoint" || (r.state === "failed-awaiting-resolution" && r.slotHeld !== false) || (r.state === "invalidated-dependency-review" && r.slotHeld === true)).length;
 }
 
 export function validateAssignmentCollection(records: readonly DurableAssignment[]): void {
