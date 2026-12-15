@@ -87,6 +87,24 @@ async function validatedBackupRoot(): Promise<string> {
   return backups;
 }
 
+/** Read an existing backup directory without creating storage during inspection. */
+async function existingBackupRoot(): Promise<string | undefined> {
+  const appRoot = storageRoot();
+  const backups = backupRoot();
+  for (const directory of [appRoot, backups]) {
+    let info;
+    try { info = await lstat(directory); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error("Bridge backup storage contains a linked or redirected directory; refusing backup inspection.");
+    }
+  }
+  return backups;
+}
+
 async function createBackup(root: string, relativePath: string, bytes: Buffer): Promise<{ backupId: string; sha256: string }> {
   const canonicalRoot = await realpath(root);
   const backupId = randomUUID();
@@ -420,7 +438,8 @@ export async function listWorkspaceBackups(root: string): Promise<{
   truncated: boolean;
 }> {
   await realpath(root);
-  const directory = await validatedBackupRoot();
+  const directory = await existingBackupRoot();
+  if (!directory) return { backups: [], truncated: false };
   const entries = await readdir(directory, { withFileTypes: true });
   const allMetadataFiles = entries.filter(entry =>
     entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(entry.name)
