@@ -1525,10 +1525,14 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(result.ok, true);
     const mailbox = result.result.mailbox as {
-      capturedAt: string; maxSlots: number; occupiedSlots: number; availableSlots: number;
+      capturedAt: string; ageMs: number; freshness: string;
+      maxSlots: number; occupiedSlots: number; availableSlots: number;
       assignments: Array<{ assignmentId: string; state: string; slotHeld: boolean }>
     };
     assert.equal(mailbox.maxSlots, 2);
+    assert.equal(mailbox.freshness, "fresh");
+    assert.ok(Number.isFinite(mailbox.ageMs) && mailbox.ageMs >= 0);
+    assert.ok(Number.isFinite(Date.parse(mailbox.capturedAt)));
     assert.equal(mailbox.occupiedSlots, 2, "diagnostics must count both the running and held assignment");
     assert.equal(mailbox.availableSlots, 0, "diagnostics must not advertise slots already held by active work");
     assert.ok(mailbox.assignments.some(item => item.assignmentId === "live-assignment" && item.state === "running" && item.slotHeld));
