@@ -252,7 +252,7 @@ test("rejects malformed task JSON with a controlled parser diagnostic", () => {
   ];
   for (const json of malformed) {
     assert.throws(
-      () => parseTask("<!-- the-bridge-task:v1 -->\\n" + json),
+      () => parseTask("<!-- the-bridge-task:v1 -->\n" + json),
       /Task envelope contains invalid JSON/
     );
   }
