@@ -647,7 +647,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
           urls: (await runGit(["remote", "get-url", "--all", name])).split(String.fromCharCode(10)).map(value => value.trim()).filter(Boolean).map(redactGitRemote)
         })));
         const tracked = trackedRaw.split(String.fromCharCode(0)).filter(Boolean);
-        const tracked = trackedRaw.split(String.fromCharCode(0)).filter(Boolean);
+        const untracked = untrackedRaw.split(String.fromCharCode(0)).filter(Boolean);
         const allKnownPaths = [...tracked, ...untracked];
         return {
           schemaVersion: 1,
