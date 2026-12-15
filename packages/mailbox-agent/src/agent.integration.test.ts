@@ -1114,7 +1114,7 @@ test("durable queued state removes stale lifecycle labels without scheduling unt
   const seed: MockComment = {
     id: 1200,
     user: { login: "King23Melo" },
-    body: `<!-- bridge-assignment-state:v1 -->\\n${JSON.stringify(durable)}`
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(durable)}`
   };
   const harness = new AgentHarness([issue], new Map([[1002, [seed]]]));
   let child: ChildProcess | undefined;
