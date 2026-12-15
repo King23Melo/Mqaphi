@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { splitCompleteLines } from "./agent-output.js";
@@ -10,6 +11,83 @@ import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js"
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
+const ARVELO_GATE_KEY = "mqaphi.arvelo.m0a0.gate.v1";
+const ARVELO_TEST_REMOTE = "https://github.com/ketoecrafts/Arvelo-testing.git";
+const ARVELO_PRODUCTION_REMOTE = "https://github.com/melusin90-pixel/Arvelo.git";
+type ArveloGateEvidence = {
+  version: 1; workspaceRoot: string; origin: string; branch: string; headSha: string;
+  status: string; untrackedFiles: string[]; fingerprint: string; verifiedAt: string;
+};
+function normalizeRemote(value: string): string {
+  return value.trim().replace(/^git@github.com:/i, "https://github.com/").replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
+}
+async function gitValue(cwd: string, ...args: string[]): Promise<string> {
+  const result = await execFileAsync("git", args, { cwd, windowsHide: true, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 });
+  return String(result.stdout).trim();
+}
+async function collectArveloM0Evidence(): Promise<ArveloGateEvidence> {
+  const root = workspaceRoot();
+  if (!root) throw new Error("M0 blocked: open exactly one workspace folder.");
+  const actualRoot = await fs.promises.realpath(root);
+  const inside = await gitValue(actualRoot, "rev-parse", "--show-toplevel");
+  if (path.resolve(inside).toLowerCase() !== path.resolve(actualRoot).toLowerCase()) {
+    throw new Error("M0 blocked: selected folder is not the Git repository root. Open the exact Arvelo repository root.");
+  }
+  const origin = await gitValue(actualRoot, "remote", "get-url", "origin");
+  if (normalizeRemote(origin) !== normalizeRemote(ARVELO_TEST_REMOTE) || normalizeRemote(origin) === normalizeRemote(ARVELO_PRODUCTION_REMOTE)) {
+    throw new Error("M0 blocked: origin must be ketoecrafts/Arvelo-testing. The production melusin90-pixel/Arvelo remote is prohibited.");
+  }
+  const [branch, headSha, status, untrackedRaw] = await Promise.all([
+    gitValue(actualRoot, "branch", "--show-current"),
+    gitValue(actualRoot, "rev-parse", "HEAD"),
+    gitValue(actualRoot, "status", "--porcelain=v1", "--untracked-files=all"),
+    gitValue(actualRoot, "ls-files", "--others", "--exclude-standard")
+  ]);
+  if (!branch || !/^[a-f0-9]{40,64}$/i.test(headSha)) throw new Error("M0 blocked: branch or exact HEAD SHA could not be verified.");
+  const untrackedFiles = untrackedRaw ? untrackedRaw.split(/\r?\n/).filter(Boolean).sort() : [];
+  const payload = { workspaceRoot: actualRoot, origin: normalizeRemote(origin), branch, headSha, status, untrackedFiles };
+  return { version: 1, ...payload, fingerprint: createHash("sha256").update(JSON.stringify(payload)).digest("hex"), verifiedAt: new Date().toISOString() };
+}
+async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
+  try {
+    const evidence = await collectArveloM0Evidence();
+    await context.globalState.update(ARVELO_GATE_KEY, { phase: "M0_VERIFIED", evidence });
+    const summary = [
+      "M0 workspace identity verified (read-only).",
+      `Workspace: ${evidence.workspaceRoot}`,
+      `Origin: ${evidence.origin}`,
+      `Branch: ${evidence.branch}`,
+      `HEAD: ${evidence.headSha}`,
+      `Working-tree status: ${evidence.status || "clean"}`,
+      `Untracked files (${evidence.untrackedFiles.length}):`,
+      ...(evidence.untrackedFiles.length ? evidence.untrackedFiles : ["(none)"]),
+      `Evidence SHA-256: ${evidence.fingerprint}`
+    ].join("\n");
+    output.appendLine(summary);
+    const choice = await vscode.window.showInformationMessage(summary, { modal: true }, "Accept A0");
+    if (choice !== "Accept A0") {
+      vscode.window.showWarningMessage("M0 evidence saved. A0 remains unaccepted; Arvelo execution stays blocked.");
+      return;
+    }
+    await context.globalState.update(ARVELO_GATE_KEY, { phase: "A0_ACCEPTED", evidence, acceptedAt: new Date().toISOString() });
+    vscode.window.showInformationMessage("A0 accepted for this exact Arvelo workspace identity. Mqaphi will recheck the workspace root and origin before execution.");
+    await ensureMailboxForCurrentWorkspace(context);
+  } catch (error) {
+    await context.globalState.update(ARVELO_GATE_KEY, undefined);
+    const message = error instanceof Error ? error.message : "M0 verification failed.";
+    output.appendLine(message);
+    vscode.window.showErrorMessage(message);
+  }
+}
+async function acceptedArveloGate(context: vscode.ExtensionContext, root: string): Promise<ArveloGateEvidence | undefined> {
+  const saved = context.globalState.get<{ phase?: string; evidence?: ArveloGateEvidence }>(ARVELO_GATE_KEY);
+  if (saved?.phase !== "A0_ACCEPTED" || !saved.evidence) return undefined;
+  const actualRoot = await fs.promises.realpath(root);
+  if (path.resolve(actualRoot).toLowerCase() !== path.resolve(saved.evidence.workspaceRoot).toLowerCase()) return undefined;
+  const origin = await gitValue(actualRoot, "remote", "get-url", "origin");
+  if (normalizeRemote(origin) !== normalizeRemote(ARVELO_TEST_REMOTE)) return undefined;
+  return saved.evidence;
+}
 let agentProcess: ChildProcess | undefined;
 let agentWorkspaceRoot: string | undefined;
 let startPromise: Promise<void> | undefined;
@@ -160,6 +238,8 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     ...process.env,
     GITHUB_TOKEN: token,
     BRIDGE_WORKSPACE_ROOT: workspace,
+    BRIDGE_ARVELO_GATE_ACCEPTED: (await acceptedArveloGate(context, workspace)) ? "1" : "0",
+    BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: (await acceptedArveloGate(context, workspace))?.workspaceRoot ?? "",
     BRIDGE_MAILBOX_REPO: settings.mailboxRepo,
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
@@ -325,6 +405,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.commands.executeCommand("workbench.view.explorer");
     }),
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
+    vscode.commands.registerCommand("theBridge.verifyArveloM0A0", () => verifyArveloM0(context)),
     vscode.commands.registerCommand("theBridge.startMailbox", () => startMailbox(context)),
     vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
     vscode.commands.registerCommand("theBridge.showStatus", () => {
