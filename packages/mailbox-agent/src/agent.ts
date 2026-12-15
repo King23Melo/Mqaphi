@@ -1212,7 +1212,8 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
 async function poll() {
   const issues: any[] = [];
   for (let page = 1; page <= 100; page++) {
-    const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {\n      headers: apiHeaders(), signal: AbortSignal.timeout(20_000)\n    });\n    if (!response.ok) throw new Error(`Mailbox poll failed on page ${page}: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
+    const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {
+      headers: apiHeaders(), signal: AbortSignal.timeout(20_000)\n    });\n    if (!response.ok) throw new Error(`Mailbox poll failed on page ${page}: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
     const batch = await response.json() as any[];
     issues.push(...batch);
     if (batch.length < 100) break;
