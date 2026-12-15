@@ -137,7 +137,7 @@ async function updateLabels(issue: any, state: "complete" | "failed" | "running"
 const STATE_MARKER = "bridge-assignment-state:v1";
 const stateCache = new Map<string, DurableAssignment>();
 let mailboxDiagnosticsSnapshot: Record<string, unknown> | undefined;
-const handledLeadCommands = new Set<number>();
+
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   const all: any[] = [];
@@ -257,9 +257,14 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
 async function applyLeadEngineerCommands(issues: any[], records: DurableAssignment[]): Promise<DurableAssignment[]> {
   const byId = new Map(records.map(record => [record.assignmentId, record]));
   for (const issue of issues) {
+    // Lead Engineer commands are meaningful only on issues with durable assignment records.
+    // Avoid serial comment-history reads for ordinary mailbox tasks; this also keeps
+    // diagnostics dispatch responsive when the mailbox spans multiple API pages.
+    if (!records.some(record => record.issueNumber === issue.number)) continue;
     const comments = await fetchAllIssueComments(issue.number);
     for (const comment of comments) {
-      if (handledLeadCommands.has(comment.id) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
+      const receiptMarker = `<!-- bridge-command-receipt:${comment.id} -->`;
+      if (comments.some(item => String(item.body ?? "").includes(receiptMarker)) || !isAuthorizedActor(comment.user?.login, allowedActor)) continue;
       let command;
       const commandBody = String(comment.body ?? "").trim();
       try { command = parseLeadEngineerCommand(commandBody); }
@@ -273,7 +278,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
           expectedSyntax: "/mqaphi reject <assignmentId> -- <reason> (legacy /bridge alias also accepted)",
           instruction: "Post a corrected command as a new issue comment. The original command was not applied."
         });
-        handledLeadCommands.add(comment.id);
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
         continue;
       }
       if (!command) {
@@ -285,7 +290,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
             expectedSyntax: "/mqaphi accept <assignmentId> | /mqaphi reject <assignmentId> -- <reason> | /mqaphi resolve <assignmentId> resume|cancel (legacy /bridge alias also accepted)",
             instruction: "Post a corrected command as a new issue comment. The original command was not applied."
           });
-          handledLeadCommands.add(comment.id);
+          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
         }
         continue;
       }
@@ -293,7 +298,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
       if (!target) continue;
       if (target.issueNumber !== issue.number) {
         console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
-        handledLeadCommands.add(comment.id); continue;
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" }); continue;
       }
       let rejectionPropagationPending = false;
       try {
@@ -348,7 +353,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
             processed.delete(issue.number);
           }
         }
-        handledLeadCommands.add(comment.id);
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
       } catch (error) {
         const message = error instanceof Error ? error.message : "invalid transition";
         console.error(`Lead Engineer command processing failed on issue #${issue.number}: ${message}`);
@@ -359,7 +364,7 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         // Once a rejection has begun propagating, never consume its command on
         // failure. The in-memory guard remains held and the next poll retries.
         if (!(command.action === "reject" && rejectionPropagationPending) && !retryable) {
-          handledLeadCommands.add(comment.id);
+          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
         }
       }
     }
@@ -1137,25 +1142,43 @@ async function processIssue(issue: any): Promise<void> {
 }
 
 async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof parseTask>, record: DurableAssignment): Promise<void> {
-  if (record.state !== "failed-awaiting-resolution" &&
-      record.state !== "invalidated-dependency-review" &&
-      record.state !== "cancelled") return;
+  const successful = record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted";
+  const failed = record.state === "failed-awaiting-resolution" ||
+    record.state === "invalidated-dependency-review" || record.state === "cancelled";
+  if (!successful && !failed) return;
   const comments = await fetchAllIssueComments(issue.number);
   if (comments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task.taskId} -->`))) return;
+  let report: unknown;
+  if (successful) {
+    const marker = `<!-- bridge-assignment-report:${task.taskId} -->`;
+    const saved = comments.find(comment => String(comment.body).includes(marker));
+    if (saved) {
+      const body = String(saved.body);
+      const start = body.indexOf("Mqaphi result:");
+      if (start >= 0) {
+        try { report = JSON.parse(body.slice(start + "Mqaphi result:".length).trim()); }
+        catch { throw new Error("Persisted terminal assignment report is malformed; refusing to publish reconstructed success."); }
+      }
+    }
+    if (!report) throw new Error("Successful durable assignment has no persisted completion report; refusing to invent success evidence.");
+  }
+  const workspaceRoot = workspace ? await realpath(workspace).catch(() => workspace) : undefined;
   await postComment(issue.number, `bridge-result:${task.taskId}`, {
-    ok: false,
+    ok: successful,
     taskId: task.taskId,
     assignmentId: String(task.args.assignmentId ?? task.taskId),
     durableAssignmentId: record.assignmentId,
     durableTaskId: record.taskId,
-    workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+    workspaceRoot,
     expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
     assignmentRevision: task.args.assignmentRevision,
     operation: task.operation,
     executionState: record.state,
     checkpoint: record.nextStepIndex,
-    failedStepId: record.failedStepId,
-    error: record.error ?? `Assignment is ${record.state}; no execution was started.`
+    ...(successful ? { result: report } : {
+      failedStepId: record.failedStepId,
+      error: record.error ?? `Assignment is ${record.state}; no execution was started.`
+    })
   });
 }
 
@@ -1315,7 +1338,9 @@ async function poll() {
   for (const record of currentRecords) {
     if (record.state !== "failed-awaiting-resolution" &&
         record.state !== "invalidated-dependency-review" &&
-        record.state !== "cancelled") continue;
+        record.state !== "cancelled" &&
+        record.state !== "agent-succeeded-awaiting-review" &&
+        record.state !== "lead-engineer-accepted") continue;
     const issue = assignmentIssues.find(item => item.number === record.issueNumber);
     if (!issue) continue;
     try {
