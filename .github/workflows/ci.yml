@@ -33,6 +33,7 @@ jobs:
       - name: Run Vitest scheduler qualification suite
         run: npm exec -- vitest run packages/mailbox-agent/vitest/assignment-scheduler.spec.ts
       - name: Run bounded Stryker mutation qualification
+        if: matrix.os == 'ubuntu-latest'
         run: npm run test:mutation
       - name: Run VS Code extension-host qualification (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
