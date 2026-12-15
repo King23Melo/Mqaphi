@@ -212,3 +212,5 @@ test("accepts read-only workspace diagnostics as an atomic operation", () => {
     args: {}
   });
 });
+
+// Temporary CI trigger; validation branch only.
