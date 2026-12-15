@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(here, "../../..");
 const extensionDevelopmentPath = path.join(repositoryRoot, "packages", "vscode-extension");
-const extensionTestsPath = path.join(extensionDevelopmentPath, "test", "extension-host.js");
+const extensionTestsPath = path.join(extensionDevelopmentPath, "test");
 const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-vscode-extension-host-"));
 
 try {
