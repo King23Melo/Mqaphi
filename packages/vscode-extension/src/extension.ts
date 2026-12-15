@@ -64,7 +64,16 @@ async function verifyArveloM0(context: vscode.ExtensionContext): Promise<void> {
       `Evidence SHA-256: ${evidence.fingerprint}`
     ].join("\n");
     output.appendLine(summary);
-    const choice = await vscode.window.showInformationMessage(summary, { modal: true }, "Accept A0");
+    output.show(true);
+    const acceptanceSummary = [
+      "M0 read-only verification completed. Review the full evidence and untracked-file inventory in the Mqaphi Output panel before accepting.",
+      `Origin: ${evidence.origin}`,
+      `Branch: ${evidence.branch}`,
+      `HEAD: ${evidence.headSha}`,
+      `Untracked files inventoried: ${evidence.untrackedFiles.length}`,
+      `Evidence SHA-256: ${evidence.fingerprint}`
+    ].join("\\n");
+    const choice = await vscode.window.showInformationMessage(acceptanceSummary, { modal: true }, "Accept A0");
     if (choice !== "Accept A0") {
       vscode.window.showWarningMessage("M0 evidence saved. A0 remains unaccepted; Arvelo execution stays blocked.");
       return;
