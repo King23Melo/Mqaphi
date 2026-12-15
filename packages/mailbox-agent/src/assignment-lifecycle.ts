@@ -15,7 +15,7 @@ export interface DurableAssignment {
   nextStepIndex: number;
   slotHeld?: boolean;
   /** Durable test-only pause position; never inferred from an ordinary failure. */
-  pausedAtCheckpoint?: number;
+  pausedAtCheckpoint?: number | undefined;
   failedStepId?: string | undefined;
   activeStepId?: string | undefined;
   /** SHA-256 of the immutable task envelope used to create this assignment. */
