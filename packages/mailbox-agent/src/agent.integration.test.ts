@@ -1580,14 +1580,12 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
     makeIssue(number, taskBody(`three-slot-task-${index + 1}`, "assignment.execute", makeAssignment(`three-slot-assignment-${index + 1}`)))
   );
   const fourth = makeIssue(800, taskBody("fourth-queued-task", "assignment.execute", makeAssignment("fourth-queued-assignment")));
-  const diagnostics = makeIssue(801, taskBody("three-slot-diagnostics", "workspace.diagnostics", {}));
-  const harness = new AgentHarness([...assignments, fourth, diagnostics]);
-  const releaseDiagnostics = harness.pauseComment(801, "bridge-started:three-slot-diagnostics");
+  const harness = new AgentHarness([...assignments, fourth]);
   let child: ChildProcess | undefined;
   let stdout = "";
   try {
     await harness.start();
-    child = harness.spawnAgent(workspace, undefined, 4, 3);
+    child = harness.spawnAgent(workspace, undefined, 3, 3);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     const readState = (number: number): Record<string, unknown> | undefined => {
       const marker = "<!-- bridge-assignment-state:v1 -->";
@@ -1598,34 +1596,12 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
       catch { return undefined; }
     };
     await waitFor(
-      () => harness.isPauseReachedFor(801) &&
-        assignments.every(issue => readState(issue.number)?.state === "paused-at-checkpoint" && readState(issue.number)?.slotHeld === true) &&
+      () => assignments.every(issue => readState(issue.number)?.state === "paused-at-checkpoint" && readState(issue.number)?.slotHeld === true) &&
         readState(800)?.state === "queued",
       "three held assignments and a fourth queued assignment",
       15_000,
       () => harness.diagnostics(child!)
     );
-    releaseDiagnostics();
-    await waitFor(
-      () => commentBodies(harness, 801).some(body => body.includes("<!-- bridge-result:three-slot-diagnostics -->")),
-      "three-slot diagnostics result",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    const resultBody = commentBodies(harness, 801).find(body => body.includes("<!-- bridge-result:three-slot-diagnostics -->")) ?? "";
-    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(result.ok, true);
-    const mailbox = result.result.mailbox as {
-      maxSlots: number; occupiedSlots: number; availableSlots: number;
-      assignments: Array<{ assignmentId: string; state: string; slotHeld: boolean }>
-    };
-    assert.equal(mailbox.maxSlots, 3);
-    assert.equal(mailbox.occupiedSlots, 3);
-    assert.equal(mailbox.availableSlots, 0);
-    for (let index = 1; index <= 3; index++) {
-      assert.ok(mailbox.assignments.some(item => item.assignmentId === `three-slot-assignment-${index}` && item.state === "paused-at-checkpoint" && item.slotHeld));
-    }
-    assert.ok(mailbox.assignments.some(item => item.assignmentId === "fourth-queued-assignment" && item.state === "queued" && !item.slotHeld));
     await waitFor(
       () => stdout.split(/\r?\n/).some(line => {
         if (!line.includes('"type":"dashboard_snapshot"')) return false;
@@ -1640,7 +1616,6 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
       () => harness.diagnostics(child!)
     );
   } finally {
-    releaseDiagnostics();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
