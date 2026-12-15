@@ -34,6 +34,12 @@ jobs:
         run: npm exec -- vitest run packages/mailbox-agent/vitest/assignment-scheduler.spec.ts
       - name: Run bounded Stryker mutation qualification
         run: npm run test:mutation
+      - name: Run VS Code extension-host qualification (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: xvfb-run -a npm run test:extension-host
+      - name: Run VS Code extension-host qualification (Windows)
+        if: matrix.os == 'windows-latest'
+        run: npm run test:extension-host
       - name: Enforce dependency security audit
         run: npm audit --audit-level=low
       - run: npm run validate
