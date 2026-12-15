@@ -79,11 +79,14 @@ function handleAgentMessage(line: string): void {
     const message = JSON.parse(line) as {
       type?: string; approvalId?: string; issueNumber?: number; taskId?: string;
       action?: string; details?: string; recordedAt?: string; workspaceRoot?: string | null;
+      gitBranch?: string | null; workspaceFilesChanged?: string[];
       maxSlots?: number; occupiedSlots?: number; pendingApprovals?: number; assignments?: unknown[];
     };
     if (message.type === "dashboard_snapshot") {
       if (typeof message.recordedAt === "string" &&
           (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
+          (typeof message.gitBranch === "string" || message.gitBranch === null) &&
+          Array.isArray(message.workspaceFilesChanged) &&
           Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
           Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments)) {
         dashboardProvider?.update(message as unknown as DashboardSnapshot);
