@@ -517,7 +517,7 @@ test("test-only checkpoint pause survives process restart and resumes only after
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
     latest = states[states.length - 1];
-    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.state, "agent-succeeded-awaiting-review", JSON.stringify(latest));
     assert.equal(latest.nextStepIndex, 2);
     assert.deepEqual(latest.completedStepIds, ["create-fixture", "read-fixture"]);
   } finally {
