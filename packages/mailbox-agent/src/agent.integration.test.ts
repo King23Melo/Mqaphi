@@ -300,7 +300,7 @@ test("a transient command-receipt failure blocks later commands until the earlie
     assert.match(acceptReceipt, /"status":"processed"/);
     assert.equal(bodies.some(body => body.includes(`<!-- bridge-command-error:${acceptId} -->`)), false,
       "the earlier accepted command must not be misclassified after the later rejection");
-    const records = bodies.filter(body => body.includes("<!-- bridge-assignment-state:v1 -->")
+    const records = bodies.filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
     assert.equal(records.at(-1)?.state, "invalidated-dependency-review");
     assert.equal(records.at(-1)?.leadEngineer?.decision, "rejected");
