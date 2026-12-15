@@ -11,6 +11,7 @@ import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArgumen
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
+import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
 const API = (() => {
@@ -1169,7 +1170,8 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
       elapsedMs,
       validationStepIds: steps.filter(step => step.operation === "workspace.validate").map(step => step.id),
       failedStepId: record.failedStepId,
-      error: record.error?.slice(0, 500)
+      error: record.error?.slice(0, 500),
+      failureDiagnosis: classifyAssignmentFailure(record.error)
     };
   });
   let workspaceRoot: string | undefined;
