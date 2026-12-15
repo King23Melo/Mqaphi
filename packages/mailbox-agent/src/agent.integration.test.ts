@@ -37,6 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly failedLabelWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
   private nextCommentId = 1;
@@ -71,6 +72,14 @@ class AgentHarness {
     this.failedStateWrites.set(issueNumber, count);
   }
 
+  failNextLabelWrites(issueNumber: number, count = 1): void {
+    this.failedLabelWrites.set(issueNumber, count);
+  }
+
+  get remainingLabelWriteFailures(): number {
+    return [...this.failedLabelWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   pauseComment(issueNumber: number, marker: string): () => void {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
@@ -102,6 +111,12 @@ class AgentHarness {
       const issue = this.issues.find(item => item.number === number);
       if (request.method === "PATCH") {
         const update = await readBody(request);
+        const failures = this.failedLabelWrites.get(number) ?? 0;
+        if (issue && Array.isArray(update.labels) && failures > 0) {
+          this.failedLabelWrites.set(number, failures - 1);
+          json(response, 503, { message: "simulated transient lifecycle-label persistence failure" });
+          return;
+        }
         if (issue && Array.isArray(update.labels)) issue.labels = update.labels.map((name: string) => ({ name }));
       }
       json(response, issue ? 200 : 404, issue ?? { message: "Issue not found" }); return;
@@ -1133,6 +1148,62 @@ test("durable queued state removes stale lifecycle labels without scheduling unt
     assert.ok(issue.labels.some(label => label.name === "bridge-task"));
     assert.equal(issue.labels.some(label => label.name.startsWith("bridge-") && label.name !== "bridge-task"), false);
     assert.equal(commentBodies(harness, 1002).some(body => body.includes("bridge-started:queued-label-task")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("durable accepted state retries lifecycle-label reconciliation after a transient GitHub failure", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-label-retry-"));
+  const args = {
+    assignmentId: "accepted-label-retry",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: workspace,
+    objective: "Verify durable state repairs labels after a transient API failure",
+    guidelines: ["Do not execute work from an unauthorized actor"],
+    steps: [{ id: "inspect", instruction: "Inspect the workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const task = { taskId: "accepted-label-task", operation: "assignment.execute", args };
+  const issue = makeIssue(1003, taskBody(task.taskId, task.operation, args));
+  issue.user = { login: "untrusted-contributor" };
+  issue.labels.push({ name: "bridge-failed" });
+  const queued = makeDurableAssignment({
+    assignmentId: args.assignmentId,
+    issueNumber: 1003,
+    taskId: task.taskId,
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint(task),
+    expectedWorkspaceRoot: workspace,
+    envelopeRevision: 1
+  });
+  const succeeded = transitionAssignment(queued, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  const accepted = transitionAssignment(succeeded, {
+    state: "lead-engineer-accepted",
+    slotHeld: false,
+    leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
+  });
+  const seed: MockComment = {
+    id: 1300,
+    user: { login: "King23Melo" },
+    body: `<!-- bridge-assignment-state:v1 -->\n${JSON.stringify(accepted)}`
+  };
+  const harness = new AgentHarness([issue], new Map([[1003, [seed]]]));
+  harness.failNextLabelWrites(1003, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => issue.labels.some(label => label.name === "bridge-complete") && harness.remainingLabelWriteFailures === 0,
+      "durable accepted-state label reconciliation retry",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(issue.labels.some(label => label.name === "bridge-failed"), false);
+    assert.equal(commentBodies(harness, 1003).some(body => body.includes("bridge-started:accepted-label-task")), false);
+    assert.equal(harness.requests.filter(request => request.startsWith("PATCH ") && request.includes("/issues/1003")).length >= 2, true);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
