@@ -492,7 +492,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
         const npmArgs = process.platform === "win32" ? ["/d", "/s", "/c", "npm.cmd --version"] : ["--version"];
         const version = await execFileAsync(npmCommand, npmArgs, {
-          cwd: workspace!, timeout: 2_500, windowsHide: true, maxBuffer: 64 * 1024)
+          cwd: workspace!, timeout: 2_500, windowsHide: true, maxBuffer: 64 * 1024
         });
         npmVersion = version.stdout.trim().slice(0, 80);
       } catch {
