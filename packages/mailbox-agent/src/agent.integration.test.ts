@@ -1403,7 +1403,18 @@ test("workspace.status reports a non-Git workspace without failing the read-only
 
 test("transient durable comment write failure is reconciled and retried without failing the assignment", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-retry-"));
-  const issue = makeIssue(1104, taskBody("comment-retry", "workspace.list", { directory: "." }));
+  const args = {
+    assignmentId: "comment-retry-assignment",
+    objective: "Verify transient durable state persistence recovery",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1104, taskBody("comment-retry", "assignment.execute", args));
   const harness = new AgentHarness([issue]);
   harness.failNextDurableStateWrites(1104, 1);
   let child: ChildProcess | undefined;
