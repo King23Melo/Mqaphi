@@ -60,5 +60,16 @@ The build compiles the mailbox agent and bundles it inside the VSIX. Internal pa
 - Polling uses ETags and a controlled interval; tasks wait in GitHub while the computer is offline.
 - No paid hosting or public inbound network listener is required.
 
+## Arvelo M0/A0 execution gate
+
+Arvelo work is blocked until the selected local repository passes M0 and A0:
+1. Run **Mqaphi: Verify Arvelo Workspace (M0) and Accept A0** from the Command Palette.
+2. M0 is read-only. It verifies the selected folder is the repository root, requires origin `ketoecrafts/Arvelo-testing`, and records the exact workspace path, origin, branch, HEAD SHA, complete porcelain working-tree status, and complete untracked-file inventory.
+3. Review the evidence displayed by Mqaphi. A0 is stored only after the explicit **Accept A0** action. Closing the prompt or failing any M0 check leaves the gate unaccepted.
+4. Before each mailbox task, the local agent independently checks the Git repository identity. The production `melusin90-pixel/Arvelo` remote is always rejected. The testing remote is rejected unless A0 was accepted for the same canonical workspace root and the origin still matches.
+5. Changing the workspace root or Git origin invalidates the effective acceptance. Run M0/A0 again after changing either.
+
+M0 does not modify files, stage changes, switch branches, or alter Git state. It records the initial evidence; later task execution is still constrained by assignment-level workspace identity and lifecycle checks. CI success alone never grants A0 or authorizes Arvelo execution.
+
 ## Arvelo deployment boundary
 Mqaphi is intended to work on the Arvelo project after the next consolidated installation. Open the intended Arvelo workspace in VS Code and configure the exact Account B testing origin before task-scoped pushes are used. Mqaphi and ChatGPT will continue development and qualification while Mqaphi works on Arvelo. Do not share production credentials or access data outside the selected workspace.
