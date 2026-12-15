@@ -966,13 +966,19 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
 async function publishDashboardSnapshot(records: readonly DurableAssignment[], issues: readonly any[]): Promise<void> {
   const assignments = records.map(record => {
     const issue = issues.find(item => item.number === record.issueNumber);
-    let steps: Array<{ id: string }> = [];
+    let steps: Array<{ id: string; operation: string }> = [];
     try {
       const task = issue ? parseTask(issue.body) : undefined;
       if (task?.operation === "assignment.execute") {
-        steps = (task.args.steps as Array<{ id: string }>).map(step => ({ id: step.id }));
+        steps = (task.args.steps as Array<{ id: string; operation: string }>).map(step => ({
+          id: step.id,
+          operation: step.operation
+        }));
       }
     } catch { /* Keep the snapshot useful even when an issue envelope is invalid. */ }
+    const elapsedMs = record.startedAt && record.state === "running"
+      ? Math.max(0, Date.now() - Date.parse(record.startedAt))
+      : undefined;
     return {
       assignmentId: record.assignmentId,
       issueNumber: record.issueNumber,
@@ -983,15 +989,38 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
       completedStepIds: record.completedStepIds,
       dependsOn: record.dependsOn,
       slotHeld: record.slotHeld === true,
+      startedAt: record.startedAt,
+      lastActivityAt: record.updatedAt,
+      elapsedMs,
+      validationStepIds: steps.filter(step => step.operation === "workspace.validate").map(step => step.id),
+      failedStepId: record.failedStepId,
       error: record.error?.slice(0, 500)
     };
   });
   let workspaceRoot: string | undefined;
   try { workspaceRoot = await realpath(workspace!); } catch { /* Display unavailable workspace identity. */ }
+  let gitBranch: string | undefined;
+  let workspaceFilesChanged: string[] = [];
+  try {
+    const [branch, tracked, untracked] = await Promise.all([
+      runGit(["branch", "--show-current"]),
+      runGit(["diff", "--name-only", "-z", "HEAD", "--"]),
+      runGit(["ls-files", "--others", "--exclude-standard", "-z"])
+    ]);
+    gitBranch = branch.trim() || "(detached HEAD)";
+    workspaceFilesChanged = [...new Set([...tracked.split("\0"), ...untracked.split("\0")].filter(Boolean))]
+      .filter(file => {
+        try { assertSafeRelativePath(file); return true; } catch { return false; }
+      })
+      .slice(0, 100)
+      .sort();
+  } catch { /* A non-Git workspace still receives assignment status. */ }
   process.stdout.write(JSON.stringify({
     type: "dashboard_snapshot",
     recordedAt: new Date().toISOString(),
     workspaceRoot: workspaceRoot ?? null,
+    gitBranch: gitBranch ?? null,
+    workspaceFilesChanged,
     maxSlots: maxConcurrentAssignments,
     occupiedSlots: countOccupiedSlots(records),
     pendingApprovals: pendingApprovals.size,
