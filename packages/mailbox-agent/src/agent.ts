@@ -905,7 +905,7 @@ async function getAssignmentBaselineGitEvidence(
       // them in memory using the current classifier without rewriting historical evidence.
       if (!parsed.available && parsed.reason === undefined) {
         const legacyError = parsed.error ?? "Persisted Git evidence was unavailable.";
-        const exitCode = legacyError.match(/Git command failed \\(exit ([^)]+)\\)/i)?.[1];
+        const exitCode = legacyError.match(/Git command failed \(exit ([^)]+)\\)/i)?.[1];
         const failure = new Error(legacyError) as Error & { code?: string };
         if (exitCode) failure.code = exitCode;
         parsed.reason = await classifyGitInspectionError(failure);
