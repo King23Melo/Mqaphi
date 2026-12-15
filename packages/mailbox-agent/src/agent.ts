@@ -996,7 +996,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
     occupiedSlots: countOccupiedSlots(records),
     pendingApprovals: pendingApprovals.size,
     assignments
-  }) + "\\n");
+  }) + "\n");
 }
 
 async function poll() {
