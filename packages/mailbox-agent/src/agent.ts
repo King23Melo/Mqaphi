@@ -1150,12 +1150,12 @@ async function processIssue(issue: any): Promise<void> {
       durable = await ensureAssignmentState(issue, task);
       // Establish durable identity before the project-specific gate can reject,
       // so a pre-operation rejection is persisted and reported with evidence.
+      await assertArveloWorkspaceGate();
       try {
         await assertTaskWorkspaceIdentity(task);
       } catch (error) {
         const reason = error instanceof Error ? error.message : "Workspace identity validation failed.";
-        await assertArveloWorkspaceGate();
-      // A mismatch before the first operation is a safe, expected rejection.
+        // A mismatch before the first operation is a safe, expected rejection.
         // Preserve the durable record but do not reserve a worker slot.
         if (durable.state === "queued" && durable.nextStepIndex === 0 &&
             durable.completedStepIds.length === 0 && !durable.activeStepId) {
