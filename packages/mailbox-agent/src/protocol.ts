@@ -46,6 +46,7 @@ export function validateOperationArgs(operation: string, args: Record<string, un
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Operation args must be an object.");
   switch (operation) {
     case "workspace.status":
+    case "workspace.diagnostics":
     case "workspace.backups":
     case "git.diff":
     case "git.push":
