@@ -602,3 +602,23 @@ test("workspace recovery inventory verifies backups and binds them to the select
     await rm(appData, { recursive: true, force: true });
   }
 });
+
+
+test("workspace recovery inventory does not create backup storage when no backups exist", async () => {
+  const old = process.env.LOCALAPPDATA;
+  const appData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-empty-backup-inventory-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "mqaphi-empty-backup-root-"));
+  process.env.LOCALAPPDATA = appData;
+  try {
+    const inventory = await listWorkspaceBackups(root);
+    assert.deepEqual(inventory, { backups: [], truncated: false });
+    await assert.rejects(
+      import("node:fs/promises").then(fs => fs.readdir(path.join(appData, "TheBridge"))),
+      { code: "ENOENT" }
+    );
+  } finally {
+    if (old === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = old;
+    await rm(root, { recursive: true, force: true });
+    await rm(appData, { recursive: true, force: true });
+  }
+});
