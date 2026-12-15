@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
+import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
@@ -13,6 +14,7 @@ let startPromise: Promise<void> | undefined;
 let workspaceTransitionPromise: Promise<void> | undefined;
 let output: vscode.OutputChannel;
 let stdoutBuffer = "";
+let dashboardProvider: MqaphiDashboardProvider | undefined;
 
 function workspaceRoot(): string | undefined {
   const folders = vscode.workspace.workspaceFolders ?? [];
@@ -74,7 +76,22 @@ async function connectMailbox(context: vscode.ExtensionContext): Promise<void> {
 
 function handleAgentMessage(line: string): void {
   try {
-    const message = JSON.parse(line) as { type?: string; approvalId?: string; issueNumber?: number; taskId?: string; action?: string; details?: string };
+    const message = JSON.parse(line) as {
+      type?: string; approvalId?: string; issueNumber?: number; taskId?: string;
+      action?: string; details?: string; recordedAt?: string; workspaceRoot?: string | null;
+      maxSlots?: number; occupiedSlots?: number; pendingApprovals?: number; assignments?: unknown[];
+    };
+    if (message.type === "dashboard_snapshot") {
+      if (typeof message.recordedAt === "string" &&
+          (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
+          Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
+          Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments)) {
+        dashboardProvider?.update(message as unknown as DashboardSnapshot);
+      } else {
+        output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
+      }
+      return;
+    }
     if (message.type !== "approval_required" || !message.approvalId || !agentProcess?.stdin) return;
     const child = agentProcess;
     void vscode.window.showWarningMessage(
@@ -251,8 +268,16 @@ function ensureMailboxForCurrentWorkspace(context: vscode.ExtensionContext): Pro
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("Mqaphi");
-  context.subscriptions.push(output);
+  dashboardProvider = new MqaphiDashboardProvider();
+  const dashboardView = vscode.window.createTreeView("mqaphi.dashboard", {
+    treeDataProvider: dashboardProvider,
+    showCollapseAll: true
+  });
+  context.subscriptions.push(output, dashboardProvider, dashboardView);
   context.subscriptions.push(
+    vscode.commands.registerCommand("theBridge.showDashboard", async () => {
+      await vscode.commands.executeCommand("workbench.view.explorer");
+    }),
     vscode.commands.registerCommand("theBridge.connectMailbox", () => connectMailbox(context)),
     vscode.commands.registerCommand("theBridge.startMailbox", () => startMailbox(context)),
     vscode.commands.registerCommand("theBridge.stopMailbox", stopMailbox),
