@@ -66,12 +66,13 @@ export function classifyGitFailure(input: {
   hasGitMetadata?: boolean;
   gitEnvironmentOverride?: boolean;
 }): GitFailureClassification {
+  // Existing metadata or explicit Git directory overrides mean that a
+  // repository may exist but be damaged, inaccessible or misconfigured.
+  if (input.hasGitMetadata === true || input.gitEnvironmentOverride === true) return "unavailable";
   if (/not a git repository|outside a work tree|outside a working tree|must be run in a work tree/i.test(input.message)) {
     return "not-a-repository";
   }
-  if (String(input.exitCode ?? "") === "128" &&
-      input.hasGitMetadata === false &&
-      input.gitEnvironmentOverride !== true) {
+  if (String(input.exitCode ?? "") === "128" && input.hasGitMetadata === false) {
     return "not-a-repository";
   }
   return "unavailable";
