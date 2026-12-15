@@ -1316,7 +1316,8 @@ async function processIssue(issue: any): Promise<void> {
           durable = latest;
           throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
         }
-        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? new Date().toISOString() });
+        const dispatchedAt = new Date().toISOString();
+        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? dispatchedAt, lastDispatchedAt: dispatchedAt });
         await persistAssignmentState(issue, durable);
       });
     }
@@ -1613,7 +1614,27 @@ async function poll() {
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
   const eligible = new Set<string>();
-  const graph = currentRecords.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any }));
+  const issueByNumber = new Map(issues.map((issue: any) => [issue.number, issue]));
+  const graph = currentRecords.map(r => {
+    const issue = issueByNumber.get(r.issueNumber) as any;
+    const labels = (issue?.labels ?? []).map((label: any) => String(typeof label === "string" ? label : label.name ?? "").toLowerCase());
+    const priorityLabel = labels.find((label: string) => /^priority:(critical|high|normal|low)$/.test(label));
+    const scoreLabel = (prefix: "critical-path" | "risk"): number | undefined => {
+      const label = labels.find((value: string) => value.startsWith(prefix + ":"));
+      if (!label) return undefined;
+      const match = label.match(new RegExp("^" + prefix + ":(\\d{1,3})$"));
+      return match ? Number(match[1]) : undefined;
+    };
+    return {
+      id: r.assignmentId, dependsOn: r.dependsOn,
+      state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any,
+      priority: priorityLabel?.slice("priority:".length) as "critical" | "high" | "normal" | "low" | undefined,
+      criticalPathScore: scoreLabel("critical-path"),
+      riskScore: scoreLabel("risk"),
+      createdAt: typeof issue?.created_at === "string" ? issue.created_at : r.updatedAt,
+      lastDispatchedAt: r.lastDispatchedAt
+    };
+  });
   const { selectEligibleAssignments } = await import("./assignment-scheduler.js");
   for (const selected of selectEligibleAssignments(graph, Math.min(3, available))) eligible.add(selected.id);
   for (const issue of issues) {
