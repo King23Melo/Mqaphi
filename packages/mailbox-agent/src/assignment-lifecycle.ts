@@ -160,13 +160,14 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
 export function markAssignmentIntegrityFailure(record: DurableAssignment, reason: string): DurableAssignment {
   if (record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
   const completed = record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted";
-  if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "reopened-ready-to-resume" ||
+  if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "paused-at-checkpoint" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
     return transitionAssignment(record, {
       state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
       slotHeld: completed ? false : true,
       activeStepId: undefined,
+      pausedAtCheckpoint: undefined,
       error: `Assignment integrity failure: ${reason}`.slice(0, 3000)
     });
   }
