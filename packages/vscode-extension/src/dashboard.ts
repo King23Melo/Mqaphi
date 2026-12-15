@@ -28,6 +28,7 @@ export interface DashboardSnapshot {
   occupiedSlots: number;
   pendingApprovals: number;
   assignments: DashboardAssignment[];
+  isolation?: { state: string; enabled: boolean; executionAvailable: boolean; blockers: Array<{ gate: string; reason: string }> };
 }
 
 interface DashboardNode {
@@ -117,6 +118,29 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
       };
     });
 
+    const dependencyGraph = snapshot.assignments.map(assignment => {
+      const dependents = snapshot.assignments.filter(candidate => candidate.dependsOn.includes(assignment.assignmentId)).map(candidate => candidate.assignmentId);
+      const prerequisites = assignment.dependsOn.map(id => {
+        const prerequisite = assignmentsById.get(id);
+        return `${id} [${prerequisite?.state ?? "missing"}]`;
+      });
+      return {
+        label: assignment.assignmentId,
+        description: assignment.state,
+        icon: assignment.state === "lead-engineer-accepted" ? "check" : "git-branch",
+        children: [
+          { label: `Prerequisites: ${prerequisites.length ? prerequisites.join(", ") : "none"}`, icon: "git-branch" },
+          { label: `Dependents: ${dependents.length ? dependents.join(", ") : "none"}`, icon: "git-merge" }
+        ]
+      };
+    });
+    const isolation = snapshot.isolation;
+    const isolationChildren: DashboardNode[] = [
+      { label: `Execution: ${isolation?.executionAvailable ? "available" : "disabled"}`, icon: isolation?.executionAvailable ? "check" : "lock" },
+      { label: `Qualification: ${isolation?.state ?? "status unavailable"}`, icon: "shield-alert" },
+      ...(isolation?.blockers ?? []).map(blocker => ({ label: `${blocker.gate}: ${blocker.reason}`, icon: "alert-circle" }))
+    ];
+
     return [
       new DashboardTreeItem({
         label: "Workspace",
@@ -146,6 +170,18 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
         label: "Pending approvals",
         description: String(snapshot.pendingApprovals),
         icon: "shield-check"
+      }),
+      new DashboardTreeItem({
+        label: "Dependency graph",
+        description: `${snapshot.assignments.length} assignments`,
+        icon: "git-branch",
+        children: dependencyGraph
+      }),
+      new DashboardTreeItem({
+        label: "Isolated workspace safety",
+        description: isolation?.enabled ? "enabled" : "disabled pending qualification",
+        icon: isolation?.executionAvailable ? "check" : "lock",
+        children: isolationChildren
       }),
       new DashboardTreeItem({
         label: `Assignments (${snapshot.assignments.length})`,
