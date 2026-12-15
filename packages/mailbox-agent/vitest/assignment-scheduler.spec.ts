@@ -140,25 +140,30 @@ describe("Mqaphi assignment scheduler qualification", () => {
   });
 
 
-  it("orders eligible assignments by critical path, risk, priority, dispatch fairness, age and stable ID", () => {
-    const records: AssignmentRecord[] = [
+  it("orders eligible assignments by critical path, risk and priority before fairness and age", () => {
+    const ranked: AssignmentRecord[] = [
       { ...assignment("normal-old"), createdAt: "2026-01-01T00:00:00.000Z" },
       { ...assignment("low"), priority: "low", createdAt: "2026-01-02T00:00:00.000Z" },
       { ...assignment("critical-path"), criticalPathScore: 100, createdAt: "2026-01-03T00:00:00.000Z" },
       { ...assignment("high-risk"), riskScore: 99, createdAt: "2026-01-04T00:00:00.000Z" },
-      { ...assignment("critical-priority"), priority: "critical", createdAt: "2026-01-05T00:00:00.000Z" },
-      { ...assignment("recent-dispatch"), lastDispatchedAt: "2026-12-10T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z" },
-      { ...assignment("same-age-b"), createdAt: "2026-03-01T00:00:00.000Z" },
-      { ...assignment("same-age-a"), createdAt: "2026-03-01T00:00:00.000Z" }
+      { ...assignment("critical-priority"), priority: "critical", createdAt: "2026-01-05T00:00:00.000Z" }
     ];
-    expect(selectEligibleAssignments(records, 8).map(item => item.id)).toEqual([
-      "critical-path", "high-risk", "critical-priority", "normal-old", "same-age-a", "same-age-b", "low", "recent-dispatch"
-    ]);
-    expect(selectEligibleAssignments([...records].reverse(), 8).map(item => item.id)).toEqual([
-      "critical-path", "high-risk", "critical-priority", "normal-old", "same-age-a", "same-age-b", "low", "recent-dispatch"
+    expect(selectEligibleAssignments(ranked, 3).map(item => item.id)).toEqual([
+      "critical-path", "high-risk", "critical-priority"
     ]);
   });
 
+  it("uses never-dispatched first, oldest dispatch, age and stable ID for ranking ties", () => {
+    const records: AssignmentRecord[] = [
+      { ...assignment("recent-dispatch"), lastDispatchedAt: "2026-12-10T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z" },
+      { ...assignment("older"), createdAt: "2026-01-01T00:00:00.000Z" },
+      { ...assignment("newer"), createdAt: "2026-02-01T00:00:00.000Z" },
+      { ...assignment("same-age-b"), createdAt: "2026-03-01T00:00:00.000Z" },
+      { ...assignment("same-age-a"), createdAt: "2026-03-01T00:00:00.000Z" }
+    ];
+    expect(selectEligibleAssignments(records, 3).map(item => item.id)).toEqual(["older", "newer", "same-age-a"]);
+    expect(selectEligibleAssignments([...records].reverse(), 3).map(item => item.id)).toEqual(["older", "newer", "same-age-a"]);
+  });
   it("rejects malformed ranking metadata, unsafe scores and invalid timestamps", () => {
     expect(() => validateDependencyGraph([{ ...assignment("bad-priority"), priority: "urgent" as any }])).toThrow(/priority/);
     for (const score of [-1, 101, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
