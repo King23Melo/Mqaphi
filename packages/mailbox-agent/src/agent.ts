@@ -1316,7 +1316,8 @@ async function processIssue(issue: any): Promise<void> {
           durable = latest;
           throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
         }
-        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? new Date().toISOString() });
+        const dispatchedAt = new Date().toISOString();
+        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? dispatchedAt, lastDispatchedAt: dispatchedAt });
         await persistAssignmentState(issue, durable);
       });
     }
@@ -1613,8 +1614,28 @@ async function poll() {
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
   const eligible = new Set<string>();
-  const graph = currentRecords.map(r => ({ id: r.assignmentId, dependsOn: r.dependsOn, state: r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any }));
-  const { selectEligibleAssignments } = await import("./assignment-scheduler.js");
+  const invalidRankingIds = new Set<string>();
+  const issueByNumber = new Map(issues.map((issue: any) => [issue.number, issue]));
+  const { selectEligibleAssignments, parseAssignmentRankingLabels } = await import("./assignment-scheduler.js");
+  const graph = currentRecords.map(r => {
+    const issue = issueByNumber.get(r.issueNumber) as any;
+    const labels = (issue?.labels ?? []).map((label: any) => String(typeof label === "string" ? label : label.name ?? ""));
+    let ranking: ReturnType<typeof parseAssignmentRankingLabels> = {};
+    try {
+      ranking = parseAssignmentRankingLabels(labels);
+    } catch (error) {
+      invalidRankingIds.add(r.assignmentId);
+      console.error(`Assignment ${r.assignmentId} is blocked by invalid ranking labels: ${error instanceof Error ? error.message : "invalid ranking metadata"}`);
+    }
+    return {
+      id: r.assignmentId, dependsOn: r.dependsOn,
+      state: invalidRankingIds.has(r.assignmentId) ? "blocked" as const :
+        r.state === "cancelled" ? "invalidated-dependency-review" as const : r.state as any,
+      ...ranking,
+      createdAt: typeof issue?.created_at === "string" ? issue.created_at : r.updatedAt,
+      ...(r.lastDispatchedAt ? { lastDispatchedAt: r.lastDispatchedAt } : {})
+    };
+  });
   for (const selected of selectEligibleAssignments(graph, Math.min(3, available))) eligible.add(selected.id);
   for (const issue of issues) {
     if (stopping) break;
@@ -1625,7 +1646,7 @@ async function poll() {
     if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId))) {
       const assignmentId = String(parseTask(issue.body).args.assignmentId);
       const record = currentRecords.find(item => item.assignmentId === assignmentId);
-      if (record?.state === "queued" && record.dependsOn.length > 0 &&
+      if (record?.state === "queued" && (record.dependsOn.length > 0 || invalidRankingIds.has(assignmentId)) &&
           !issue.labels?.some((label: any) => (typeof label === "string" ? label : label.name) === "bridge-blocked")) {
         await updateLabels(issue, "blocked");
       }
