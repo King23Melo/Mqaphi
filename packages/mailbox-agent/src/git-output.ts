@@ -58,7 +58,7 @@ export type GitFailureClassification = "not-a-repository" | "unavailable";
  * Classify a failed Git inspection without hiding genuine repository failures.
  * Git for Windows may omit stderr from execFile's error message for exit 128;
  * in that case the caller supplies whether Git metadata exists in this path's
- * ancestor chain. Explicit non-repository diagnostics take precedence.
+ * ancestor chain. Existing metadata and explicit Git directory overrides take precedence, so broken repositories remain unavailable.
  */
 export function classifyGitFailure(input: {
   message: string;
