@@ -10,6 +10,11 @@ export interface DashboardAssignment {
   completedStepIds: string[];
   dependsOn: string[];
   slotHeld: boolean;
+  startedAt?: string;
+  lastActivityAt?: string;
+  elapsedMs?: number;
+  validationStepIds: string[];
+  failedStepId?: string;
   error?: string;
 }
 
@@ -17,6 +22,8 @@ export interface DashboardSnapshot {
   type: "dashboard_snapshot";
   recordedAt: string;
   workspaceRoot: string | null;
+  gitBranch: string | null;
+  workspaceFilesChanged: string[];
   maxSlots: number;
   occupiedSlots: number;
   pendingApprovals: number;
@@ -90,11 +97,15 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
         { label: `Progress: ${progress}`, icon: "list-ordered" },
         { label: `Current step: ${assignment.currentStepId ?? "none"}`, icon: "play" },
         { label: `Execution slot: ${assignment.slotHeld ? "held" : "not held"}`, icon: assignment.slotHeld ? "lock" : "unlock" },
+        { label: `Last activity: ${assignment.lastActivityAt ?? "unknown"}`, icon: "clock" },
+        { label: `Elapsed: ${assignment.elapsedMs === undefined ? "not currently running" : Math.floor(assignment.elapsedMs / 1000) + "s"}`, icon: "timer" },
+        { label: `Validation steps: ${assignment.validationStepIds.length ? assignment.validationStepIds.join(", ") : "none in plan"}`, icon: "test-tube" },
         { label: `Dependencies: ${dependencyStates.length ? dependencyStates.join("; ") : "none"}`, icon: "git-branch" }
       ];
       if (blockedBy.length) {
         children.push({ label: `Dependency gate: waiting for ${blockedBy.join(", ")}`, icon: "alert-circle" });
       }
+      if (assignment.failedStepId) children.push({ label: `Failed step: ${assignment.failedStepId}`, icon: "alert-triangle" });
       if (assignment.error) children.push({ label: `Blocker: ${assignment.error}`, icon: "warning" });
       return {
         label: `${assignment.assignmentId} — ${assignment.state}`,
@@ -112,6 +123,19 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
         description: snapshot.workspaceRoot ?? "identity unavailable",
         tooltip: snapshot.workspaceRoot ?? "No verified active workspace",
         icon: snapshot.workspaceRoot ? "folder" : "shield-alert"
+      }),
+      new DashboardTreeItem({
+        label: "Git branch",
+        description: snapshot.gitBranch ?? "not available",
+        icon: "git-branch"
+      }),
+      new DashboardTreeItem({
+        label: "Workspace files changed",
+        description: String(snapshot.workspaceFilesChanged.length),
+        icon: "files",
+        children: snapshot.workspaceFilesChanged.length
+          ? snapshot.workspaceFilesChanged.map(file => ({ label: file, icon: "file" }))
+          : [{ label: "No changed paths detected", icon: "check" }]
       }),
       new DashboardTreeItem({
         label: "Execution slots",
