@@ -127,16 +127,17 @@ async function postComment(number: number, marker: string, payload: unknown) {
   });
 }
 
-async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated") {
+async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected") {
   const names = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name)
-    .filter((name: string) => !["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated"].includes(name));
-  const label = ({ complete: "bridge-complete", failed: "bridge-failed", running: "bridge-running", review: "bridge-review", blocked: "bridge-blocked", invalidated: "bridge-invalidated" } as const)[state];
+    .filter((name: string) => !["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"].includes(name));
+  const label = ({ complete: "bridge-complete", failed: "bridge-failed", running: "bridge-running", review: "bridge-review", blocked: "bridge-blocked", invalidated: "bridge-invalidated", rejected: "bridge-rejected" } as const)[state];
   names.push(label);
   await github(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: JSON.stringify({ labels: names }) });
 }
 
 const STATE_MARKER = "bridge-assignment-state:v1";
 const stateCache = new Map<string, DurableAssignment>();
+let mailboxDiagnosticsSnapshot: Record<string, unknown> | undefined;
 const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
@@ -489,7 +490,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
           nodeModulesPresent: nodeModules
         } : { manifestAvailable: false, nodeModulesPresent: nodeModules },
         disk: disk ?? { available: false },
-        readiness: { ready: readinessIssues.length === 0, issues: readinessIssues }
+        readiness: { ready: readinessIssues.length === 0, issues: readinessIssues },
+        mailbox: mailboxDiagnosticsSnapshot ?? { available: false, reason: "Mailbox lifecycle snapshot has not been collected yet." }
       };
     }
     case "workspace.list": {
@@ -1105,10 +1107,12 @@ async function processIssue(issue: any): Promise<void> {
         workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
         expectedWorkspaceRoot: task?.operation === "assignment.execute" ? task.args.expectedWorkspaceRoot : undefined,
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
-        executionState: durable?.state ?? "rejected-before-execution", checkpoint: durable?.nextStepIndex ?? 0,
+        executionState: durable?.state ?? (expectedRejection ? "expected-rejection" : "rejected-before-execution"), checkpoint: durable?.nextStepIndex ?? 0,
+        outcome: expectedRejection ? "expected-rejection" : "failure",
         phase: task ? "execution" : "envelope-validation", operation: task?.operation, error: message
       });
-      await updateLabels(issue, "failed");
+      const expectedRejection = !durable && /unsupported atomic operation|assignmentrevision must be a positive safe integer|path traversal is not permitted|protected or sensitive files|invalid assignment|invalid task envelope|schema validation|envelope validation/i.test(message);
+      await updateLabels(issue, expectedRejection ? "rejected" : "failed");
     } catch (reportError) {
       console.error(`Could not report issue #${issue.number}: ${reportError instanceof Error ? reportError.message : "unknown reporting error"}`);
       processed.delete(issue.number);
@@ -1249,6 +1253,39 @@ async function poll() {
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
+  const stateCounts: Record<string, number> = {};
+  for (const record of currentRecords) stateCounts[record.state] = (stateCounts[record.state] ?? 0) + 1;
+  mailboxDiagnosticsSnapshot = {
+    available: true,
+    capturedAt: new Date().toISOString(),
+    repository: repo,
+    totalAssignments: currentRecords.length,
+    stateCounts,
+    maxSlots: maxConcurrentAssignments,
+    occupiedSlots: countOccupiedSlots(currentRecords),
+    availableSlots: Math.max(0, maxConcurrentAssignments - countOccupiedSlots(currentRecords)),
+    assignments: currentRecords.map(record => ({
+      assignmentId: record.assignmentId, issueNumber: record.issueNumber, taskId: record.taskId,
+      state: record.state, checkpoint: record.nextStepIndex, slotHeld: record.slotHeld === true,
+      dependsOn: record.dependsOn
+    }))
+  };
+  // Durable comments are authoritative. Reconcile convenience labels on every poll,
+  // including after restart or a partially successful GitHub state write.
+  for (const record of currentRecords) {
+    const issue = assignmentIssues.find(item => item.number === record.issueNumber);
+    if (!issue) continue;
+    const expectedLabel = record.state === "running" ? "bridge-running" :
+      record.state === "failed-awaiting-resolution" ? "bridge-failed" :
+      record.state === "agent-succeeded-awaiting-review" ? "bridge-review" :
+      record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "bridge-complete" :
+      record.state === "invalidated-dependency-review" ? "bridge-invalidated" : "bridge-blocked";
+    const actual = (issue.labels ?? []).map((label: any) => typeof label === "string" ? label : label.name);
+    if (!actual.includes(expectedLabel) || actual.some((name: string) => name.startsWith("bridge-") && name !== "bridge-task" && name !== expectedLabel && ["bridge-complete","bridge-failed","bridge-running","bridge-review","bridge-blocked","bridge-invalidated","bridge-rejected"].includes(name))) {
+      try { await updateLabels(issue, record.state === "running" ? "running" : record.state === "failed-awaiting-resolution" ? "failed" : record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" || record.state === "cancelled" ? "complete" : record.state === "invalidated-dependency-review" ? "invalidated" : "blocked"); }
+      catch (error) { console.error(`Lifecycle label reconciliation failed for ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`); }
+    }
+  }
   await publishDashboardSnapshot(currentRecords, assignmentIssues);
   // Report held assignments only after applying any already-posted Lead Engineer
   // resolution. This avoids publishing a stale failure result immediately before
@@ -1343,6 +1380,7 @@ async function main() {
   await ensureLabel("bridge-review", "0e8a16");
   await ensureLabel("bridge-blocked", "cfd3d7");
   await ensureLabel("bridge-invalidated", "b60205");
+  await ensureLabel("bridge-rejected", "8250df");
   console.error(`Mqaphi mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
   while (!stopping) {
     try { await poll(); }
