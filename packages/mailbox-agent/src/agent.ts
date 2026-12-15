@@ -62,7 +62,7 @@ input.on("line", line => {
         const inventory = await listWorkspaceBackups(workspaceRoot);
         process.stdout.write(JSON.stringify({
           type: "workspace_backups_response", requestId, workspaceRoot, ...inventory
-        }) + "\\n");
+        }) + "\n");
       })().catch(error => {
         process.stdout.write(JSON.stringify({
           type: "workspace_backups_response",
@@ -71,7 +71,7 @@ input.on("line", line => {
           backups: [],
           truncated: false,
           error: error instanceof Error ? error.message.slice(0, 500) : "Recovery inventory failed."
-        }) + "\\n");
+        }) + "\n");
       });
     } else if (message.type === "approval_response" && message.approvalId) {
       pendingApprovals.resolve(message.approvalId, message.approved === true);
