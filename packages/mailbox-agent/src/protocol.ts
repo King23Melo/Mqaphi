@@ -15,7 +15,7 @@ export interface AssignmentStep {
 }
 
 const ALLOWED_OPERATIONS = new Set([
-  "workspace.status", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.install", "workspace.create", "workspace.write", "workspace.restore",
+  "workspace.status", "workspace.diagnostics", "workspace.list", "workspace.read", "workspace.search", "workspace.validate", "workspace.install", "workspace.create", "workspace.write", "workspace.restore",
   "git.diff", "git.create_branch", "git.commit", "git.push", "assignment.execute"
 ]);
 const ASSIGNMENT_STEP_OPERATIONS = new Set([...ALLOWED_OPERATIONS].filter(operation => operation !== "assignment.execute"));
@@ -46,6 +46,7 @@ export function validateOperationArgs(operation: string, args: Record<string, un
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Operation args must be an object.");
   switch (operation) {
     case "workspace.status":
+    case "workspace.diagnostics":
     case "git.diff":
     case "git.push":
       return;
