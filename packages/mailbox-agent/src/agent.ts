@@ -184,6 +184,7 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
   stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
+    record.state === "paused-at-checkpoint" ? "blocked" :
     record.state === "agent-succeeded-awaiting-review" ? "review" : record.state === "lead-engineer-accepted" ? "complete" :
     record.state === "invalidated-dependency-review" ? "invalidated" :
     record.state === "blocked" ? "blocked" : record.state === "cancelled" ? "complete" : "queued";
@@ -758,6 +759,8 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
+  const testPauseAfterCheckpoint = process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(task.args.testPauseAfterCheckpoint)
+    ? Number(task.args.testPauseAfterCheckpoint) : undefined;
 
   const expectedWorkspaceRoot = String(task.args.expectedWorkspaceRoot);
   const workspacePath = await assertTaskWorkspaceIdentity(task);
@@ -846,6 +849,11 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         // The helper preserves invalidation if Lead Engineer rejection won the lock.
         await persistAssignmentState(issue, checkpointed);
         durable = checkpointed;
+        if (testPauseAfterCheckpoint === index + 1) {
+          durable = transitionAssignment(durable, { state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: index + 1, activeStepId: undefined });
+          await persistAssignmentState(issue, durable);
+          throw new Error("MQAPHI_TEST_PAUSED_AT_DURABLE_CHECKPOINT");
+        }
       });
       completed.push({ id: step.id, operation: step.operation, result });
       try {
@@ -860,6 +868,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       }
     },
     async (step, index, error) => {
+      if (durable.state === "paused-at-checkpoint") return;
       failureMessage = error instanceof Error ? error.message : "Unknown step failure.";
       failedStep = step.id;
       await withMutationLock(async () => {
@@ -881,6 +890,11 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
     }
   );
   const failedIndex = execution.failedIndex;
+  if (durable.state === "paused-at-checkpoint") {
+    return { status: "paused", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
+      checkpoint: durable.nextStepIndex, pausedAtCheckpoint: durable.pausedAtCheckpoint,
+      instruction: "Test pause is durable. Restart the VS Code extension/agent, inspect the workspace, then explicitly resolve this assignment to resume or cancel." };
+  }
   if (failedIndex >= 0) {
     return {
       status: "failed", objective, totalSteps: steps.length, completedSteps: durable.completedStepIds.length,
@@ -994,6 +1008,7 @@ async function processIssue(issue: any): Promise<void> {
       durable = await ensureAssignmentState(issue, task);
       await assertTaskWorkspaceIdentity(task);
       isResuming = durable.state === "reopened-ready-to-resume";
+      if (durable.state === "paused-at-checkpoint") return;
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled") {
         const priorComments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
         if (!priorComments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
