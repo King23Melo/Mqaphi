@@ -424,6 +424,72 @@ test("actual process restart converts persisted running work to held failure wit
 });
 
 
+
+test("test-only checkpoint pause survives process restart and resumes only after explicit Lead Engineer command", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-test-pause-"));
+  const fixturePath = path.join(workspace, "checkpoint-fixture.txt");
+  const args = {
+    assignmentId: "pause-recovery-proof",
+    objective: "Pause after a durable first checkpoint and prove explicit restart recovery",
+    guidelines: ["Test-only pause must not run in production", "Do not replay the completed fixture creation"],
+    testPauseAfterCheckpoint: 1,
+    steps: [
+      { id: "create-fixture", instruction: "Create the deterministic recovery fixture", operation: "workspace.create", args: { path: "checkpoint-fixture.txt", content: "created-once" } },
+      { id: "read-fixture", instruction: "Read the existing fixture after explicit resume", operation: "workspace.read", args: { path: "checkpoint-fixture.txt", startLine: 1, maxLines: 10 } }
+    ]
+  };
+  const issue = makeIssue(730, taskBody("pause-recovery-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-assignment-state:v1 -->") &&
+      body.includes('"state":"paused-at-checkpoint"')), "durable checkpoint pause", 10_000, () => harness.diagnostics(child!));
+    const fs = await import("node:fs/promises");
+    assert.equal(await fs.readFile(fixturePath, "utf8"), "created-once");
+    let states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    let latest = states[states.length - 1];
+    assert.equal(latest.state, "paused-at-checkpoint");
+    assert.equal(latest.pausedAtCheckpoint, 1);
+    assert.equal(latest.nextStepIndex, 1);
+    assert.deepEqual(latest.completedStepIds, ["create-fixture"]);
+    assert.equal(latest.slotHeld, true);
+
+    await stopAgent(child);
+    child = harness.spawnAgent(workspace);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    latest = states[states.length - 1];
+    assert.equal(latest.state, "paused-at-checkpoint", "restart must preserve deliberate pause, not convert it into an ordinary failure");
+    assert.equal(latest.nextStepIndex, 1);
+    assert.equal(commentBodies(harness, 730).some(body => body.includes("<!-- bridge-step-started:pause-recovery-task:read-fixture -->")), false,
+      "the next step must not execute automatically after restart");
+
+    harness.addComment(730, "/mqaphi resolve pause-recovery-proof resume");
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"')),
+      "completion after explicit resume", 10_000, () => harness.diagnostics(child!));
+    const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"'))!;
+    assert.match(result, /created-once/);
+    assert.equal(await fs.readFile(fixturePath, "utf8"), "created-once", "completed mutation must not be replayed during resume");
+    states = commentBodies(harness, 730)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    latest = states[states.length - 1];
+    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.nextStepIndex, 2);
+    assert.deepEqual(latest.completedStepIds, ["create-fixture", "read-fixture"]);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("actual agent restore preserves an external file replacement in a safety backup", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-race-"));
   const localAppData = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-restore-appdata-"));
