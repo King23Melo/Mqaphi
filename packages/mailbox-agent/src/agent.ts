@@ -1222,6 +1222,64 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
   });
 }
 
+/**
+ * Reconcile the narrow crash window where the complete evidence report was
+ * durably posted but the terminal lifecycle record was not. A report is
+ * promotable only when every immutable identity/checkpoint field matches the
+ * current envelope and durable state. Anything ambiguous remains held.
+ */
+async function reconcileCompletionReport(
+  issue: any,
+  task: ReturnType<typeof parseTask>,
+  record: DurableAssignment
+): Promise<DurableAssignment> {
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      record.nextStepIndex !== (task.args.steps as unknown[]).length) return record;
+  const comments = await fetchAllIssueComments(issue.number);
+  const marker = `<!-- bridge-assignment-report:${task.taskId} -->`;
+  const saved = comments.find(comment =>
+    isAuthorizedActor(comment.user?.login, allowedActor) && String(comment.body ?? "").includes(marker)
+  );
+  if (!saved) return record;
+  const body = String(saved.body ?? "");
+  const payloadStart = body.indexOf("Mqaphi result:");
+  if (payloadStart < 0) return record;
+  let report: any;
+  try { report = JSON.parse(body.slice(payloadStart + "Mqaphi result:".length).trim()); }
+  catch { return record; }
+  const expectedRoot = await assertTaskWorkspaceIdentity(task);
+  const stepIds = (task.args.steps as Array<{ id: string }>).map(step => step.id);
+  const identityMatches =
+    report?.status === "completed" &&
+    report?.taskId === task.taskId &&
+    report?.assignmentId === record.assignmentId &&
+    report?.workspaceRoot === expectedRoot &&
+    report?.assignmentRevision === task.args.assignmentRevision &&
+    report?.operation === "assignment.execute" &&
+    report?.executionState === "agent-succeeded-awaiting-review" &&
+    report?.checkpoint === stepIds.length &&
+    report?.evidenceVersion === 1 &&
+    report?.planSha256 === assignmentPlanFingerprint(task) &&
+    Array.isArray(report?.completedStepIds) &&
+    JSON.stringify(report.completedStepIds) === JSON.stringify(stepIds) &&
+    record.planSha256 === assignmentPlanFingerprint(task) &&
+    JSON.stringify(record.completedStepIds) === JSON.stringify(stepIds);
+  if (!identityMatches) {
+    console.error(`Completion report for assignment ${record.assignmentId} did not match its durable checkpoint; recovery remains held.`);
+    return record;
+  }
+  const promoted = transitionAssignment(record, {
+    state: "agent-succeeded-awaiting-review",
+    slotHeld: false,
+    activeStepId: undefined,
+    failedStepId: undefined,
+    error: undefined,
+    nextStepIndex: stepIds.length
+  });
+  await persistAssignmentState(issue, promoted);
+  return promoted;
+}
+
 async function publishDashboardSnapshot(records: readonly DurableAssignment[], issues: readonly any[]): Promise<void> {
   const assignments = records.map(record => {
     const issue = issues.find(item => item.number === record.issueNumber);
@@ -1337,11 +1395,16 @@ async function poll() {
           }
         }
       }
-      // A process restart cannot safely replay uncertain side effects. Convert
-      // interrupted work to a held failure only after workspace identity passes.
+      // A fully checkpointed assignment with a matching durable report may
+      // have crashed between report publication and terminal-state persistence.
+      // Reconcile only that exact, verifiable window; all other in-flight work
+      // remains a held failure and is never replayed automatically.
       if (state.state === "running" && !activeTasks.has(issue.number)) {
-        state = recoverInterruptedAssignment(state);
-        await persistAssignmentState(issue, state);
+        state = await reconcileCompletionReport(issue, task, state);
+        if (state.state === "running") {
+          state = recoverInterruptedAssignment(state);
+          await persistAssignmentState(issue, state);
+        }
       }
       durableRecords.push(state);
     } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
@@ -1440,9 +1503,10 @@ async function poll() {
       const parsed = (() => { try { return parseTask(issue.body); } catch { return undefined; } })();
       if (parsed?.operation === "assignment.execute") {
         const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
-        if (state?.state === "failed-awaiting-resolution" || state?.state === "invalidated-dependency-review") {
-          // Keep the logical slot occupied across polls and process restarts.
-          // Keep the release callback so an authorized Lead Engineer resolution can free this slot.
+        if ((state?.state === "failed-awaiting-resolution" && state.slotHeld !== false) ||
+            (state?.state === "invalidated-dependency-review" && state.slotHeld === true)) {
+          // Preserve a slot only when durable state says uncertain side effects
+          // still require a hold. Pre-execution rejection has slotHeld=false.
         } else {
           assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
         }
