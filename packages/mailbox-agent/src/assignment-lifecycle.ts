@@ -126,7 +126,33 @@ export function bindAssignmentPlan(record: DurableAssignment, planSha256: string
   return transitionAssignment(record, { planSha256 });
 }
 
+
+/**
+ * Central durable-state transition graph. State-preserving revisions are allowed;
+ * every state-changing edge must be explicitly listed here.
+ */
+const ASSIGNMENT_TRANSITIONS: Readonly<Record<DurableAssignment["state"], ReadonlySet<DurableAssignment["state"]>>> = {
+  queued: new Set(["queued", "running", "failed-awaiting-resolution", "invalidated-dependency-review"]),
+  blocked: new Set(["blocked", "failed-awaiting-resolution", "invalidated-dependency-review"]),
+  running: new Set(["running", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review"]),
+  "paused-at-checkpoint": new Set(["paused-at-checkpoint", "failed-awaiting-resolution", "invalidated-dependency-review", "reopened-ready-to-resume", "cancelled"]),
+  "agent-succeeded-awaiting-review": new Set(["agent-succeeded-awaiting-review", "lead-engineer-accepted", "invalidated-dependency-review"]),
+  "lead-engineer-accepted": new Set(["lead-engineer-accepted", "invalidated-dependency-review"]),
+  "failed-awaiting-resolution": new Set(["failed-awaiting-resolution", "invalidated-dependency-review", "reopened-ready-to-resume", "cancelled"]),
+  "reopened-ready-to-resume": new Set(["reopened-ready-to-resume", "running", "failed-awaiting-resolution", "invalidated-dependency-review"]),
+  "invalidated-dependency-review": new Set(["invalidated-dependency-review", "reopened-ready-to-resume", "cancelled"]),
+  cancelled: new Set(["cancelled"])
+};
+
+export function isAllowedAssignmentTransition(from: DurableAssignment["state"], to: DurableAssignment["state"]): boolean {
+  return ASSIGNMENT_TRANSITIONS[from].has(to);
+}
+
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+  const nextState = patch.state ?? record.state;
+  if (!isAllowedAssignmentTransition(record.state, nextState)) {
+    throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
+  }
   const next = validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
   return next;
 }
