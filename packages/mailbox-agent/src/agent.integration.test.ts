@@ -480,6 +480,8 @@ test("test-only checkpoint pause survives process restart and resumes only after
     harness.addComment(730, "/mqaphi resolve pause-recovery-proof resume");
     await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"')),
       "completion after explicit resume", 10_000, () => harness.diagnostics(child!));
+    await waitFor(() => commentBodies(harness, 730).some(body => body.includes("<!-- bridge-command-receipt:1 -->")),
+      "durable receipt for the Lead Engineer resume command", 8_000, () => harness.diagnostics(child!));
     const result = commentBodies(harness, 730).find(body => body.includes("<!-- bridge-result:pause-recovery-task -->") && body.includes('"executionState":"agent-succeeded-awaiting-review"'))!;
     assert.match(result, /created-once/);
     assert.equal(await fs.readFile(fixturePath, "utf8"), "created-once", "completed mutation must not be replayed during resume");
