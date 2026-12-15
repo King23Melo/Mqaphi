@@ -1042,7 +1042,7 @@ test("expected envelope rejection is reported separately from execution failure"
     assert.equal(result.outcome, "expected-rejection");
     assert.equal(result.executionState, "expected-rejection");
     assert.equal(result.phase, "envelope-validation");
-    assert.ok((harness.issues.get(795)?.labels ?? []).some((label: any) =>
+    assert.ok((harness.issues.find(item => item.number === 795)?.labels ?? []).some((label: any) =>
       (typeof label === "string" ? label : label.name) === "bridge-rejected"
     ));
     assert.equal(commentBodies(harness, 795).some(body => body.includes("bridge-started:expected-rejection-task")), false);
