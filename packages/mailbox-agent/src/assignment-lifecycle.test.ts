@@ -8,6 +8,7 @@ test("missing durable state cannot reinitialize an assignment with lifecycle evi
   assert.doesNotThrow(() => assertAssignmentCanInitialize(false, false, ["bridge-task"]));
   assert.doesNotThrow(() => assertAssignmentCanInitialize(true, true, ["bridge-running"]));
   assert.throws(() => assertAssignmentCanInitialize(false, true, []), /Durable assignment state is missing/);
+  assert.throws(() => assertAssignmentCanInitialize(false, false, [], true), /refusing to reinitialize/);
   for (const label of ["bridge-blocked", "bridge-running", "bridge-failed", "bridge-review", "bridge-complete", "bridge-invalidated"]) {
     assert.throws(() => assertAssignmentCanInitialize(false, false, [label]), /refusing to reinitialize/);
   }
