@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
@@ -292,7 +293,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showWarningMessage("Start the Mqaphi mailbox agent before refreshing the Recovery Centre.");
         return;
       }
-      const requestId = crypto.randomUUID();
+      const requestId = randomUUID();
       pendingRecoveryRequestId = requestId;
       recoveryProvider?.clear();
       child.stdin.write(JSON.stringify({ type: "workspace_backups_request", requestId }) + "\n");
