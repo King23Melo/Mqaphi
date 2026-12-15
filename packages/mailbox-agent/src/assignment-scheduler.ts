@@ -1,4 +1,4 @@
-export type AssignmentState = "queued" | "blocked" | "running" | "agent-succeeded-awaiting-review" | "lead-engineer-accepted" | "failed-awaiting-resolution" | "reopened-ready-to-resume" | "invalidated-dependency-review";
+export type AssignmentState = "queued" | "blocked" | "running" | "paused-at-checkpoint" | "agent-succeeded-awaiting-review" | "lead-engineer-accepted" | "failed-awaiting-resolution" | "reopened-ready-to-resume" | "invalidated-dependency-review";
 export interface AssignmentRecord { id: string; dependsOn: string[]; state: AssignmentState; }
 export interface AssignmentDecision { id: string; eligible: boolean; reason: string; blockedBy: string[]; }
 // A dependency is a governance gate, not merely an execution-completion gate.
@@ -37,6 +37,7 @@ export function validateDependencyGraph(records: readonly AssignmentRecord[], op
 }
 export function evaluateAssignment(record: AssignmentRecord, all: readonly AssignmentRecord[]): AssignmentDecision {
   const byId = new Map(all.map(item => [item.id, item]));
+  if (record.state === "paused-at-checkpoint") return { id: record.id, eligible: false, reason: "Assignment is deliberately paused at a durable test checkpoint; explicit Lead Engineer resume is required.", blockedBy: [] };
   if (record.state === "failed-awaiting-resolution") return { id: record.id, eligible: false, reason: "Assignment failure requires Lead Engineer resolution; its slot remains blocked.", blockedBy: [] };
   if (record.state === "invalidated-dependency-review") return { id: record.id, eligible: false, reason: "Lead Engineer dependency review is required before this assignment can resume.", blockedBy: [] };
   if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") return { id: record.id, eligible: false, reason: `Assignment is in state ${record.state}.`, blockedBy: [] };
