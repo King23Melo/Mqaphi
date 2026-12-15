@@ -295,7 +295,18 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         continue;
       }
       const target = byId.get(command.assignmentId);
-      if (!target) continue;
+      if (!target) {
+        // A syntactically valid command that names no current assignment must
+        // not remain silently pending forever. Record a durable rejection so
+        // the author can correct the ID and post a new command.
+        await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+          ok: false, command: commandBody.slice(0, 700),
+          error: `Assignment ${command.assignmentId} was not found in the current durable mailbox.`,
+          instruction: "Verify the assignment ID and post a corrected command as a new issue comment."
+        });
+        await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" });
+        continue;
+      }
       if (target.issueNumber !== issue.number) {
         console.error(`Ignoring Lead Engineer command for ${command.assignmentId}: command must be posted on its assignment issue.`);
         await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" }); continue;
@@ -364,7 +375,13 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
         // Once a rejection has begun propagating, never consume its command on
         // failure. The in-memory guard remains held and the next poll retries.
         if (!(command.action === "reject" && rejectionPropagationPending) && !retryable) {
-          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "processed" });
+          // Do not label an unapplied command as processed. Persist the reason
+          // and a rejected receipt; if either write fails, the next poll retries.
+          await postComment(issue.number, `bridge-command-error:${comment.id}`, {
+            ok: false, command: commandBody.slice(0, 700), error: message.slice(0, 1200),
+            instruction: "The command was not applied. Inspect the reported state and post a corrected command if appropriate."
+          });
+          await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" });
         }
       }
     }
