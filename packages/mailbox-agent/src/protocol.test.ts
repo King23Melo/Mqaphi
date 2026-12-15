@@ -183,3 +183,18 @@ test("reports invalid JSON and rejects common non-actionable assignment instruct
     }
   })), /ambiguous or non-actionable instructions/);
 });
+
+
+test("accepts read-only workspace recovery inventory operation", () => {
+  const task = envelope({
+    schemaVersion: 1,
+    taskId: "workspace-backup-inventory",
+    operation: "workspace.backups",
+    args: {}
+  });
+  assert.deepEqual(parseTask(task), {
+    taskId: "workspace-backup-inventory",
+    operation: "workspace.backups",
+    args: {}
+  });
+});
