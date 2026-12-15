@@ -5,7 +5,7 @@ on:
       - "packages/**"
       - ".github/workflows/build-vsix.yml"
   push:
-    branches: ["wp4/github-mailbox-agent"]
+    branches: ["wp4/github-mailbox-agent", "upgrade/mqaphi-complete-suite-0.11.0"]
     paths:
       - "packages/**"
       - ".github/workflows/build-vsix.yml"
@@ -26,7 +26,7 @@ jobs:
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mqaphi-vscode-0.10.0
+          name: mqaphi-vscode-0.11.0
           path: packages/vscode-extension/*.vsix
           if-no-files-found: error
           retention-days: 14
