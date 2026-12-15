@@ -3,6 +3,7 @@ import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { resolveWorkspaceRoot } from "./workspace-root.js";
 import { splitCompleteLines } from "./agent-output.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
@@ -21,11 +22,9 @@ let pendingRecoveryRequestId: string | undefined;
 let dashboardProvider: MqaphiDashboardProvider | undefined;
 
 function workspaceRoot(): string | undefined {
-  const folders = vscode.workspace.workspaceFolders ?? [];
   // Assignment identity is ambiguous in a multi-root workspace. Fail closed
   // rather than silently binding the agent to whichever folder happens to be first.
-  if (folders.length !== 1) return undefined;
-  return path.resolve(folders[0]!.uri.fsPath);
+  return resolveWorkspaceRoot(vscode.workspace.workspaceFolders ?? []);
 }
 
 function config() {
