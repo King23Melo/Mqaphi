@@ -26,7 +26,7 @@ jobs:
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mqaphi-vscode-0.11.1
+          name: mqaphi-vscode-0.11.2
           path: packages/vscode-extension/*.vsix
           if-no-files-found: error
           retention-days: 14
