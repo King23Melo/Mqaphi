@@ -37,7 +37,7 @@ test("rejects assignments with missing, null, empty, or malformed assignment ide
     guidelines: ["Reject invalid identity before execution."],
     steps: [{ id: "must-not-run", instruction: "Read workspace status.", operation: "workspace.status", args: {} }]
   };
-  const marker = "<!-- the-bridge-task:v1 -->\\n";
+  const marker = "<!-- the-bridge-task:v1 -->\n";
   const raw = (args: Record<string, unknown>) => marker + JSON.stringify({
     schemaVersion: 1, taskId: "invalid-assignment-id", operation: "assignment.execute", args: {
       ...base, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 1, ...args
