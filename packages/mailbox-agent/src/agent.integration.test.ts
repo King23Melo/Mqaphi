@@ -37,6 +37,7 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly stateWriteSkips = new Map<number, number>();
   private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
@@ -72,6 +73,11 @@ class AgentHarness {
 
   failNextDurableStateWrites(issueNumber: number, count = 1): void {
     this.failedStateWrites.set(issueNumber, count);
+  }
+
+  failDurableStateWriteAfter(issueNumber: number, successfulWritesBeforeFailure: number): void {
+    this.stateWriteSkips.set(issueNumber, successfulWritesBeforeFailure);
+    this.failedStateWrites.set(issueNumber, 1);
   }
 
   failNextCommentReads(issueNumber: number, count = 1): void {
@@ -154,11 +160,16 @@ class AgentHarness {
           if (this.pauseRule === pause) this.pauseRule = undefined;
         }
         if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
-          const failures = this.failedStateWrites.get(number) ?? 0;
-          if (failures > 0) {
-            this.failedStateWrites.set(number, failures - 1);
-            json(response, 503, { message: "simulated transient durable-state persistence failure" });
-            return;
+          const skips = this.stateWriteSkips.get(number) ?? 0;
+          if (skips > 0) {
+            this.stateWriteSkips.set(number, skips - 1);
+          } else {
+            const failures = this.failedStateWrites.get(number) ?? 0;
+            if (failures > 0) {
+              this.failedStateWrites.set(number, failures - 1);
+              json(response, 503, { message: "simulated transient durable-state persistence failure" });
+              return;
+            }
           }
         }
         const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
@@ -1600,6 +1611,48 @@ test("ambiguous durable comment write is reconciled without duplicate checkpoint
     const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
     assert.equal(new Set(revisions).size, revisions.length, "no duplicate durable revisions should be created");
     assert.ok(durable.length >= 2);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("transient later checkpoint write is retried despite earlier durable revisions sharing the marker", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-later-checkpoint-retry-"));
+  const args = {
+    assignmentId: "later-checkpoint-retry",
+    objective: "Verify a later durable checkpoint retries after earlier revisions already exist",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1109, taskBody("later-checkpoint-retry", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failDurableStateWriteAfter(1109, 2);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1109).some(body => body.includes("<!-- bridge-result:later-checkpoint-retry -->")),
+      "assignment completion after transient later checkpoint write",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1109).find(body => body.includes("<!-- bridge-result:later-checkpoint-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const durable = commentBodies(harness, 1109).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
+    assert.ok(revisions.includes(3), "the checkpoint revision should be persisted");
+    assert.ok(revisions.includes(4), "the terminal success revision should be persisted");
+    assert.equal(new Set(revisions).size, revisions.length);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
