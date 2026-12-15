@@ -412,7 +412,6 @@ async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout:
   } catch (error) {
     const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer; code?: string | number };
     const stderr = Buffer.isBuffer(failure.stderr) ? failure.stderr.toString("utf8") : String(failure.stderr ?? "");
-    const stdout = Buffer.isBuffer(failure.stdout) ? failure.stdout.toString("utf8") : String(failure.stdout ?? "");
     const detail = stderr.trim() || failure.message || "Git command failed.";
     throw new Error(`Git command failed (exit ${String(failure.code ?? "unknown")}): ${detail.slice(0, 1000)}`, { cause: error });
   }
