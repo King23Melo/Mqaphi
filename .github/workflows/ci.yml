@@ -19,10 +19,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - name: Report dependency audit findings
-        run: npm audit --json > npm-audit.json
-        continue-on-error: true
-      - name: Summarize dependency audit
-        if: always()
-        run: node -e "const a=require('./npm-audit.json'); console.log(JSON.stringify(a.vulnerabilities ?? {}, null, 2))"
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
       - run: npm run validate
