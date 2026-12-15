@@ -5,6 +5,7 @@ import { arveloGateRejection, normalizeGitRemote } from "./arvelo-gate.js";
 test("normalizes HTTPS and SSH GitHub origin forms", () => {
   assert.equal(normalizeGitRemote("git@github.com:ketoecrafts/Arvelo-testing.git"), "https://github.com/ketoecrafts/arvelo-testing");
   assert.equal(normalizeGitRemote("https://github.com/ketoecrafts/Arvelo-testing.git"), "https://github.com/ketoecrafts/arvelo-testing");
+  assert.equal(normalizeGitRemote("ssh://git@github.com/ketoecrafts/Arvelo-testing.git"), "https://github.com/ketoecrafts/arvelo-testing");
 });
 
 test("blocks the production Arvelo repository regardless of A0 acceptance", () => {
