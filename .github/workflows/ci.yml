@@ -32,6 +32,8 @@ jobs:
           node --input-type=module -e "const packages = ['vitest', 'vite', '@playwright/test', '@vscode/test-electron', 'fast-check', 'nock', '@stryker-mutator/core']; for (const packageName of packages) { await import(packageName); console.log(packageName + ': import ok'); }"
       - name: Run Vitest scheduler qualification suite
         run: npm exec -- vitest run packages/mailbox-agent/vitest/assignment-scheduler.spec.ts
+      - name: Run bounded Stryker mutation qualification
+        run: npm run test:mutation
       - name: Enforce dependency security audit
         run: npm audit --audit-level=low
       - run: npm run validate
