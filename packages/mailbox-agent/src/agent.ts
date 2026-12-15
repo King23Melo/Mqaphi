@@ -120,10 +120,7 @@ async function ensureLabel(name: string, color: string) {
 async function postComment(number: number, marker: string, payload: unknown) {
   const json = JSON.stringify(payload);
   const safe = json.length > maxResultChars ? JSON.stringify({ truncated: true, preview: json.slice(0, maxResultChars - 200), note: "Result exceeded the mailbox comment limit. Request a smaller range." }) : json;
-  await github(`/repos/${repo}/issues/${number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: `<!-- ${marker} -->\nMqaphi result:\n\n${safe}` })
-  });
+  await postIssueComment(number, marker, `<!-- ${marker} -->\\nMqaphi result:\\n\\n${safe}`);
 }
 
 async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected" | "queued") {
@@ -149,6 +146,41 @@ async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   // Never reconstruct from a silently truncated history: the newest durable
   // checkpoint or Lead Engineer command may be beyond the fetched range.
   throw new Error(`Issue #${issueNumber} exceeds the 10,000-comment recovery limit; refusing to use potentially stale assignment state.`);
+}
+
+async function postIssueComment(issueNumber: number, marker: string, commentBody: string): Promise<void> {
+  const endpoint = `/repos/${repo}/issues/${issueNumber}/comments`;
+  const retryable = (error: unknown): boolean =>
+    error instanceof Error && /GitHub API (?:408|429|5\\d\\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(error.message);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await github(endpoint, { method: "POST", body: JSON.stringify({ body: commentBody }) });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!retryable(error)) throw error;
+      let comments: any[];
+      try {
+        comments = await fetchAllIssueComments(issueNumber);
+      } catch (reconcileError) {
+        throw new Error(
+          `Comment write failed and its outcome could not be reconciled safely (marker ${marker}): ${reconcileError instanceof Error ? reconcileError.message : "comment history unavailable"}`,
+          { cause: error }
+        );
+      }
+      const existing = comments.find(comment =>
+        isAuthorizedActor(comment.user?.login, allowedActor) &&
+        String(comment.body ?? "").includes(`<!-- ${marker} -->`)
+      );
+      if (existing) {
+        if (String(existing.body ?? "") === commentBody) return;
+        throw new Error(`Comment marker conflict for ${marker}; refusing to create a duplicate or overwrite existing evidence.`);
+      }
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("GitHub comment write failed after bounded retries.");
 }
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
@@ -177,10 +209,7 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
   // The revisioned issue comment is the durable source of truth. Do not expose
   // the new revision through the in-memory cache until GitHub confirms the write.
-  await github(`/repos/${repo}/issues/${issue.number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}` })
-  });
+  await postIssueComment(issue.number, STATE_MARKER, `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(record)}`);
   stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
