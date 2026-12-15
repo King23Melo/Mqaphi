@@ -1011,7 +1011,24 @@ async function processIssue(issue: any): Promise<void> {
     envelopeValidated = true;
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
-      await assertTaskWorkspaceIdentity(task);
+      try {
+        await assertTaskWorkspaceIdentity(task);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "Workspace identity validation failed.";
+        // A mismatch before the first operation is a safe, expected rejection.
+        // Preserve the durable record but do not reserve a worker slot.
+        if (durable.state === "queued" && durable.nextStepIndex === 0 &&
+            durable.completedStepIds.length === 0 && !durable.activeStepId) {
+          durable = transitionAssignment(durable, {
+            state: "failed-awaiting-resolution",
+            slotHeld: false,
+            activeStepId: undefined,
+            error: `Pre-execution workspace identity rejection: ${reason}`.slice(0, 3000)
+          });
+          await persistAssignmentState(issue, durable);
+        }
+        throw error;
+      }
       isResuming = durable.state === "reopened-ready-to-resume";
       if (durable.state === "paused-at-checkpoint") return;
       if (durable.state === "failed-awaiting-resolution" || durable.state === "invalidated-dependency-review" || durable.state === "cancelled") {
@@ -1122,7 +1139,8 @@ async function processIssue(issue: any): Promise<void> {
       }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
-    const expectedRejection = !envelopeValidated;
+    const workspacePreflightRejection = durable?.error?.startsWith("Pre-execution workspace identity rejection:") === true;
+    const expectedRejection = !envelopeValidated || workspacePreflightRejection;
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
         ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
@@ -1131,7 +1149,8 @@ async function processIssue(issue: any): Promise<void> {
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
         executionState: durable?.state ?? (expectedRejection ? "expected-rejection" : "rejected-before-execution"), checkpoint: durable?.nextStepIndex ?? 0,
         outcome: expectedRejection ? "expected-rejection" : "failure",
-        phase: task ? "execution" : "envelope-validation", operation: task?.operation, error: message
+        phase: workspacePreflightRejection ? "workspace-identity-preflight" : task ? "execution" : "envelope-validation",
+        operation: task?.operation, error: workspacePreflightRejection ? durable!.error : message
       });
       await updateLabels(issue, expectedRejection ? "rejected" : "failed");
     } catch (reportError) {
@@ -1265,7 +1284,10 @@ async function poll() {
     if (batch.length < 100) break;
     if (page === 100) throw new Error("Mailbox exceeds the 10,000-issue diagnostics limit; refusing to publish incomplete lifecycle counts.");
   }
-  const assignmentIssues = issues.filter(issue => !issue.pull_request);
+  // Untrusted issue authors must be excluded before parsing assignment envelopes
+  // or reading their comment histories. Otherwise arbitrary contributors can
+  // force serial GitHub API reads and create durable mailbox state.
+  const assignmentIssues = issues.filter(issue => !issue.pull_request && isAuthorizedActor(issue.user?.login, allowedActor));
   const durableRecords: DurableAssignment[] = [];
   for (const issue of assignmentIssues) {
     try {
@@ -1373,7 +1395,8 @@ async function poll() {
   for (const selected of selectEligibleAssignments(graph, Math.min(3, available))) eligible.add(selected.id);
   for (const issue of issues) {
     if (stopping) break;
-    if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
+    if (issue.pull_request || !isAuthorizedActor(issue.user?.login, allowedActor) ||
+        processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
@@ -1389,11 +1412,6 @@ async function poll() {
     }
     if (activeTasks.size >= maxConcurrentTasks) {
 
-      continue;
-    }
-    if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
-      console.error(`Skipping issue #${issue.number}: unapproved author.`);
-      processed.add(issue.number);
       continue;
     }
     const releaseAssignment = isAssignment ? assignmentSlots.acquire() : undefined;
