@@ -1576,6 +1576,12 @@ async function poll() {
       const parsed = parseTask(issue.body);
       if (parsed.operation !== "assignment.execute") continue;
       let state = await ensureAssignmentState(issue, parsed);
+      // Test-only scheduling barrier: exercise the stale-snapshot window between
+      // reading a running record and deciding whether it is an orphan.
+      const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
+      if (process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 1000)));
+      }
       // Revalidate the assigned root before scheduling, including after a process
       // restart. A stale or unavailable workspace must become a held failure,
       // never an eligible task that can be resumed in another folder.
@@ -1591,11 +1597,23 @@ async function poll() {
           }
         }
       }
-      // A process restart cannot safely replay uncertain side effects. Convert
-      // interrupted work to a held failure only after workspace identity passes.
-      if (state.state === "running" && !activeTasks.has(issue.number)) {
-        state = recoverInterruptedAssignment(state);
-        await persistAssignmentState(issue, state);
+      // A poll can hold a stale "running" snapshot while a worker commits its
+      // terminal state. Reconcile under the same mutation lock as checkpoints and
+      // terminal writes, and re-check both the in-memory worker and durable record
+      // before treating the assignment as an interrupted orphan.
+      if (state.state === "running") {
+        await withMutationLock(async () => {
+          if (activeTasks.has(issue.number)) return;
+          const cached = stateCache.get(state.assignmentId);
+          const latest = cached && cached.revision > state.revision
+            ? cached
+            : await readAssignmentState(issue.number, parsed);
+          if (!latest) throw new Error(`Durable state disappeared while reconciling running assignment #${issue.number}.`);
+          state = latest;
+          if (state.state !== "running" || activeTasks.has(issue.number)) return;
+          state = recoverInterruptedAssignment(state);
+          await persistAssignmentState(issue, state);
+        });
       }
       durableRecords.push(state);
     } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
