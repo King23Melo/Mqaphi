@@ -14,6 +14,24 @@ import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Prefer invoking npm's JavaScript CLI with the current Node executable.
+ * On Windows, timing out cmd.exe does not reliably terminate the npm.cmd
+ * descendant, which can leave the assignment worker and its stdio handles
+ * alive indefinitely. npm_execpath is supplied by npm when launched from an
+ * npm script; the shell fallback is retained for direct extension launches.
+ */
+async function runNpmCli(args: string[], options: { cwd: string; timeout: number; windowsHide?: boolean; maxBuffer?: number }) {
+  const npmCli = process.env.npm_execpath;
+  if (npmCli && path.isAbsolute(npmCli)) {
+    return await execFileAsync(process.execPath, [npmCli, ...args], options);
+  }
+  if (process.platform === "win32") {
+    return await execFileAsync(process.env.ComSpec || "cmd.exe", ["/d", "/c", `npm.cmd ${args.map(value => `"${value.replace(/"/g, '\\"')}"`).join(" ")}`], options);
+  }
+  return await execFileAsync("npm", args, options);
+}
 const API = (() => {
   const configured = process.env.BRIDGE_TEST_API_URL;
   if (!configured) return "https://api.github.com";
@@ -494,9 +512,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const nodeVersion = process.version;
       let npmVersion = "unavailable";
       try {
-        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
-        const npmArgs = process.platform === "win32" ? ["/d", "/c", "npm.cmd --version"] : ["--version"];
-        const version = await execFileAsync(npmCommand, npmArgs, {
+        const version = await runNpmCli(["--version"], {
           cwd: workspace!, timeout: 2_500, windowsHide: true, maxBuffer: 64 * 1024
         });
         npmVersion = version.stdout.trim().slice(0, 80);
@@ -582,12 +598,8 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         "Run npm install --no-audit --no-fund in the selected workspace. This may update package-lock.json and node_modules and may execute package lifecycle scripts.");
       if (!approved) throw new Error("Local user denied or did not approve dependency installation.");
       try {
-        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
-        const npmArgs = process.platform === "win32"
-          ? ["/d", "/c", "npm.cmd install --no-audit --no-fund"]
-          : ["install", "--no-audit", "--no-fund"];
-        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, {
-          cwd: workspace, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+        const { stdout, stderr } = await runNpmCli(["install", "--no-audit", "--no-fund"], {
+          cwd: workspace!, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
         });
         return { command: "npm install --no-audit --no-fund", exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
@@ -608,9 +620,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const approved = approvalGranted || await approval(issueNumber, task.taskId, task.operation, `Run npm run ${script} in the selected workspace. Project scripts execute local code.`);
       if (!approved) throw new Error("Local user denied or did not approve validation execution.");
       try {
-        const npmCommand = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : "npm";
-        const npmArgs = process.platform === "win32" ? ["/d", "/c", `npm.cmd run ${script}`] : ["run", script];
-        const { stdout, stderr } = await execFileAsync(npmCommand, npmArgs, { cwd: workspace, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+        const { stdout, stderr } = await runNpmCli(["run", script], {
+          cwd: workspace!, timeout: 10 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
+        });
         return { script, exitCode: 0, stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
       } catch (error) {
         const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
