@@ -261,10 +261,11 @@ const ASSIGNMENT_LIFECYCLE_LABELS = new Set([
 export function assertAssignmentCanInitialize(
   hasDurableRecord: boolean,
   hasCachedRecord: boolean,
-  labels: readonly string[]
+  labels: readonly string[],
+  hasProgressMarker = false
 ): void {
   if (hasDurableRecord) return;
-  if (hasCachedRecord || labels.some(label => ASSIGNMENT_LIFECYCLE_LABELS.has(label))) {
+  if (hasCachedRecord || hasProgressMarker || labels.some(label => ASSIGNMENT_LIFECYCLE_LABELS.has(label))) {
     throw new Error("Durable assignment state is missing despite an existing lifecycle marker; refusing to reinitialize and replay work.");
   }
 }
