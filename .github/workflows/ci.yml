@@ -20,3 +20,36 @@ jobs:
           node-version: 22
       - run: npm install
       - run: npm run validate
+
+  package-vsix:
+    name: Package VSIX after cross-platform validation
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Build release VSIX
+        run: npm run package --workspace=the-bridge-vscode
+      - name: Record artifact provenance
+        shell: bash
+        run: |
+          cd packages/vscode-extension
+          sha256sum mqaphi-vscode-0.11.2.vsix > mqaphi-vscode-0.11.2.vsix.sha256
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "version=$(node -p "require('./package.json').version")"
+            echo "artifact=mqaphi-vscode-0.11.2.vsix"
+            cat mqaphi-vscode-0.11.2.vsix.sha256
+          } > release-provenance.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mqaphi-vsix-${{ github.sha }}
+          path: |
+            packages/vscode-extension/mqaphi-vscode-0.11.2.vsix
+            packages/vscode-extension/mqaphi-vscode-0.11.2.vsix.sha256
+            packages/vscode-extension/release-provenance.txt
+          if-no-files-found: error
+          retention-days: 30
