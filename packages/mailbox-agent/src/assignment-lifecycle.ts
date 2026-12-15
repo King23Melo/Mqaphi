@@ -261,16 +261,17 @@ const ASSIGNMENT_LIFECYCLE_LABELS = new Set([
 export function assertAssignmentCanInitialize(
   hasDurableRecord: boolean,
   hasCachedRecord: boolean,
-  labels: readonly string[]
+  labels: readonly string[],
+  hasProgressMarker = false
 ): void {
   if (hasDurableRecord) return;
-  if (hasCachedRecord || labels.some(label => ASSIGNMENT_LIFECYCLE_LABELS.has(label))) {
+  if (hasCachedRecord || hasProgressMarker || labels.some(label => ASSIGNMENT_LIFECYCLE_LABELS.has(label))) {
     throw new Error("Durable assignment state is missing despite an existing lifecycle marker; refusing to reinitialize and replay work.");
   }
 }
 
 /** Progress comments prove an assignment entered execution even if its state comment disappears. */
 export function hasAssignmentProgressMarker(commentBodies: readonly string[]): boolean {
-  const marker = /<!--\\s*bridge-(?:started|assignment-started|step-started|step-result|result|assignment-report):/;
+  const marker = /<!--\s*bridge-(?:started|assignment-started|step-started|step-result|result|assignment-report):/;
   return commentBodies.some(body => marker.test(body));
 }
