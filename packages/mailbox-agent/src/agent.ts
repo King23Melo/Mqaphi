@@ -1199,6 +1199,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
     maxSlots: maxConcurrentAssignments,
     occupiedSlots: countOccupiedSlots(records),
     pendingApprovals: pendingApprovals.size,
+    isolation: getIsolationReadiness(),
     assignments
   }) + "\n");
 }
