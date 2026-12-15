@@ -1101,6 +1101,7 @@ async function processIssue(issue: any): Promise<void> {
       }
       catch (stateError) { console.error(`Could not persist failure state for issue #${issue.number}: ${stateError instanceof Error ? stateError.message : "unknown"}`); }
     }
+    const expectedRejection = !durable && /unsupported atomic operation|assignmentrevision must be a positive safe integer|path traversal is not permitted|protected or sensitive files|invalid assignment|invalid task envelope|schema validation|envelope validation/i.test(message);
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
         ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
@@ -1111,7 +1112,6 @@ async function processIssue(issue: any): Promise<void> {
         outcome: expectedRejection ? "expected-rejection" : "failure",
         phase: task ? "execution" : "envelope-validation", operation: task?.operation, error: message
       });
-      const expectedRejection = !durable && /unsupported atomic operation|assignmentrevision must be a positive safe integer|path traversal is not permitted|protected or sensitive files|invalid assignment|invalid task envelope|schema validation|envelope validation/i.test(message);
       await updateLabels(issue, expectedRejection ? "rejected" : "failed");
     } catch (reportError) {
       console.error(`Could not report issue #${issue.number}: ${reportError instanceof Error ? reportError.message : "unknown reporting error"}`);
