@@ -646,6 +646,20 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       if (!nodeModules) readinessIssues.push("node_modules is not present; dependencies may not be installed.");
       if (!git.available) readinessIssues.push("Workspace is not confirmed as a usable Git repository.");
       if (!disk) readinessIssues.push("Available disk space could not be determined.");
+      const mailboxCapturedAt = typeof mailboxDiagnosticsSnapshot?.capturedAt === "string"
+        ? Date.parse(String(mailboxDiagnosticsSnapshot.capturedAt))
+        : Number.NaN;
+      const mailboxAgeMs = Number.isFinite(mailboxCapturedAt)
+        ? Math.max(0, Date.now() - mailboxCapturedAt)
+        : null;
+      const mailboxSnapshotMaxAgeMs = Math.max(60_000, Number(process.env.BRIDGE_POLL_INTERVAL_MS || 30_000) * 2);
+      const mailboxSnapshot = mailboxDiagnosticsSnapshot
+        ? {
+            ...mailboxDiagnosticsSnapshot,
+            ageMs: mailboxAgeMs,
+            freshness: mailboxAgeMs === null ? "unknown" : mailboxAgeMs <= mailboxSnapshotMaxAgeMs ? "fresh" : "stale"
+          }
+        : { available: false, reason: "Mailbox lifecycle snapshot has not been collected yet." };
       return {
         schemaVersion: 1,
         workspacePath,
@@ -658,7 +672,7 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         } : { manifestAvailable: false, nodeModulesPresent: nodeModules },
         disk: disk ?? { available: false },
         readiness: { ready: readinessIssues.length === 0, issues: readinessIssues },
-        mailbox: mailboxDiagnosticsSnapshot ?? { available: false, reason: "Mailbox lifecycle snapshot has not been collected yet." }
+        mailbox: mailboxSnapshot
       };
     }
     case "workspace.list": {
@@ -1495,6 +1509,10 @@ async function poll() {
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
+  // A running worker may persist a newer lifecycle revision while this poll is
+  // reconciling GitHub comments. Prefer the latest confirmed in-memory revision
+  // before publishing a new mailbox snapshot.
+  currentRecords = currentRecords.map(record => stateCache.get(record.assignmentId) ?? record);
   const stateCounts: Record<string, number> = {};
   for (const record of currentRecords) stateCounts[record.state] = (stateCounts[record.state] ?? 0) + 1;
   mailboxDiagnosticsSnapshot = {
@@ -1532,7 +1550,8 @@ async function poll() {
       catch (error) { console.error(`Lifecycle label reconciliation failed for ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`); }
     }
   }
-  await publishDashboardSnapshot(currentRecords, assignmentIssues);
+  queueDashboardSnapshot();
+  await dashboardSnapshotQueue;
   // Report held assignments only after applying any already-posted Lead Engineer
   // resolution. This avoids publishing a stale failure result immediately before
   // the same poll reopens that assignment for a safe, explicit resume.
