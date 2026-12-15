@@ -1023,7 +1023,7 @@ test("actual mailbox-agent returns project health diagnostics without mutating t
 
 test("expected envelope rejection is reported separately from execution failure", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
-  const issue = makeIssue(795, taskBody("expected-rejection-task", "workspace.shell", { command: "must-not-run" }));
+  const issue = makeIssue(795, taskBody("expected-rejection-task", "assignment.execute", { assignmentId: "expected-rejection-assignment", assignmentRevision: 1, expectedWorkspaceRoot: workspace, objective: "Reject an unsupported operation before execution", guidelines: ["Do not execute unsupported operations"], steps: [{ id: "invalid-step", instruction: "This operation must be rejected during envelope validation.", operation: "workspace.shell", args: { command: "must-not-run" } }] }));
   const harness = new AgentHarness([issue]);
   let child: ChildProcess | undefined;
   try {
