@@ -198,3 +198,17 @@ test("accepts read-only workspace recovery inventory operation", () => {
     args: {}
   });
 });
+
+test("accepts read-only workspace diagnostics as an atomic operation", () => {
+  const task = envelope({
+    schemaVersion: 1,
+    taskId: "health-diagnostics",
+    operation: "workspace.diagnostics",
+    args: {}
+  });
+  assert.deepEqual(parseTask(task), {
+    taskId: "health-diagnostics",
+    operation: "workspace.diagnostics",
+    args: {}
+  });
+});
