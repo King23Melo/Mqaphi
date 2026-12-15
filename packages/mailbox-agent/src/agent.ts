@@ -44,11 +44,12 @@ function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-function hasGitRepositoryEnvironmentOverride(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).some(key => {
+function gitRepositoryEnvironmentOverrideKeys(env: NodeJS.ProcessEnv): string[] {
+  // Record key names only. Never retain or log the corresponding values.
+  return Object.keys(env).filter(key => {
     const normalizedKey = key.toUpperCase();
     return GIT_REPOSITORY_OVERRIDE_ENV.has(normalizedKey) || /^GIT_CONFIG(?:_|$)/.test(normalizedKey);
-  });
+  }).sort((left, right) => left.toUpperCase().localeCompare(right.toUpperCase()));
 }
 
 const API = (() => {
@@ -567,14 +568,19 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
     : String(cause?.stdout ?? failure.stdout ?? "");
   const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
   const code = cause?.code ?? failure.code;
-  const effectiveGitEnvironment = sanitizedWorkspaceEnvironment();
-  const hasEnvironmentOverride = hasGitRepositoryEnvironmentOverride(effectiveGitEnvironment);
-  const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
+  const inheritedOverrideKeys = gitRepositoryEnvironmentOverrideKeys(process.env);
+  // Child Git/npm processes still receive only the sanitized environment. Keep
+  // a separate, value-free record so diagnostics can prove an override was
+  // detected and stripped without misclassifying an ordinary non-Git folder.
+  if (inheritedOverrideKeys.length > 0) {
+    console.warn(`Mqaphi stripped inherited Git environment override keys: ${inheritedOverrideKeys.join(", ")}`);
+  }
+  const hasMetadata = await hasGitMetadataInAncestorChain();
   return classifyGitFailure({
     message,
     ...(code !== undefined ? { exitCode: code } : {}),
-    ...(hasMetadata !== undefined ? { hasGitMetadata: hasMetadata } : {}),
-    gitEnvironmentOverride: hasEnvironmentOverride
+    hasGitMetadata: hasMetadata,
+    gitEnvironmentOverride: false
   });
 }
 

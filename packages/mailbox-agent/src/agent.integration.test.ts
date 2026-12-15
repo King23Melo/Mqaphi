@@ -2128,6 +2128,10 @@ test("inherited GIT_DIR cannot redirect workspace status to an external reposito
     assert.equal(result.result.gitAvailable, false,
       "workspace status must not report the external repository selected by GIT_DIR");
     assert.equal(result.result.reason, "not-a-repository");
+    const diagnostic = JSON.parse(harness.diagnostics(child));
+    assert.match(diagnostic.child.stderr, /stripped inherited Git environment override keys: GIT_DIR/);
+    assert.equal(diagnostic.child.stderr.includes(externalRepository), false,
+      "override diagnostics must never disclose the inherited path value");
   } finally {
     if (previousGitDir === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = previousGitDir;
