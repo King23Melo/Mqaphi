@@ -455,6 +455,11 @@ async function applyLeadEngineerCommands(issues: any[], records: DurableAssignme
           });
           await postComment(issue.number, `bridge-command-receipt:${comment.id}`, { commentId: comment.id, status: "rejected" });
         }
+        // A state transition can be durable while its receipt write is not.
+        // Do not process later commands on this issue until this command has a
+        // durable receipt; otherwise a later transition could make exact replay
+        // ambiguous and misclassify the earlier command after a restart.
+        if (retryable || (command.action === "reject" && rejectionPropagationPending)) break;
       }
     }
   }
