@@ -1102,7 +1102,9 @@ async function assertArveloWorkspaceGate(): Promise<void> {
   const rejection = arveloGateRejection({
     origin,
     accepted: process.env.BRIDGE_ARVELO_GATE_ACCEPTED === "1",
-    acceptedWorkspaceRoot: process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT,
+    ...(process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT
+      ? { acceptedWorkspaceRoot: process.env.BRIDGE_ARVELO_GATE_WORKSPACE_ROOT }
+      : {}),
     actualWorkspaceRoot: actualRoot,
     platform: process.platform
   });
