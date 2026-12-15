@@ -2137,3 +2137,48 @@ test("inherited GIT_DIR cannot redirect workspace status to an external reposito
     await rm(externalRepository, { recursive: true, force: true });
   }
 });
+
+test("workspace.status reports credential-safe Git identity and filename-only secret inventory", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-status-identity-"));
+  execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Mqaphi Test"], { cwd: workspace, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "mqaphi-test@example.invalid"], { cwd: workspace, stdio: "ignore" });
+  await writeFile(path.join(workspace, "tracked.txt"), "baseline", { flag: "wx" });
+  execFileSync("git", ["add", "tracked.txt"], { cwd: workspace, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "baseline"], { cwd: workspace, stdio: "ignore" });
+  execFileSync("git", ["remote", "add", "origin", "https://user:secret@example.invalid/ketoecrafts/Arvelo-testing.git?token=hidden"], { cwd: workspace, stdio: "ignore" });
+  await writeFile(path.join(workspace, ".env.local"), "DO_NOT_READ=secret-value", { flag: "wx" });
+  const expectedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
+  const issue = makeIssue(1191, taskBody("status-repository-identity", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1191).some(body => body.includes("<!-- bridge-result:status-repository-identity -->")),
+      "read-only repository identity result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1191).find(item => item.includes("<!-- bridge-result:status-repository-identity -->")) ?? "";
+    const result = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const identity = result.result.repositoryIdentity;
+    assert.equal(identity.available, true);
+    assert.equal(identity.matchesWorkspaceRoot, true);
+    assert.equal(identity.topLevel, await realpath(workspace));
+    assert.equal(identity.headSha, expectedHead);
+    assert.equal(identity.dirty, true);
+    assert.equal(identity.origin, "https://example.invalid/ketoecrafts/Arvelo-testing.git");
+    assert.deepEqual(identity.untrackedFiles, [".env.local"]);
+    assert.deepEqual(identity.sensitiveFilenameCandidates, [".env.local"]);
+    assert.equal(JSON.stringify(result).includes("secret-value"), false);
+    assert.equal(JSON.stringify(result).includes("user:secret"), false);
+    assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim(), expectedHead);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
