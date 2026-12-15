@@ -178,6 +178,8 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
       agentProcess = undefined;
       agentWorkspaceRoot = undefined;
       stdoutBuffer = "";
+      pendingRecoveryRequestId = undefined;
+      recoveryProvider?.clear();
     }
   });
   await new Promise(resolve => setTimeout(resolve, 1000));
