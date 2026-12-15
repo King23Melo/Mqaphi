@@ -7,7 +7,7 @@ import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
@@ -444,13 +444,48 @@ async function runGit(args: string[], timeout = 30_000): Promise<string> {
   return result.stdout.slice(0, maxResultChars);
 }
 
+async function hasGitMetadataInAncestorChain(): Promise<boolean> {
+  let current = path.resolve(workspace!);
+  while (true) {
+    try {
+      await stat(path.join(current, ".git"));
+      return true;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+  }
+}
+
+async function classifyGitInspectionError(error: unknown): Promise<"not-a-repository" | "unavailable"> {
+  const failure = error as Error & { code?: string | number; stderr?: string | Buffer; stdout?: string | Buffer; cause?: unknown };
+  const cause = failure.cause as { code?: string | number; stderr?: string | Buffer; stdout?: string | Buffer } | undefined;
+  const stderr = Buffer.isBuffer(cause?.stderr ?? failure.stderr)
+    ? (cause?.stderr ?? failure.stderr as Buffer).toString("utf8")
+    : String(cause?.stderr ?? failure.stderr ?? "");
+  const stdout = Buffer.isBuffer(cause?.stdout ?? failure.stdout)
+    ? (cause?.stdout ?? failure.stdout as Buffer).toString("utf8")
+    : String(cause?.stdout ?? failure.stdout ?? "");
+  const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
+  const code = cause?.code ?? failure.code;
+  const hasEnvironmentOverride = Boolean(process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR);
+  const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
+  return classifyGitFailure({
+    message,
+    exitCode: code,
+    hasGitMetadata: hasMetadata,
+    gitEnvironmentOverride: hasEnvironmentOverride
+  });
+}
+
 async function inspectGitStatus(): Promise<{ available: true; status: string } | { available: false; reason: "not-a-repository" | "unavailable"; error: string }> {
   try {
     return { available: true, status: await runGit(["status", "--short", "--branch"]) };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Git status could not be inspected.";
-    const notRepository = /not a git repository|outside a work tree/i.test(message);
-    return { available: false, reason: notRepository ? "not-a-repository" : "unavailable", error: message.slice(0, 1000) };
+    const reason = await classifyGitInspectionError(error);
+    return { available: false, reason, error: message.slice(0, 1000) };
   }
 }
 
@@ -509,19 +544,19 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const readinessIssues: string[] = [];
       const [git, nodeModules, disk, manifest] = await Promise.all([
         (async () => {
+          const status = await inspectGitStatus();
+          if (!status.available) {
+            readinessIssues.push("Git repository status could not be inspected.");
+            return status;
+          }
           try {
             const branch = await runGit(["branch", "--show-current"]);
             const commitSha = await runGit(["rev-parse", "HEAD"]);
-            const status = await runGit(["status", "--short", "--branch"]);
-            return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status };
+            return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status: status.status };
           } catch (error) {
             readinessIssues.push("Git repository status could not be inspected.");
             const message = error instanceof Error ? error.message : "Git inspection failed.";
-            return {
-              available: false,
-              reason: /not a git repository|outside a work tree/i.test(message) ? "not-a-repository" : "unavailable",
-              error: message.slice(0, 1000)
-            };
+            return { available: false, reason: await classifyGitInspectionError(error), error: message.slice(0, 1000) };
           }
         })(),
         stat(path.join(workspace!, "node_modules")).then(info => info.isDirectory()).catch(() => false),
@@ -797,11 +832,21 @@ async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeo
 async function captureAssignmentGitEvidence(): Promise<{
   capturedAt: string;
   available: boolean;
+  reason?: "not-a-repository" | "unavailable";
   branch?: string;
   commitSha?: string;
   changedFiles?: string[];
   error?: string;
 }> {
+  const status = await inspectGitStatus();
+  if (!status.available) {
+    return {
+      capturedAt: new Date().toISOString(),
+      available: false,
+      reason: status.reason,
+      error: status.error
+    };
+  }
   try {
     const [branch, commitSha, tracked, untracked] = await Promise.all([
       runGit(["branch", "--show-current"]),
@@ -826,6 +871,7 @@ async function captureAssignmentGitEvidence(): Promise<{
     return {
       capturedAt: new Date().toISOString(),
       available: false,
+      reason: await classifyGitInspectionError(error),
       error: error instanceof Error ? error.message.slice(0, 500) : "Git evidence could not be collected."
     };
   }
