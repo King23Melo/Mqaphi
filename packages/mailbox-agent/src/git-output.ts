@@ -75,7 +75,6 @@ export function classifyGitFailure(input: {
   const hasExplicitFailureDiagnostic = /\\b(?:fatal|error):/i.test(input.message);
   if (String(input.exitCode ?? "") === "128" &&
       input.hasGitMetadata === false &&
-      input.gitEnvironmentOverride !== true &&
       !hasExplicitFailureDiagnostic) {
     return "not-a-repository";
   }
