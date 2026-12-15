@@ -136,7 +136,7 @@ async function ensureLabel(name: string, color: string) {
 async function postComment(number: number, marker: string, payload: unknown) {
   const json = JSON.stringify(payload);
   const safe = json.length > maxResultChars ? JSON.stringify({ truncated: true, preview: json.slice(0, maxResultChars - 200), note: "Result exceeded the mailbox comment limit. Request a smaller range." }) : json;
-  await postIssueComment(number, marker, `<!-- ${marker} -->\\nMqaphi result:\\n\\n${safe}`);
+  await postIssueComment(number, marker, `<!-- ${marker} -->\nMqaphi result:\n\n${safe}`);
 }
 
 async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected" | "queued") {
@@ -225,7 +225,7 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
   // The revisioned issue comment is the durable source of truth. Do not expose
   // the new revision through the in-memory cache until GitHub confirms the write.
-  await postIssueComment(issue.number, STATE_MARKER, `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(record)}`);
+  await postIssueComment(issue.number, STATE_MARKER, `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}`);
   stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
