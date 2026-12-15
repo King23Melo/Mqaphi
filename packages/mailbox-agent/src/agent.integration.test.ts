@@ -1479,6 +1479,59 @@ test("workspace.status reports a non-Git workspace without failing the read-only
 
 
 
+test("non-Git classification is consistent across status, diagnostics and assignment evidence", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-nongit-consistency-"));
+  const args = {
+    assignmentId: "nongit-classification-consistency",
+    objective: "Verify all Git evidence paths classify an ordinary non-Git workspace consistently.",
+    guidelines: ["Read-only checks only.", "Do not create or modify workspace files."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [
+      { id: "status", instruction: "Inspect Git status.", operation: "workspace.status", args: {} },
+      { id: "diagnostics", instruction: "Inspect workspace diagnostics.", operation: "workspace.diagnostics", args: {} }
+    ]
+  };
+  const issue = makeIssue(1102, taskBody("nongit-classification-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1102).some(body => body.includes("<!-- bridge-assignment-report:nongit-classification-task -->")),
+      "non-Git classification assignment report",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 1102);
+    const readResult = (marker: string) => {
+      const body = bodies.find(item => item.includes(marker));
+      assert.ok(body, `Missing result marker ${marker}`);
+      return JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    };
+    const status = readResult("<!-- bridge-step-result:nongit-classification-task:status -->");
+    const diagnostics = readResult("<!-- bridge-step-result:nongit-classification-task:diagnostics -->");
+    const report = readResult("<!-- bridge-assignment-report:nongit-classification-task -->");
+    assert.equal(status.ok, true);
+    assert.equal(status.result.gitAvailable, false);
+    assert.equal(status.result.reason, "not-a-repository");
+    assert.equal(diagnostics.ok, true);
+    assert.equal(diagnostics.result.git.available, false);
+    assert.equal(diagnostics.result.git.reason, "not-a-repository");
+    assert.equal(report.status, "completed");
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.before.reason, "not-a-repository");
+    assert.equal(report.gitEvidence.after.available, false);
+    assert.equal(report.gitEvidence.after.reason, "not-a-repository");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("transient durable comment write failure is reconciled and retried without failing the assignment", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-retry-"));
   const args = {
