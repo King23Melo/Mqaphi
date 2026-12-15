@@ -1,0 +1,127 @@
+import * as vscode from "vscode";
+
+export interface DashboardAssignment {
+  assignmentId: string;
+  issueNumber: number;
+  state: string;
+  checkpoint: number;
+  totalSteps: number;
+  currentStepId?: string;
+  completedStepIds: string[];
+  dependsOn: string[];
+  slotHeld: boolean;
+  error?: string;
+}
+
+export interface DashboardSnapshot {
+  type: "dashboard_snapshot";
+  recordedAt: string;
+  workspaceRoot: string | null;
+  maxSlots: number;
+  occupiedSlots: number;
+  pendingApprovals: number;
+  assignments: DashboardAssignment[];
+}
+
+interface DashboardNode {
+  label: string;
+  description?: string;
+  tooltip?: string;
+  icon?: string;
+  children?: DashboardNode[];
+}
+
+class DashboardTreeItem extends vscode.TreeItem {
+  constructor(readonly node: DashboardNode) {
+    super(
+      node.label,
+      node.children?.length
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None
+    );
+    this.description = node.description;
+    this.tooltip = node.tooltip ?? node.label;
+    if (node.icon) this.iconPath = new vscode.ThemeIcon(node.icon);
+    this.contextValue = node.children?.length ? "mqaphiDashboardGroup" : "mqaphiDashboardDetail";
+  }
+}
+
+/**
+ * Read-only presentation of the latest durable mailbox snapshot. The tree
+ * never issues workspace mutations and makes stale snapshot time visible.
+ */
+export class MqaphiDashboardProvider implements vscode.TreeDataProvider<DashboardTreeItem>, vscode.Disposable {
+  private readonly changed = new vscode.EventEmitter<DashboardTreeItem | undefined | void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private snapshot: DashboardSnapshot | undefined;
+
+  update(snapshot: DashboardSnapshot): void {
+    this.snapshot = snapshot;
+    this.changed.fire();
+  }
+
+  getTreeItem(element: DashboardTreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  getChildren(element?: DashboardTreeItem): DashboardTreeItem[] {
+    if (element) return (element.node.children ?? []).map(node => new DashboardTreeItem(node));
+    if (!this.snapshot) {
+      return [new DashboardTreeItem({
+        label: "Waiting for Mqaphi status snapshot",
+        description: "The first mailbox poll has not reported yet.",
+        icon: "clock"
+      })];
+    }
+
+    const snapshot = this.snapshot;
+    const assignments = snapshot.assignments.map(assignment => {
+      const progress = `${assignment.checkpoint}/${assignment.totalSteps} steps`;
+      const children: DashboardNode[] = [
+        { label: `Issue #${assignment.issueNumber}`, icon: "issues" },
+        { label: `Progress: ${progress}`, icon: "list-ordered" },
+        { label: `Current step: ${assignment.currentStepId ?? "none"}`, icon: "play" },
+        { label: `Execution slot: ${assignment.slotHeld ? "held" : "not held"}`, icon: assignment.slotHeld ? "lock" : "unlock" },
+        { label: `Dependencies: ${assignment.dependsOn.length ? assignment.dependsOn.join(", ") : "none"}`, icon: "git-branch" }
+      ];
+      if (assignment.error) children.push({ label: `Blocker: ${assignment.error}`, icon: "warning" });
+      return {
+        label: `${assignment.assignmentId} — ${assignment.state}`,
+        description: progress,
+        tooltip: `Issue #${assignment.issueNumber}; ${progress}`,
+        icon: assignment.state === "lead-engineer-accepted" ? "check" :
+          assignment.state === "failed-awaiting-resolution" || assignment.state === "invalidated-dependency-review" ? "warning" : "circle-play",
+        children
+      };
+    });
+
+    return [
+      new DashboardTreeItem({
+        label: "Workspace",
+        description: snapshot.workspaceRoot ?? "identity unavailable",
+        tooltip: snapshot.workspaceRoot ?? "No verified active workspace",
+        icon: snapshot.workspaceRoot ? "folder" : "shield-alert"
+      }),
+      new DashboardTreeItem({
+        label: "Execution slots",
+        description: `${snapshot.occupiedSlots}/${snapshot.maxSlots} occupied`,
+        icon: "layers"
+      }),
+      new DashboardTreeItem({
+        label: "Pending approvals",
+        description: String(snapshot.pendingApprovals),
+        icon: "shield-check"
+      }),
+      new DashboardTreeItem({
+        label: `Assignments (${snapshot.assignments.length})`,
+        description: `Updated ${new Date(snapshot.recordedAt).toLocaleTimeString()}`,
+        icon: "list-checks",
+        children: assignments
+      })
+    ];
+  }
+
+  dispose(): void {
+    this.changed.dispose();
+  }
+}
