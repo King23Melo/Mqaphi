@@ -1623,7 +1623,7 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
     }
     assert.ok(mailbox.assignments.some(item => item.assignmentId === "fourth-queued-assignment" && item.state === "queued" && !item.slotHeld));
     await waitFor(
-      () => stdout.split(/\\r?\\n/).some(line => {
+      () => stdout.split(/\r?\n/).some(line => {
         if (!line.includes('"type":"dashboard_snapshot"')) return false;
         try {
           const snapshot = JSON.parse(line);
