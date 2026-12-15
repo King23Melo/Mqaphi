@@ -1211,15 +1211,21 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
 }
 
 async function poll() {
-  const headers: Record<string, string> = {};
-  if (etag) headers["If-None-Match"] = etag;
-  const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100`, {
-    headers: apiHeaders(headers), signal: AbortSignal.timeout(20_000)
-  });
-  if (response.status === 304) return;
-  if (!response.ok) throw new Error(`Mailbox poll failed: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
-  etag = response.headers.get("etag") ?? undefined;
-  const issues = await response.json() as any[];
+  const issues: any[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const headers: Record<string, string> = {};
+    if (page === 1 && etag) headers["If-None-Match"] = etag;
+    const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {
+      headers: apiHeaders(headers), signal: AbortSignal.timeout(20_000)
+    });
+    if (page === 1 && response.status === 304) return;
+    if (!response.ok) throw new Error(`Mailbox poll failed on page ${page}: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
+    if (page === 1) etag = response.headers.get("etag") ?? undefined;
+    const batch = await response.json() as any[];
+    issues.push(...batch);
+    if (batch.length < 100) break;
+    if (page === 100) throw new Error("Mailbox exceeds the 10,000-issue diagnostics limit; refusing to publish incomplete lifecycle counts.");
+  }
   const assignmentIssues = issues.filter(issue => !issue.pull_request);
   const durableRecords: DurableAssignment[] = [];
   for (const issue of assignmentIssues) {
