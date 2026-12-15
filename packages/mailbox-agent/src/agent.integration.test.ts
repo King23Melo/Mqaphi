@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, realpath, symlink } from "node:fs/promises";
+import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1478,6 +1478,33 @@ test("workspace.status reports a non-Git workspace without failing the read-only
 
 
 
+
+test("a present but broken Git metadata marker remains unavailable, not not-a-repository", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-broken-git-metadata-"));
+  await writeFile(path.join(workspace, ".git"), "gitdir: ./.mqaphi-missing-gitdir");
+  const issue = makeIssue(1103, taskBody("broken-git-metadata", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1103).some(body => body.includes("<!-- bridge-result:broken-git-metadata -->")),
+      "broken Git metadata classification",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1103).find(item => item.includes("<!-- bridge-result:broken-git-metadata -->")) ?? "";
+    const result = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(result.result.gitAvailable, false);
+    assert.equal(result.result.reason, "unavailable");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("non-Git classification is consistent across status, diagnostics and assignment evidence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-nongit-consistency-"));
