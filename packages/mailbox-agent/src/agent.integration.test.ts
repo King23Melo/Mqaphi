@@ -982,3 +982,126 @@ test("recovery inventory IPC verifies workspace identity and remains read-only",
     await rm(localAppData, { recursive: true, force: true });
   }
 });
+
+
+test("actual mailbox-agent returns project health diagnostics without mutating the workspace", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-integration-"));
+  const issue = makeIssue(790, taskBody("diagnostics-task", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 790).some(body => body.includes("<!-- bridge-result:diagnostics-task -->")),
+      "diagnostics result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 790).find(item => item.includes("<!-- bridge-result:diagnostics-task -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payloadText) as { ok: boolean; result?: Record<string, unknown> };
+    assert.equal(result.ok, true);
+    assert.equal(typeof result.result?.workspacePath, "string");
+    assert.equal(typeof (result.result?.runtime as Record<string, unknown>)?.node, "string");
+    assert.equal(typeof (result.result?.runtime as Record<string, unknown>)?.npm, "string");
+    assert.equal(typeof (result.result?.readiness as Record<string, unknown>)?.ready, "boolean");
+    assert.equal((result.result?.project as Record<string, unknown>)?.nodeModulesPresent, false);
+    assert.ok(harness.requests.some(request => request.startsWith("GET ") && request.includes("/issues")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("completed assignment report includes immutable plan and Git/validation evidence", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-evidence-integration-"));
+  const args = {
+    assignmentId: "evidence-assignment",
+    objective: "Produce a structured completion evidence record",
+    guidelines: ["Do not modify workspace files"],
+    steps: [{ id: "inspect", instruction: "List workspace root", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const issue = makeIssue(791, taskBody("evidence-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 791).some(body => body.includes("<!-- bridge-assignment-report:evidence-task -->")),
+      "assignment evidence report",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 791).find(item => item.includes("<!-- bridge-assignment-report:evidence-task -->")) ?? "";
+    const payloadText = body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const report = JSON.parse(payloadText) as Record<string, any>;
+    assert.equal(report.evidenceVersion, 1);
+    assert.match(report.planSha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(report.completedStepIds, ["inspect"]);
+    assert.equal(report.gitEvidence.comparisonAvailable, false, "non-Git workspace is reported honestly");
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.after.available, false);
+    assert.equal(report.completed[0].id, "inspect");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("dashboard snapshot preserves canonical workspace identity and exposes completed checkpoint state", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-integration-"));
+  const args = {
+    assignmentId: "dashboard-assignment",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Publish dashboard progress evidence",
+    guidelines: ["Perform only the supplied read-only status step"],
+    steps: [{ id: "inspect", instruction: "List the workspace root", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const issue = makeIssue(793, taskBody("dashboard-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line => {
+        if (!line.includes('"type":"dashboard_snapshot"')) return false;
+        try {
+          const snapshot = JSON.parse(line);
+          return snapshot.assignments?.some((assignment: any) =>
+            assignment.assignmentId === "dashboard-assignment" &&
+            assignment.state === "agent-succeeded-awaiting-review"
+          );
+        } catch { return false; }
+      }),
+      "completed assignment dashboard snapshot",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const snapshotLine = stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).at(-1);
+    assert.ok(snapshotLine);
+    const snapshot = JSON.parse(snapshotLine) as {
+      workspaceRoot: string; maxSlots: number; occupiedSlots: number;
+      assignments: Array<{ assignmentId: string; checkpoint: number; totalSteps: number; slotHeld: boolean }>
+    };
+    assert.equal(snapshot.workspaceRoot, await realpath(workspace));
+    assert.equal(snapshot.maxSlots, 3);
+    assert.ok(snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= 3);
+    const assignment = snapshot.assignments.find(item => item.assignmentId === "dashboard-assignment");
+    assert.ok(assignment);
+    assert.equal(assignment.checkpoint, 1);
+    assert.equal(assignment.totalSteps, 1);
+    assert.equal(assignment.slotHeld, false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
