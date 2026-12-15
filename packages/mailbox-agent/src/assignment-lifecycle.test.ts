@@ -449,3 +449,10 @@ test("durable assignment identity rejects stale task IDs, assignment IDs, worksp
   assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, expectedWorkspaceRoot: "C:\\Other" }), /identity.*changed/);
   assert.throws(() => assertAssignmentEnvelopeIdentity(bound, { ...expected, envelopeRevision: 4 }), /identity.*changed/);
 });
+
+test("missing durable state cannot be reinitialized after assignment progress markers", () => {
+  assert.throws(
+    () => assertAssignmentCanInitialize(false, false, [], true),
+    /refusing to reinitialize/
+  );
+});
