@@ -50,3 +50,29 @@ export function validateGitPushRemote(remote: string): void {
 export function gitDiffArguments(path: string): string[] {
   return ["--literal-pathspecs", "diff", "--no-ext-diff", "--", path];
 }
+
+
+export type GitFailureClassification = "not-a-repository" | "unavailable";
+
+/**
+ * Classify a failed Git inspection without hiding genuine repository failures.
+ * Git for Windows may omit stderr from execFile's error message for exit 128;
+ * in that case the caller supplies whether Git metadata exists in this path's
+ * ancestor chain. Explicit non-repository diagnostics take precedence.
+ */
+export function classifyGitFailure(input: {
+  message: string;
+  exitCode?: string | number;
+  hasGitMetadata?: boolean;
+  gitEnvironmentOverride?: boolean;
+}): GitFailureClassification {
+  if (/not a git repository|outside a work tree|outside a working tree|must be run in a work tree/i.test(input.message)) {
+    return "not-a-repository";
+  }
+  if (String(input.exitCode ?? "") === "128" &&
+      input.hasGitMetadata === false &&
+      input.gitEnvironmentOverride !== true) {
+    return "not-a-repository";
+  }
+  return "unavailable";
+}
