@@ -1392,6 +1392,51 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
 
 
 
+test("Arvelo M0/A0 gate rejection before assignment start is reported as an expected rejection", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-arvelo-preflight-rejection-"));
+  execFileSync("git", ["init"], { cwd: workspace, windowsHide: true });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/ketoecrafts/Arvelo-testing.git"], { cwd: workspace, windowsHide: true });
+  const canonicalRoot = await realpath(workspace);
+  const taskId = "arvelo-preflight-rejection-task";
+  const issue = makeIssue(1013, taskBody(taskId, "assignment.execute", {
+    assignmentId: "arvelo-preflight-rejection",
+    assignmentRevision: 1,
+    expectedWorkspaceRoot: canonicalRoot,
+    objective: "Verify an unaccepted Arvelo workspace is rejected before assignment start.",
+    guidelines: ["Do not execute any operation before M0/A0 acceptance."],
+    steps: [{ id: "must-not-run", instruction: "This operation must never run.", operation: "workspace.create", args: { path: "must-not-run.txt", content: "blocked" } }]
+  }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, {
+      BRIDGE_ARVELO_GATE_REQUIRED: "1",
+      BRIDGE_ARVELO_GATE_ACCEPTED: "0",
+      BRIDGE_ARVELO_GATE_WORKSPACE_ROOT: canonicalRoot
+    });
+    await waitFor(
+      () => commentBodies(harness, issue.number).some(body => body.includes(`<!-- bridge-result:${taskId} -->`)),
+      "Arvelo M0/A0 expected rejection result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, issue.number).find(body => body.includes(`<!-- bridge-result:${taskId} -->`))!;
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, false);
+    assert.equal(result.outcome, "expected-rejection");
+    assert.equal(result.executionState, "expected-rejection");
+    assert.equal(result.phase, "arvelo-m0-a0-preflight");
+    assert.match(result.error, /M0\/A0 execution gate blocked/);
+    assert.equal(commentBodies(harness, issue.number).some(body => body.includes(`bridge-started:${taskId}`)), false);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-run.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("accepted Arvelo M0/A0 gate fails closed if Git repository identity disappears", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-arvelo-missing-git-"));
   const canonicalRoot = await realpath(workspace);
