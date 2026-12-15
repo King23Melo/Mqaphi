@@ -18,6 +18,7 @@ export function normalizeGitRemote(value: string): string {
 export function arveloGateRejection(input: {
   origin: string;
   accepted: boolean;
+  required?: boolean;
   acceptedWorkspaceRoot?: string;
   actualWorkspaceRoot: string;
   platform?: string;
@@ -25,6 +26,9 @@ export function arveloGateRejection(input: {
   const origin = normalizeGitRemote(input.origin);
   if (origin === ARVELO_PRODUCTION_REMOTE) {
     return "M0/A0 execution gate blocked: production repository melusin90-pixel/Arvelo is prohibited. Use ketoecrafts/Arvelo-testing.";
+  }
+  if (input.required && origin !== ARVELO_TESTING_REMOTE) {
+    return "M0/A0 execution gate blocked: the origin changed after M0 evidence was recorded. Re-run M0 and obtain A0 acceptance.";
   }
   if (origin !== ARVELO_TESTING_REMOTE) return undefined;
   if (!input.accepted || !input.acceptedWorkspaceRoot) {
