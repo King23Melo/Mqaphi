@@ -1524,7 +1524,7 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     assert.ok(mailbox.assignments.some(item => item.assignmentId === "held-assignment" && item.state === "paused-at-checkpoint" && item.slotHeld));
 
     await waitFor(
-      () => stdout.split(/\\r?\\n/).some(line => {
+      () => stdout.split(/\r?\n/).some(line => {
         if (!line.includes('"type":"dashboard_snapshot"')) return false;
         try {
           const snapshot = JSON.parse(line);
