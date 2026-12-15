@@ -7,7 +7,7 @@ import { mkdtemp, rm, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment } from "./assignment-lifecycle.js";
+import { assignmentPlanFingerprint, countOccupiedSlots, makeDurableAssignment, transitionAssignment } from "./assignment-lifecycle.js";
 
 const repo = "King23Melo/chatgpt-vscode-bridge";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
