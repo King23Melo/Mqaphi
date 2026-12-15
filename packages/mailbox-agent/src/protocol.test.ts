@@ -129,6 +129,7 @@ test("assignment preflight rejects unsafe paths and invalid operation arguments 
   const base = { objective: "Reject unsafe late steps", guidelines: ["Preflight all steps."] };
   const invalidCases = [
     { operation: "workspace.read", args: { path: "../outside.txt" }, expected: /Path traversal/ },
+    { operation: "workspace.list", args: { directory: "../outside" }, expected: /Path traversal/ },
     { operation: "workspace.validate", args: { script: "deploy && whoami" }, expected: /safe npm script name/ },
     { operation: "git.create_branch", args: { name: "-unsafe" }, expected: /Invalid branch name/ },
     { operation: "git.commit", args: { paths: [".env"], message: "Commit secret" }, expected: /Protected or sensitive/ }
