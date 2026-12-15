@@ -40,7 +40,6 @@ const pollMs = process.env.BRIDGE_TEST_MODE === "1"
 const maxResultChars = 48_000;
 const pendingApprovals = new ApprovalRegistry();
 const processed = new Set<number>();
-let etag: string | undefined;
 let stopping = false;
 
 if (!workspace || !token) {
@@ -1213,14 +1212,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
 async function poll() {
   const issues: any[] = [];
   for (let page = 1; page <= 100; page++) {
-    const headers: Record<string, string> = {};
-    if (page === 1 && etag) headers["If-None-Match"] = etag;
-    const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {
-      headers: apiHeaders(headers), signal: AbortSignal.timeout(20_000)
-    });
-    if (page === 1 && response.status === 304) return;
-    if (!response.ok) throw new Error(`Mailbox poll failed on page ${page}: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
-    if (page === 1) etag = response.headers.get("etag") ?? undefined;
+    const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {\n      headers: apiHeaders(), signal: AbortSignal.timeout(20_000)\n    });\n    if (!response.ok) throw new Error(`Mailbox poll failed on page ${page}: HTTP ${response.status} ${(await response.text()).slice(0, 500)}`);
     const batch = await response.json() as any[];
     issues.push(...batch);
     if (batch.length < 100) break;
@@ -1329,11 +1321,11 @@ async function poll() {
           !issue.labels?.some((label: any) => (typeof label === "string" ? label : label.name) === "bridge-blocked")) {
         await updateLabels(issue, "blocked");
       }
-      etag = undefined;
+
       continue;
     }
     if (activeTasks.size >= maxConcurrentTasks) {
-      etag = undefined;
+
       continue;
     }
     if (!isAuthorizedActor(issue.user?.login, allowedActor)) {
@@ -1342,7 +1334,7 @@ async function poll() {
       continue;
     }
     const releaseAssignment = isAssignment ? assignmentSlots.acquire() : undefined;
-    if (isAssignment && !releaseAssignment) { etag = undefined; continue; }
+    if (isAssignment && !releaseAssignment) continue;
     processed.add(issue.number);
     if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
     const taskPromise = processIssue(issue).finally(async () => {
@@ -1357,7 +1349,7 @@ async function poll() {
           assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
         }
       } else { assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number); }
-      etag = undefined;
+
     });
     activeTasks.set(issue.number, taskPromise);
   }
