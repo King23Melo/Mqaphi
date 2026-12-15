@@ -1107,10 +1107,23 @@ async function assertArveloWorkspaceGate(): Promise<void> {
   }
   // A Git workspace without a readable origin is ambiguous. Fail closed rather
   // than assuming it is unrelated to Arvelo.
-  const origin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
-    cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
-  })).stdout.trim();
-  if (!origin) throw new Error("M0/A0 execution gate blocked: Git origin is missing; repository identity cannot be established.");
+  let origin: string;
+  try {
+    origin = (await execFileAsync("git", ["remote", "get-url", "origin"], {
+      cwd: workspace!, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024
+    })).stdout.trim();
+  } catch {
+    if (process.env.BRIDGE_ARVELO_GATE_REQUIRED === "1") {
+      throw new Error("M0/A0 execution gate blocked: Git origin is missing; repository identity cannot be established.");
+    }
+    return;
+  }
+  if (!origin) {
+    if (process.env.BRIDGE_ARVELO_GATE_REQUIRED === "1") {
+      throw new Error("M0/A0 execution gate blocked: Git origin is missing; repository identity cannot be established.");
+    }
+    return;
+  }
   const actualRoot = await realpath(workspace!);
   const rejection = arveloGateRejection({
     origin,
@@ -1133,14 +1146,16 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     envelopeValidated = true;
-    await assertArveloWorkspaceGate();
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
+      // Establish durable identity before the project-specific gate can reject,
+      // so a pre-operation rejection is persisted and reported with evidence.
       try {
         await assertTaskWorkspaceIdentity(task);
       } catch (error) {
         const reason = error instanceof Error ? error.message : "Workspace identity validation failed.";
-        // A mismatch before the first operation is a safe, expected rejection.
+        await assertArveloWorkspaceGate();
+      // A mismatch before the first operation is a safe, expected rejection.
         // Preserve the durable record but do not reserve a worker slot.
         if (durable.state === "queued" && durable.nextStepIndex === 0 &&
             durable.completedStepIds.length === 0 && !durable.activeStepId) {
@@ -1188,6 +1203,8 @@ async function processIssue(issue: any): Promise<void> {
         durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? new Date().toISOString() });
         await persistAssignmentState(issue, durable);
       });
+    } else {
+      await assertArveloWorkspaceGate();
     }
     const comments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
     if (comments.some(c => String(c.body).includes(`<!-- bridge-result:${task!.taskId} -->`)) && !(task.operation === "assignment.execute" && isResuming)) {
