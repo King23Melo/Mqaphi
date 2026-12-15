@@ -1275,8 +1275,8 @@ async function processIssue(issue: any): Promise<void> {
     }
     const workspacePreflightRejection = durable?.error?.startsWith("Pre-execution workspace identity rejection:") === true;
     const arveloGatePreflightRejection =
-      durable?.error?.startsWith("M0/A0 execution gate blocked:") === true &&
-      durable.nextStepIndex === 0 && durable.completedStepIds.length === 0 && !durable.slotHeld;
+      message.startsWith("M0/A0 execution gate blocked:") &&
+      (!durable || (durable.nextStepIndex === 0 && durable.completedStepIds.length === 0 && !durable.slotHeld));
     const expectedRejection = !envelopeValidated || workspacePreflightRejection || arveloGatePreflightRejection;
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
