@@ -51,6 +51,17 @@ test("accept is restricted to agent success and records authorized decision", ()
   assert.throws(() => applyLeadEngineerCommand(record("A"), { action: "accept", assignmentId: "A" }, "King23Melo"), /Only agent-succeeded/);
 });
 
+test("pre-execution workspace rejection does not consume an execution slot", () => {
+  const rejected = transitionAssignment(record("PRECHECK"), {
+    state: "failed-awaiting-resolution",
+    slotHeld: false,
+    error: "Pre-execution workspace identity rejection: Workspace identity mismatch."
+  });
+  assert.equal(rejected.state, "failed-awaiting-resolution");
+  assert.equal(rejected.slotHeld, false);
+  assert.equal(countOccupiedSlots([rejected]), 0);
+});
+
 test("failed assignments retain a slot until explicit Lead Engineer resolution", () => {
   const failed = transitionAssignment(record("A"), { state: "failed-awaiting-resolution" });
   assert.equal(countOccupiedSlots([failed]), 1);
