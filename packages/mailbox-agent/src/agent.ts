@@ -668,7 +668,7 @@ async function captureAssignmentGitEvidence(): Promise<{
       runGit(["diff", "--name-only", "-z", "HEAD", "--"]),
       runGit(["ls-files", "--others", "--exclude-standard", "-z"])
     ]);
-    const changedFiles = [...new Set([...tracked, ...untracked].split("\0").filter(Boolean))]
+    const changedFiles = [...new Set([...tracked.split("\0"), ...untracked.split("\0")].filter(Boolean))]
       .filter(file => {
         try { assertSafeRelativePath(file); return true; } catch { return false; }
       })
