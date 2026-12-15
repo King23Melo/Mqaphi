@@ -18,5 +18,10 @@
     "@types/node": "26.6.12",
     "tsx": "4.20.6",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.13"
+    }
   }
 }
