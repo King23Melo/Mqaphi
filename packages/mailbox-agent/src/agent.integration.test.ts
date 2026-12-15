@@ -1105,3 +1105,5 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+// Temporary CI trigger; validation branch only.
