@@ -1419,7 +1419,7 @@ test("restart reconciles a verified completion report before treating the assign
     status: "completed",
     taskId: task.taskId,
     assignmentId: args.assignmentId,
-    workspaceRoot: workspace,
+    workspaceRoot: await realpath(workspace),
     assignmentRevision: 1,
     operation: "assignment.execute",
     checkpoint: 1,
