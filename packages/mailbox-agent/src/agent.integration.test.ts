@@ -448,11 +448,24 @@ test("actual process restart converts persisted running work to held failure wit
     assert.equal(latest.slotHeld, true);
     assert.equal(latest.nextStepIndex, 0);
     assert.deepEqual(latest.completedStepIds, []);
-    await new Promise(resolve => setTimeout(resolve, 150));
+    // Durable state is persisted before the dashboard snapshot and terminal
+    // result publication. Wait for the externally observable result rather
+    // than relying on a fixed sleep that can race on slower CI workers.
+    await waitFor(
+      () => commentBodies(harness, 702).some(body => body.includes("<!-- bridge-result:restart-task -->")),
+      "held-failure result publication",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
     const bodies = commentBodies(harness, 702);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-started:restart-task -->")), false);
-    assert.equal(bodies.some(body => body.includes("<!-- bridge-result:restart-task -->")), true,
-      "recovered interrupted assignments must publish their held-failure evidence");
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:restart-task:inspect -->")), false);
+    const resultBody = bodies.find(body => body.includes("<!-- bridge-result:restart-task -->"));
+    assert.ok(resultBody, "recovered interrupted assignments must publish their held-failure evidence");
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("-->") + 3).trim());
+    assert.equal(result.ok, false);
+    assert.equal(result.executionState, "failed-awaiting-resolution");
+    assert.equal(result.checkpoint, 0);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
