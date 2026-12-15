@@ -33,7 +33,7 @@ Interactive approval remains required for backup restoration, destructive/data-l
 No unrestricted shell, file deletion, force push, merge, secret-file access or production deployment tools are exposed. Concurrent assignments share one workspace and one Git working tree. Read-only operations may overlap; validation, writes and Git mutations use a global exclusive lock. Assignments do not receive isolated worktrees.
 
 ## Install and start
-1. Install the final validated Mqaphi Windows VSIX after the consolidated engineering and qualification cycle.
+1. Install the final validated Mqaphi 0.11.3 Windows VSIX after the consolidated engineering and qualification cycle.
 2. Open the project workspace Mqaphi should work in (Arvelo is the planned deployment workspace).
 3. Run **Mqaphi: Connect GitHub Mailbox** once and enter a fine-grained token restricted to the mailbox repository, with Issues read/write and Metadata read-only.
 4. The token is stored in VS Code SecretStorage. Connecting starts Mqaphi automatically.
@@ -61,4 +61,4 @@ The build compiles the mailbox agent and bundles it inside the VSIX. Internal pa
 - No paid hosting or public inbound network listener is required.
 
 ## Arvelo deployment boundary
-Mqaphi is intended to work on the Arvelo project after the next consolidated installation. Open the intended Arvelo workspace in VS Code and configure the exact Account B testing origin before task-scoped pushes are used. Mqaphi and ChatGPT will continue development and qualification while Mqaphi works on Arvelo. Do not share production credentials or access data outside the selected workspace.
+Mqaphi is intended to work on the Arvelo project after the 0.11.3 qualification and installation. Open the intended Arvelo workspace in VS Code and configure the exact Account B testing origin before task-scoped pushes are used. Mqaphi and ChatGPT will continue development and qualification while Mqaphi works on Arvelo. Do not share production credentials or access data outside the selected workspace.

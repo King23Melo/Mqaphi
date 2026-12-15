@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { readdir, realpath, stat, statfs } from "node:fs/promises";
+import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
@@ -96,17 +96,33 @@ function apiHeaders(extra: Record<string, string> = {}) {
 }
 
 async function github<T>(route: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(API + route, {
-    ...init,
-    headers: apiHeaders((init.headers ?? {}) as Record<string, string>),
-    signal: AbortSignal.timeout(20_000)
-  });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`GitHub API ${response.status}: ${body.slice(0, 1200)}`);
+  const method = (init.method ?? "GET").toUpperCase();
+  const retryableStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(API + route, {
+        ...init,
+        headers: apiHeaders((init.headers ?? {}) as Record<string, string>),
+        signal: AbortSignal.timeout(20_000)
+      });
+      if (!response.ok) {
+        const body = await response.text();
+        const error = new Error(`GitHub API ${response.status}: ${body.slice(0, 1200)}`);
+        // Only replay safe reads here. Comment POSTs use marker reconciliation;
+        // label PATCHes are reconciled from durable state on the next poll.
+        if (method !== "GET" || !retryableStatus(response.status) || attempt === 2) throw error;
+      } else {
+        if (response.status === 204) return undefined as T;
+        return await response.json() as T;
+      }
+    } catch (error) {
+      const transientNetwork = error instanceof Error &&
+        /fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|aborted/i.test(error.message);
+      if (method !== "GET" || !transientNetwork || attempt === 2) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
   }
-  if (response.status === 204) return undefined as T;
-  return await response.json() as T;
+  throw new Error("GitHub API read failed after bounded retries.");
 }
 
 async function ensureLabel(name: string, color: string) {
@@ -120,10 +136,7 @@ async function ensureLabel(name: string, color: string) {
 async function postComment(number: number, marker: string, payload: unknown) {
   const json = JSON.stringify(payload);
   const safe = json.length > maxResultChars ? JSON.stringify({ truncated: true, preview: json.slice(0, maxResultChars - 200), note: "Result exceeded the mailbox comment limit. Request a smaller range." }) : json;
-  await github(`/repos/${repo}/issues/${number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: `<!-- ${marker} -->\nMqaphi result:\n\n${safe}` })
-  });
+  await postIssueComment(number, marker, `<!-- ${marker} -->\nMqaphi result:\n\n${safe}`);
 }
 
 async function updateLabels(issue: any, state: "complete" | "failed" | "running" | "review" | "blocked" | "invalidated" | "rejected" | "queued") {
@@ -149,6 +162,47 @@ async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   // Never reconstruct from a silently truncated history: the newest durable
   // checkpoint or Lead Engineer command may be beyond the fetched range.
   throw new Error(`Issue #${issueNumber} exceeds the 10,000-comment recovery limit; refusing to use potentially stale assignment state.`);
+}
+
+async function postIssueComment(issueNumber: number, marker: string, commentBody: string): Promise<void> {
+  const endpoint = `/repos/${repo}/issues/${issueNumber}/comments`;
+  const retryable = (error: unknown): boolean =>
+    error instanceof Error && /GitHub API (?:408|429|5\d\d)|fetch failed|timed out|timeout|ECONN|EAI_AGAIN|ENOTFOUND|socket|network|rate limit|aborted/i.test(error.message);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await github(endpoint, { method: "POST", body: JSON.stringify({ body: commentBody }) });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!retryable(error)) throw error;
+      let comments: any[];
+      try {
+        comments = await fetchAllIssueComments(issueNumber);
+      } catch (reconcileError) {
+        throw new Error(
+          `Comment write failed and its outcome could not be reconciled safely (marker ${marker}): ${reconcileError instanceof Error ? reconcileError.message : "comment history unavailable"}`,
+          { cause: error }
+        );
+      }
+      const matching = comments.find(comment =>
+        isAuthorizedActor(comment.user?.login, allowedActor) &&
+        String(comment.body ?? "") === commentBody
+      );
+      if (matching) return;
+      // Durable assignment state intentionally reuses one marker across
+      // revisions. Earlier revisions are not conflicts; only an exact body
+      // match proves that this particular revision was persisted.
+      if (marker !== STATE_MARKER && comments.some(comment =>
+        isAuthorizedActor(comment.user?.login, allowedActor) &&
+        String(comment.body ?? "").includes(`<!-- ${marker} -->`)
+      )) {
+        throw new Error(`Comment marker conflict for ${marker}; refusing to create a duplicate or overwrite existing evidence.`);
+      }
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("GitHub comment write failed after bounded retries.");
 }
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
@@ -177,10 +231,7 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
   // The revisioned issue comment is the durable source of truth. Do not expose
   // the new revision through the in-memory cache until GitHub confirms the write.
-  await github(`/repos/${repo}/issues/${issue.number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}` })
-  });
+  await postIssueComment(issue.number, STATE_MARKER, `<!-- ${STATE_MARKER} -->\n${JSON.stringify(record)}`);
   stateCache.set(record.assignmentId, record);
   const label = record.state === "running" ? "running" :
     record.state === "failed-awaiting-resolution" ? "failed" :
@@ -205,7 +256,7 @@ async function assertTaskWorkspaceIdentity(task: ReturnType<typeof parseTask>): 
 async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTask>): Promise<DurableAssignment> {
   // Serialize identity/fingerprint checks with execution checkpoints and Lead Engineer decisions.
   return await withMutationLock(async () => {
-  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const assignmentId = String(task.args.assignmentId);
   const dependsOn = Array.isArray(task.args.dependsOn) ? task.args.dependsOn as string[] : [];
   const planSha256 = assignmentPlanFingerprint(task);
   let record = await readAssignmentState(issue.number, task);
@@ -377,13 +428,69 @@ async function approval(issueNumber: number, taskId: string, action: string, det
 }
 
 async function runGitResult(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
-  return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+  try {
+    const { stdout, stderr } = await execFileAsync("git", args, { cwd: workspace, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    return { stdout: stdout.slice(0, maxResultChars), stderr: stderr.slice(0, 10_000) };
+  } catch (error) {
+    const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer; code?: string | number };
+    const stderr = Buffer.isBuffer(failure.stderr) ? failure.stderr.toString("utf8") : String(failure.stderr ?? "");
+    const detail = stderr.trim() || failure.message || "Git command failed.";
+    throw new Error(`Git command failed (exit ${String(failure.code ?? "unknown")}): ${detail.slice(0, 1000)}`, { cause: error });
+  }
 }
 
 async function runGit(args: string[], timeout = 30_000): Promise<string> {
   const result = await runGitResult(args, timeout);
-  return (result.stdout + (result.stderr ? "\n" + result.stderr : "")).slice(0, maxResultChars);
+  return result.stdout.slice(0, maxResultChars);
+}
+
+async function hasGitMetadataInAncestorChain(): Promise<boolean> {
+  let current = path.resolve(workspace!);
+  while (true) {
+    try {
+      await lstat(path.join(current, ".git"));
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Missing metadata is normal; permission or I/O errors are ambiguous and
+      // must fail closed as unavailable rather than being called non-repository.
+      if (code !== "ENOENT" && code !== "ENOTDIR") return true;
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+  }
+}
+
+async function classifyGitInspectionError(error: unknown): Promise<"not-a-repository" | "unavailable"> {
+  const failure = error as Error & { code?: string | number; stderr?: string | Buffer; stdout?: string | Buffer; cause?: unknown };
+  const cause = failure.cause as { code?: string | number; stderr?: string | Buffer; stdout?: string | Buffer } | undefined;
+  const stderr = Buffer.isBuffer(cause?.stderr ?? failure.stderr)
+    ? (cause?.stderr ?? failure.stderr as Buffer).toString("utf8")
+    : String(cause?.stderr ?? failure.stderr ?? "");
+  const stdout = Buffer.isBuffer(cause?.stdout ?? failure.stdout)
+    ? (cause?.stdout ?? failure.stdout as Buffer).toString("utf8")
+    : String(cause?.stdout ?? failure.stdout ?? "");
+  const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
+  const code = cause?.code ?? failure.code;
+  const hasEnvironmentOverride = Boolean(process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR);
+  const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
+  return classifyGitFailure({
+    message,
+    ...(code !== undefined ? { exitCode: code } : {}),
+    ...(hasMetadata !== undefined ? { hasGitMetadata: hasMetadata } : {}),
+    gitEnvironmentOverride: hasEnvironmentOverride
+  });
+}
+
+async function inspectGitStatus(): Promise<{ available: true; status: string } | { available: false; reason: "not-a-repository" | "unavailable"; error: string }> {
+  try {
+    return { available: true, status: await runGit(["status", "--short", "--branch"]) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Git status could not be inspected.";
+    const reason = await classifyGitInspectionError(error);
+    return { available: false, reason, error: message.slice(0, 1000) };
+  }
 }
 
 type GitPushTarget = { branch: string; remote: string; commitSha: string };
@@ -424,8 +531,10 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
   switch (task.operation) {
     case "workspace.status": {
       const workspacePath = await realpath(workspace!);
-      const status = await runGit(["status", "--short", "--branch"]);
-      return { workspacePath, status };
+      const git = await inspectGitStatus();
+      return git.available
+        ? { schemaVersion: 1, workspacePath, gitAvailable: true, status: git.status }
+        : { schemaVersion: 1, workspacePath, gitAvailable: false, reason: git.reason, error: git.error };
     }
     case "workspace.backups": {
       return await listWorkspaceBackups(workspace!);
@@ -439,16 +548,19 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const readinessIssues: string[] = [];
       const [git, nodeModules, disk, manifest] = await Promise.all([
         (async () => {
+          const status = await inspectGitStatus();
+          if (!status.available) {
+            readinessIssues.push("Git repository status could not be inspected.");
+            return status;
+          }
           try {
-            const [branch, commitSha, status] = await Promise.all([
-              runGit(["branch", "--show-current"]),
-              runGit(["rev-parse", "HEAD"]),
-              runGit(["status", "--short", "--branch"])
-            ]);
-            return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status };
+            const branch = await runGit(["branch", "--show-current"]);
+            const commitSha = await runGit(["rev-parse", "HEAD"]);
+            return { available: true, branch: branch.trim(), commitSha: commitSha.trim(), status: status.status };
           } catch (error) {
             readinessIssues.push("Git repository status could not be inspected.");
-            return { available: false, error: error instanceof Error ? error.message.slice(0, 500) : "Git inspection failed." };
+            const message = error instanceof Error ? error.message : "Git inspection failed.";
+            return { available: false, reason: await classifyGitInspectionError(error), error: message.slice(0, 1000) };
           }
         })(),
         stat(path.join(workspace!, "node_modules")).then(info => info.isDirectory()).catch(() => false),
@@ -498,14 +610,47 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
       const requested = typeof a.directory === "string" ? a.directory : ".";
       if (requested !== ".") assertSafeRelativePath(requested);
       const canonicalRoot = await realpath(workspace!);
-      const absolute = await realpath(path.resolve(canonicalRoot, requested));
+      const candidate = path.resolve(canonicalRoot, requested);
+      const lexicalRelative = path.relative(canonicalRoot, candidate);
+      if ((lexicalRelative && (lexicalRelative === ".." || lexicalRelative.startsWith(`..${path.sep}`))) ||
+          path.isAbsolute(lexicalRelative)) {
+        throw new Error("Directory escapes the workspace.");
+      }
+      let absolute: string;
+      try {
+        absolute = await realpath(candidate);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          throw new Error("Directory does not exist or is not a directory.");
+        }
+        throw error;
+      }
       const relative = path.relative(canonicalRoot, absolute);
-      if ((relative && relative.startsWith("..")) || path.isAbsolute(relative) || !(await stat(absolute)).isDirectory()) throw new Error("Directory escapes the workspace or is not a directory.");
+      if ((relative && (relative === ".." || relative.startsWith(`..${path.sep}`))) ||
+          path.isAbsolute(relative)) {
+        throw new Error("Directory escapes the workspace through a symbolic link.");
+      }
       if (relative) assertSafeRelativePath(relative);
+      let info;
+      try {
+        info = await stat(absolute);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          throw new Error("Directory does not exist or is not a directory.");
+        }
+        throw error;
+      }
+      if (!info.isDirectory()) throw new Error("Requested workspace path is not a directory.");
       const entries = await readdir(absolute, { withFileTypes: true });
       const blocked = new Set([".git", "node_modules", "dist", "out", "coverage", ".next", ".ssh", ".aws", ".azure", ".config", "secrets", "credentials"]);
-      return { directory: requested, entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name.toLowerCase()))
-        .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" })) };
+      return {
+        directory: requested,
+        canonicalDirectory: absolute,
+        entries: entries.filter(e => !e.name.startsWith(".") && !blocked.has(e.name.toLowerCase()))
+          .map(e => ({ name: e.name, type: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" }))
+      };
     }
     case "workspace.read": {
       if (typeof a.path !== "string") throw new Error("path is required.");
@@ -673,7 +818,7 @@ async function assertAssignmentEnvelopeUnchanged(issue: any, task: ReturnType<ty
 }
 
 async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeof parseTask>): Promise<void> {
-  const assignmentId = String(task.args.assignmentId ?? task.taskId);
+  const assignmentId = String(task.args.assignmentId);
   if (pendingInvalidations.has(assignmentId)) {
     throw new Error("A prerequisite rejection is being persisted; dependent execution is held at a safe step boundary.");
   }
@@ -691,11 +836,21 @@ async function assertAssignmentNotInvalidated(issue: any, task: ReturnType<typeo
 async function captureAssignmentGitEvidence(): Promise<{
   capturedAt: string;
   available: boolean;
+  reason?: "not-a-repository" | "unavailable";
   branch?: string;
   commitSha?: string;
   changedFiles?: string[];
   error?: string;
 }> {
+  const status = await inspectGitStatus();
+  if (!status.available) {
+    return {
+      capturedAt: new Date().toISOString(),
+      available: false,
+      reason: status.reason,
+      error: status.error
+    };
+  }
   try {
     const [branch, commitSha, tracked, untracked] = await Promise.all([
       runGit(["branch", "--show-current"]),
@@ -720,6 +875,7 @@ async function captureAssignmentGitEvidence(): Promise<{
     return {
       capturedAt: new Date().toISOString(),
       available: false,
+      reason: await classifyGitInspectionError(error),
       error: error instanceof Error ? error.message.slice(0, 500) : "Git evidence could not be collected."
     };
   }
@@ -740,8 +896,19 @@ async function getAssignmentBaselineGitEvidence(
     if (payloadStart < 0) throw new Error("Persisted pre-assignment workspace inventory is malformed; refusing to replace the baseline.");
     try {
       const parsed = JSON.parse(body.slice(payloadStart + "Mqaphi result:".length).trim()) as Awaited<ReturnType<typeof captureAssignmentGitEvidence>>;
-      if (typeof parsed.capturedAt !== "string" || typeof parsed.available !== "boolean") {
+      if (typeof parsed.capturedAt !== "string" || typeof parsed.available !== "boolean" ||
+          (parsed.reason !== undefined && parsed.reason !== "not-a-repository" && parsed.reason !== "unavailable") ||
+          (parsed.error !== undefined && typeof parsed.error !== "string")) {
         throw new Error("Pre-assignment inventory schema is invalid.");
+      }
+      // Older 0.11.3 baselines did not persist a classification reason. Normalize
+      // them in memory using the current classifier without rewriting historical evidence.
+      if (!parsed.available && parsed.reason === undefined) {
+        const legacyError = parsed.error ?? "Persisted Git evidence was unavailable.";
+        const exitCode = legacyError.match(/Git command failed \(exit ([^)]+)\)/i)?.[1];
+        const failure = new Error(legacyError) as Error & { code?: string };
+        if (exitCode) failure.code = exitCode;
+        parsed.reason = await classifyGitInspectionError(failure);
       }
       return parsed;
     } catch (error) {
@@ -766,7 +933,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const workspacePath = await assertTaskWorkspaceIdentity(task);
   const gitEvidenceBefore = await getAssignmentBaselineGitEvidence(issue, task);
   await postComment(issue.number, `bridge-assignment-started:${task.taskId}`, {
-    status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+    status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
     gitEvidenceBefore,
     assignmentRevision: task.args.assignmentRevision, checkpoint: startIndex, executionState: "running",
     objective, guidelines, totalSteps: steps.length,
@@ -782,7 +949,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       const verifiedWorkspace = await assertTaskWorkspaceIdentity(task);
       await assertAssignmentNotInvalidated(issue, task);
       await postComment(issue.number, `bridge-step-started:${task.taskId}:${step.id}`, {
-        status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+        status: "started", taskId: task.taskId, assignmentId: String(task.args.assignmentId),
         workspaceRoot: verifiedWorkspace, assignmentRevision: task.args.assignmentRevision, checkpoint: index,
         executionState: "running", step: index + 1, totalSteps: steps.length,
         instruction: step.instruction, operation: step.operation
@@ -858,7 +1025,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       completed.push({ id: step.id, operation: step.operation, result });
       try {
         await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-          ok: true, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+          ok: true, taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
         assignmentRevision: task.args.assignmentRevision, checkpoint: index + 1, executionState: "step-completed",
         step: index + 1, totalSteps: steps.length, operation: step.operation, result
         });
@@ -883,7 +1050,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         }
       });
       await postComment(issue.number, `bridge-step-result:${task.taskId}:${step.id}`, {
-        ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId), workspaceRoot: workspacePath,
+        ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId), workspaceRoot: workspacePath,
         assignmentRevision: task.args.assignmentRevision, checkpoint: index, executionState: "step-failed",
         step: index + 1, totalSteps: steps.length, operation: step.operation, error: failureMessage
       });
@@ -922,7 +1089,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         : []
     };
     const report = {
-      status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+      status: "completed", taskId: task.taskId, assignmentId: String(task.args.assignmentId),
       workspaceRoot: await assertTaskWorkspaceIdentity(task), assignmentRevision: task.args.assignmentRevision,
       operation: "assignment.execute", checkpoint: durable.nextStepIndex, executionState: "agent-succeeded-awaiting-review",
       evidenceVersion: 1, planSha256: durable.planSha256,
@@ -1013,7 +1180,7 @@ async function processIssue(issue: any): Promise<void> {
         const priorComments = await github<any[]>(`/repos/${repo}/issues/${issue.number}/comments`);
         if (!priorComments.some(comment => String(comment.body).includes(`<!-- bridge-result:${task!.taskId} -->`))) {
           await postComment(issue.number, `bridge-result:${task.taskId}`, {
-            ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId ?? task.taskId),
+            ok: false, taskId: task.taskId, assignmentId: String(task.args.assignmentId),
             durableAssignmentId: durable.assignmentId, durableTaskId: durable.taskId,
             workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
             expectedWorkspaceRoot: task.args.expectedWorkspaceRoot,
@@ -1089,7 +1256,7 @@ async function processIssue(issue: any): Promise<void> {
         // as the durable terminal transition. A rejection cannot land between
         // state persistence and a stale success result comment.
         await postComment(issue.number, `bridge-result:${task!.taskId}`, {
-          ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId ?? task!.taskId),
+          ok: !assignmentFailed, taskId: task!.taskId, assignmentId: String(task!.args.assignmentId),
           workspaceRoot: (result as { workspaceRoot?: string }).workspaceRoot ?? await assertTaskWorkspaceIdentity(task!), assignmentRevision: task!.args.assignmentRevision,
           executionState: durable!.state, checkpoint: durable!.nextStepIndex, operation: task!.operation, result
         });
@@ -1120,8 +1287,8 @@ async function processIssue(issue: any): Promise<void> {
     const expectedRejection = !envelopeValidated;
     try {
       await postComment(issue.number, `bridge-result:${task?.taskId ?? issue.number}`, {
-        ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId ?? task.taskId) : undefined,
-        workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
+        ok: false, taskId: task?.taskId, assignmentId: task?.operation === "assignment.execute" ? String(task.args.assignmentId) : undefined,
+        workspaceRoot: !expectedRejection && workspace ? await realpath(workspace).catch(() => workspace) : undefined,
         expectedWorkspaceRoot: task?.operation === "assignment.execute" ? task.args.expectedWorkspaceRoot : undefined,
         assignmentRevision: task?.operation === "assignment.execute" ? task.args.assignmentRevision : undefined,
         executionState: durable?.state ?? (expectedRejection ? "expected-rejection" : "rejected-before-execution"), checkpoint: durable?.nextStepIndex ?? 0,
@@ -1145,7 +1312,7 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
   await postComment(issue.number, `bridge-result:${task.taskId}`, {
     ok: false,
     taskId: task.taskId,
-    assignmentId: String(task.args.assignmentId ?? task.taskId),
+    assignmentId: String(task.args.assignmentId),
     durableAssignmentId: record.assignmentId,
     durableTaskId: record.taskId,
     workspaceRoot: workspace ? await realpath(workspace).catch(() => workspace) : undefined,
@@ -1337,8 +1504,8 @@ async function poll() {
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId))) {
-      const assignmentId = String(parseTask(issue.body).args.assignmentId ?? parseTask(issue.body).taskId);
+    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId))) {
+      const assignmentId = String(parseTask(issue.body).args.assignmentId);
       const record = currentRecords.find(item => item.assignmentId === assignmentId);
       if (record?.state === "queued" && record.dependsOn.length > 0 &&
           !issue.labels?.some((label: any) => (typeof label === "string" ? label : label.name) === "bridge-blocked")) {

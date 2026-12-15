@@ -21,12 +21,14 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
       - name: Build VSIX
         run: npm run package --workspace=the-bridge-vscode
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mqaphi-vscode-0.11.2
+          name: mqaphi-vscode-0.11.3
           path: packages/vscode-extension/*.vsix
           if-no-files-found: error
           retention-days: 14

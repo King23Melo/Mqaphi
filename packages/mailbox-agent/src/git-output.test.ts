@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote } from "./git-output.js";
+import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 
 const nul = String.fromCharCode(0);
 const newline = String.fromCharCode(10);
@@ -63,4 +63,25 @@ test("Git push remotes must be network URLs without embedded credentials", () =>
   assert.throws(() => validateGitPushRemote("https://token@github.com/owner/repo.git"), /embedded credentials/);
   assert.throws(() => validateGitPushRemote("https://github.com/owner/repo.git?token=secret"), /query tokens/);
   assert.throws(() => validateGitPushRemote("ext::sh-c-command"), /HTTPS\/SSH/);
+});
+
+
+test("classifies explicit non-repository diagnostics consistently across Git exit codes", () => {
+  assert.equal(classifyGitFailure({ message: "fatal: not a git repository (or any of the parent directories): .git", exitCode: 128 }), "not-a-repository");
+  assert.equal(classifyGitFailure({ message: "fatal: not a git repository (or any of the parent directories): .git", exitCode: 128, hasGitMetadata: true }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "warning: Not a git repository. Use --no-index to compare two paths outside a working tree", exitCode: 129 }), "not-a-repository");
+  assert.equal(classifyGitFailure({ message: "fatal: this operation must be run in a work tree", exitCode: 128 }), "not-a-repository");
+});
+
+test("classifies Windows generic exit-128 failures using Git metadata presence", () => {
+  assert.equal(classifyGitFailure({ message: "Command failed: git status --short --branch", exitCode: 128, hasGitMetadata: false }), "not-a-repository");
+  assert.equal(classifyGitFailure({ message: "Command failed: git status --short --branch", exitCode: 128, hasGitMetadata: true }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "Command failed: git status --short --branch", exitCode: 128, hasGitMetadata: false, gitEnvironmentOverride: true }), "unavailable");
+});
+
+test("does not misclassify genuine Git execution and repository failures", () => {
+  assert.equal(classifyGitFailure({ message: "fatal: loose object is corrupt", exitCode: 128, hasGitMetadata: true }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "fatal: bad config value", exitCode: 128, hasGitMetadata: false }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "spawn git ENOENT", exitCode: "ENOENT", hasGitMetadata: false }), "unavailable");
+  assert.equal(classifyGitFailure({ message: "fatal: bad config value", exitCode: 128, hasGitMetadata: false, gitEnvironmentOverride: true }), "unavailable");
 });

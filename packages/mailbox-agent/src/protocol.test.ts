@@ -6,6 +6,7 @@ const envelope = (task: Record<string, unknown>) => {
   const normalized = { ...task };
   if (task.operation === "assignment.execute") {
     const args = { ...(task.args as Record<string, unknown>) };
+    if (!Object.prototype.hasOwnProperty.call(args, "assignmentId")) args.assignmentId = `test-${String(task.taskId)}`;
     args.expectedWorkspaceRoot ??= process.cwd();
     args.assignmentRevision ??= 1;
     normalized.args = args;
@@ -28,6 +29,29 @@ test("accepts an explicit guided assignment with ordered atomic steps", () => {
     ]
   };
   assert.equal(parseTask(envelope({ schemaVersion: 1, taskId: "assignment-001", operation: "assignment.execute", args })).operation, "assignment.execute");
+});
+
+test("rejects assignments with missing, null, empty, or malformed assignment identifiers", () => {
+  const base = {
+    objective: "Validate mandatory assignment identity",
+    guidelines: ["Reject invalid identity before execution."],
+    steps: [{ id: "must-not-run", instruction: "Read workspace status.", operation: "workspace.status", args: {} }]
+  };
+  const marker = "<!-- the-bridge-task:v1 -->\n";
+  const raw = (args: Record<string, unknown>) => marker + JSON.stringify({
+    schemaVersion: 1, taskId: "invalid-assignment-id", operation: "assignment.execute", args: {
+      ...base, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 1, ...args
+    }
+  });
+  assert.throws(() => parseTask(marker + JSON.stringify({
+    schemaVersion: 1, taskId: "missing-assignment-id", operation: "assignment.execute", args: {
+      ...base, expectedWorkspaceRoot: process.cwd(), assignmentRevision: 1
+    }
+  })), /Assignment ID is required/);
+  for (const assignmentId of [null, "", "has spaces", "x".repeat(81), "../escape", 42]) {
+    assert.throws(() => parseTask(raw({ assignmentId })), /Assignment ID is required/);
+  }
+  assert.equal(parseTask(raw({ assignmentId: "valid.ID-123" })).args.assignmentId, "valid.ID-123");
 });
 
 test("rejects assignments without explicit steps or with nested assignments", () => {
@@ -129,6 +153,7 @@ test("assignment preflight rejects unsafe paths and invalid operation arguments 
   const base = { objective: "Reject unsafe late steps", guidelines: ["Preflight all steps."] };
   const invalidCases = [
     { operation: "workspace.read", args: { path: "../outside.txt" }, expected: /Path traversal/ },
+    { operation: "workspace.list", args: { directory: "../outside" }, expected: /Path traversal/ },
     { operation: "workspace.validate", args: { script: "deploy && whoami" }, expected: /safe npm script name/ },
     { operation: "git.create_branch", args: { name: "-unsafe" }, expected: /Invalid branch name/ },
     { operation: "git.commit", args: { paths: [".env"], message: "Commit secret" }, expected: /Protected or sensitive/ }
@@ -241,4 +266,38 @@ test("checkpoint pause directive is rejected outside test mode and must precede 
     if (prior === undefined) delete process.env.BRIDGE_TEST_MODE;
     else process.env.BRIDGE_TEST_MODE = prior;
   }
+});
+
+
+test("rejects malformed task JSON with a controlled parser diagnostic", () => {
+  const malformed = [
+    "This is not JSON.",
+    "{ \"schemaVersion\": 1, \"taskId\": \"bad-json\", \"operation\": \"workspace.status\", \"args\": {}, }",
+    "{ \"schemaVersion\": 1, \"taskId\": \"bad-json\", \"operation\": \"workspace.status\", \"args\": { \"directory\": \"unterminated }"
+  ];
+  for (const json of malformed) {
+    assert.throws(
+      () => parseTask("<!-- the-bridge-task:v1 -->\n" + json),
+      /Task envelope contains invalid JSON/
+    );
+  }
+});
+
+test("accepts escaped quoted directory names in assignment instructions", () => {
+  const body = envelope({
+    schemaVersion: 1,
+    taskId: "quoted-instruction",
+    operation: "assignment.execute",
+    args: {
+      objective: "Validate a quoted path safely",
+      guidelines: ["Read-only validation only."],
+      steps: [{
+        id: "quoted-list",
+        instruction: 'Call workspace.list with directory "." exactly once.',
+        operation: "workspace.list",
+        args: { directory: "." }
+      }]
+    }
+  });
+  assert.equal(parseTask(body).taskId, "quoted-instruction");
 });

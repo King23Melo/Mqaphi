@@ -19,4 +19,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
       - run: npm run validate

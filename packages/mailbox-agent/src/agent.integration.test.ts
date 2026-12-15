@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, realpath } from "node:fs/promises";
+import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,9 @@ class AgentHarness {
   readonly requests: string[] = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
+  private readonly stateWriteSkips = new Map<number, number>();
+  private readonly ambiguousStateWrites = new Map<number, number>();
+  private readonly failedCommentReads = new Map<number, number>();
   private readonly failedLabelWrites = new Map<number, number>();
   private pauseRule: { issueNumber: number; marker: string; wait: Promise<void>; release: () => void } | undefined;
   private pauseReached = false;
@@ -70,6 +73,19 @@ class AgentHarness {
 
   failNextDurableStateWrites(issueNumber: number, count = 1): void {
     this.failedStateWrites.set(issueNumber, count);
+  }
+
+  failDurableStateWriteAfter(issueNumber: number, successfulWritesBeforeFailure: number): void {
+    this.stateWriteSkips.set(issueNumber, successfulWritesBeforeFailure);
+    this.failedStateWrites.set(issueNumber, 1);
+  }
+
+  failNextCommentReads(issueNumber: number, count = 1): void {
+    this.failedCommentReads.set(issueNumber, count);
+  }
+
+  failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
+    this.ambiguousStateWrites.set(issueNumber, count);
   }
 
   failNextLabelWrites(issueNumber: number, count = 1): void {
@@ -125,7 +141,15 @@ class AgentHarness {
     if (commentsMatch) {
       const number = Number(commentsMatch[1]);
       const list = this.comments.get(number) ?? [];
-      if (request.method === "GET") { json(response, 200, list); return; }
+      if (request.method === "GET") {
+        const failures = this.failedCommentReads.get(number) ?? 0;
+        if (failures > 0) {
+          this.failedCommentReads.set(number, failures - 1);
+          json(response, 503, { message: "simulated transient issue-comment read failure" });
+          return;
+        }
+        json(response, 200, list); return;
+      }
       if (request.method === "POST") {
         const body = await readBody(request);
         const commentBody = String(body.body ?? "");
@@ -136,16 +160,29 @@ class AgentHarness {
           if (this.pauseRule === pause) this.pauseRule = undefined;
         }
         if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
-          const failures = this.failedStateWrites.get(number) ?? 0;
-          if (failures > 0) {
-            this.failedStateWrites.set(number, failures - 1);
-            json(response, 503, { message: "simulated transient durable-state persistence failure" });
-            return;
+          const skips = this.stateWriteSkips.get(number) ?? 0;
+          if (skips > 0) {
+            this.stateWriteSkips.set(number, skips - 1);
+          } else {
+            const failures = this.failedStateWrites.get(number) ?? 0;
+            if (failures > 0) {
+              this.failedStateWrites.set(number, failures - 1);
+              json(response, 503, { message: "simulated transient durable-state persistence failure" });
+              return;
+            }
           }
         }
         const comment = { id: this.nextCommentId++, user: { login: "King23Melo" }, body: commentBody };
         list.push(comment);
         this.comments.set(number, list);
+        if (commentBody.includes("<!-- bridge-assignment-state:v1 -->")) {
+          const ambiguous = this.ambiguousStateWrites.get(number) ?? 0;
+          if (ambiguous > 0) {
+            this.ambiguousStateWrites.set(number, ambiguous - 1);
+            json(response, 503, { message: "simulated response loss after durable state comment was stored" });
+            return;
+          }
+        }
         json(response, 201, comment); return;
       }
     }
@@ -480,7 +517,7 @@ test("test-only checkpoint pause survives process restart and resumes only after
       .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
     latest = states[states.length - 1];
-    assert.equal(latest.state, "agent-succeeded-awaiting-review");
+    assert.equal(latest.state, "agent-succeeded-awaiting-review", JSON.stringify(latest));
     assert.equal(latest.nextStepIndex, 2);
     assert.deepEqual(latest.completedStepIds, ["create-fixture", "read-fixture"]);
   } finally {
@@ -1137,6 +1174,47 @@ test("mailbox diagnostics inventory paginates beyond the first 100 issues", asyn
   }
 });
 
+test("missing assignment identity is rejected before slot allocation or workspace execution", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-missing-identity-"));
+  const invalid = makeIssue(793, taskBody("missing-identity-task", "assignment.execute", {
+    objective: "This assignment must be rejected",
+    guidelines: ["Do not execute any step."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    steps: [{ id: "must-not-run", instruction: "Create a canary file.", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "executed" } }]
+  }));
+  const valid = makeIssue(794, taskBody("valid-after-invalid-identity", "assignment.execute", {
+    assignmentId: "valid-after-invalid-identity", objective: "Prove invalid identity did not consume a slot",
+    guidelines: ["Read-only status check only."], expectedWorkspaceRoot: workspace, assignmentRevision: 1,
+    steps: [{ id: "status", instruction: "Check workspace status.", operation: "workspace.status", args: {} }]
+  }));
+  const harness = new AgentHarness([invalid, valid]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(() => commentBodies(harness, 793).some(body => body.includes("<!-- bridge-result:793 -->")) &&
+      commentBodies(harness, 794).some(body => body.includes("<!-- bridge-result:valid-after-invalid-identity -->")),
+      "invalid identity rejection and subsequent valid assignment completion", 10_000, () => harness.diagnostics(child!));
+    const rejected = commentBodies(harness, 793).find(body => body.includes("<!-- bridge-result:793 -->")) ?? "";
+    const payload = rejected.slice(rejected.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim();
+    const result = JSON.parse(payload) as { ok: boolean; outcome?: string; phase?: string; checkpoint?: number };
+    assert.equal(result.ok, false);
+    assert.equal(result.outcome, "expected-rejection");
+    assert.equal(result.phase, "envelope-validation");
+    assert.equal(result.checkpoint, 0);
+    assert.equal(commentBodies(harness, 793).some(body => body.includes("bridge-assignment-state:v1") || body.includes("bridge-step-started:")), false);
+    assert.equal(commentBodies(harness, 793).some(body => body.includes("bridge-started:missing-identity-task")), false);
+    await assert.rejects(() => realpath(path.join(workspace, "must-not-exist.txt")));
+    const validResult = commentBodies(harness, 794).find(body => body.includes("<!-- bridge-result:valid-after-invalid-identity -->")) ?? "";
+    assert.match(validResult, /"ok":true/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("expected envelope rejection is reported separately from execution failure", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-rejection-integration-"));
   const issue = makeIssue(795, taskBody("expected-rejection-task", "assignment.execute", { assignmentId: "expected-rejection-assignment", assignmentRevision: 1, expectedWorkspaceRoot: workspace, objective: "Reject an unsupported operation before execution", guidelines: ["Do not execute unsupported operations"], steps: [{ id: "invalid-step", instruction: "This operation must be rejected during envelope validation.", operation: "workspace.shell", args: { command: "must-not-run" } }] }));
@@ -1361,6 +1439,388 @@ test("dashboard snapshot preserves canonical workspace identity and exposes comp
     assert.equal(assignment.checkpoint, 1);
     assert.equal(assignment.totalSteps, 1);
     assert.equal(assignment.slotHeld, false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace.status reports a non-Git workspace without failing the read-only operation", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-status-nongit-"));
+  const issue = makeIssue(1101, taskBody("status-nongit", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1101).some(body => body.includes("<!-- bridge-result:status-nongit -->")),
+      "non-Git workspace status result",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1101).find(body => body.includes("<!-- bridge-result:status-nongit -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(result.result.gitAvailable, false);
+    assert.equal(result.result.reason, "not-a-repository");
+    assert.equal(result.result.workspacePath, await realpath(workspace));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+
+
+
+
+test("a present but broken Git metadata marker remains unavailable, not not-a-repository", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-broken-git-metadata-"));
+  await writeFile(path.join(workspace, ".git"), "gitdir: ./.mqaphi-missing-gitdir");
+  const issue = makeIssue(1103, taskBody("broken-git-metadata", "workspace.status", {}));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1103).some(body => body.includes("<!-- bridge-result:broken-git-metadata -->")),
+      "broken Git metadata classification",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    const body = commentBodies(harness, 1103).find(item => item.includes("<!-- bridge-result:broken-git-metadata -->")) ?? "";
+    const result = JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(result.result.gitAvailable, false);
+    assert.equal(result.result.reason, "unavailable");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("legacy persisted Git evidence receives a normalized reason without rewriting its original comment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-legacy-git-evidence-"));
+  const taskId = "legacy-git-evidence-task";
+  const assignmentId = "legacy-git-evidence-assignment";
+  const legacyBaseline = {
+    capturedAt: "2026-12-15T15:32:18.137Z",
+    available: false,
+    error: "Git command failed (exit 128): Command failed: git status --short --branch"
+  };
+  const originalBody = `<!-- bridge-assignment-inventory-before:${taskId} -->\nMqaphi result:\n\n${JSON.stringify(legacyBaseline)}`;
+  const seeded = new Map<number, MockComment[]>([[1104, [{ id: 0, user: { login: "King23Melo" }, body: originalBody }]]]);
+  const args = {
+    assignmentId,
+    objective: "Normalize a legacy non-Git evidence baseline without changing its historical record.",
+    guidelines: ["Read-only status check only."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "status", instruction: "Check Git status.", operation: "workspace.status", args: {} }]
+  };
+  const issue = makeIssue(1104, taskBody(taskId, "assignment.execute", args));
+  const harness = new AgentHarness([issue], seeded);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1104).some(body => body.includes(`<!-- bridge-assignment-report:${taskId} -->`)),
+      "legacy Git evidence normalization",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const reportBody = commentBodies(harness, 1104).find(body => body.includes(`<!-- bridge-assignment-report:${taskId} -->`)) ?? "";
+    const report = JSON.parse(reportBody.slice(reportBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.before.reason, "not-a-repository");
+    assert.equal(report.gitEvidence.after.reason, "not-a-repository");
+    const persisted = commentBodies(harness, 1104).find(body => body.includes(`<!-- bridge-assignment-inventory-before:${taskId} -->`)) ?? "";
+    assert.equal(persisted, originalBody);
+    assert.equal(JSON.parse(persisted.slice(persisted.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim()).reason, undefined);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("non-Git classification is consistent across status, diagnostics and assignment evidence", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-nongit-consistency-"));
+  const args = {
+    assignmentId: "nongit-classification-consistency",
+    objective: "Verify all Git evidence paths classify an ordinary non-Git workspace consistently.",
+    guidelines: ["Read-only checks only.", "Do not create or modify workspace files."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [
+      { id: "status", instruction: "Inspect Git status.", operation: "workspace.status", args: {} },
+      { id: "diagnostics", instruction: "Inspect workspace diagnostics.", operation: "workspace.diagnostics", args: {} }
+    ]
+  };
+  const issue = makeIssue(1102, taskBody("nongit-classification-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1102).some(body => body.includes("<!-- bridge-assignment-report:nongit-classification-task -->")),
+      "non-Git classification assignment report",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 1102);
+    const readResult = (marker: string) => {
+      const body = bodies.find(item => item.includes(marker));
+      assert.ok(body, `Missing result marker ${marker}`);
+      return JSON.parse(body.slice(body.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    };
+    const status = readResult("<!-- bridge-step-result:nongit-classification-task:status -->");
+    const diagnostics = readResult("<!-- bridge-step-result:nongit-classification-task:diagnostics -->");
+    const report = readResult("<!-- bridge-assignment-report:nongit-classification-task -->");
+    assert.equal(status.ok, true);
+    assert.equal(status.result.gitAvailable, false);
+    assert.equal(status.result.reason, "not-a-repository");
+    assert.equal(diagnostics.ok, true);
+    assert.equal(diagnostics.result.git.available, false);
+    assert.equal(diagnostics.result.git.reason, "not-a-repository");
+    assert.equal(report.status, "completed");
+    assert.equal(report.gitEvidence.before.available, false);
+    assert.equal(report.gitEvidence.before.reason, "not-a-repository");
+    assert.equal(report.gitEvidence.after.available, false);
+    assert.equal(report.gitEvidence.after.reason, "not-a-repository");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("transient durable comment write failure is reconciled and retried without failing the assignment", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-retry-"));
+  const args = {
+    assignmentId: "comment-retry-assignment",
+    objective: "Verify transient durable state persistence recovery",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1104, taskBody("comment-retry", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failNextDurableStateWrites(1104, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1104).some(body => body.includes("<!-- bridge-result:comment-retry -->")),
+      "assignment completion after transient durable comment failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1104).find(body => body.includes("<!-- bridge-result:comment-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(harness.remainingStateWriteFailures, 0);
+    const durable = commentBodies(harness, 1104).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    assert.ok(durable.length >= 2, "initial state and completed checkpoint should both be persisted");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("workspace.list rejects missing directories without reporting a GitHub publication error", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-missing-"));
+  const issue = makeIssue(1105, taskBody("list-missing", "workspace.list", { directory: "does-not-exist" }));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1105).some(body => body.includes("<!-- bridge-result:list-missing -->")),
+      "missing directory result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1105).find(body => body.includes("<!-- bridge-result:list-missing -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, false);
+    assert.match(result.error, /does not exist or is not a directory/);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("transient GitHub issue-comment read failure is retried before assignment execution", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-read-retry-"));
+  const args = {
+    assignmentId: "comment-read-retry-assignment",
+    objective: "Verify safe retry of transient GitHub comment reads",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1106, taskBody("comment-read-retry", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failNextCommentReads(1106, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1106).some(body => body.includes("<!-- bridge-result:comment-read-retry -->")),
+      "assignment completion after transient comment read failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1106).find(body => body.includes("<!-- bridge-result:comment-read-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    assert.equal(harness.requests.filter(request => request.includes("/issues/1106/comments") && request.startsWith("GET ")).length >= 2, true);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace.list rejects a symbolic link that resolves outside the assigned workspace", async t => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-symlink-root-"));
+  const outside = await mkdtemp(path.join(os.tmpdir(), "mqaphi-list-symlink-outside-"));
+  try {
+    try {
+      await symlink(outside, path.join(workspace, "escape"), process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      t.skip(`Directory symlinks are unavailable in this environment: ${error instanceof Error ? error.message : "unknown error"}`);
+      return;
+    }
+    const issue = makeIssue(1107, taskBody("list-symlink", "workspace.list", { directory: "escape" }));
+    const harness = new AgentHarness([issue]);
+    let child: ChildProcess | undefined;
+    try {
+      await harness.start();
+      child = harness.spawnAgent(workspace);
+      await waitFor(
+        () => commentBodies(harness, 1107).some(body => body.includes("<!-- bridge-result:list-symlink -->")),
+        "symlink escape rejection result",
+        10_000,
+        () => harness.diagnostics(child!)
+      );
+      const resultBody = commentBodies(harness, 1107).find(body => body.includes("<!-- bridge-result:list-symlink -->")) ?? "";
+      const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+      assert.equal(result.ok, false);
+      assert.match(result.error, /escapes the workspace through a symbolic link/);
+    } finally {
+      if (child) await stopAgent(child);
+      await harness.close();
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+
+test("ambiguous durable comment write is reconciled without duplicate checkpoint records", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-comment-ambiguous-"));
+  const args = {
+    assignmentId: "comment-ambiguous-assignment",
+    objective: "Verify reconciliation when GitHub stores a comment but returns a transient error",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1108, taskBody("comment-ambiguous", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failAfterNextDurableStateWrite(1108, 1);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1108).some(body => body.includes("<!-- bridge-result:comment-ambiguous -->")),
+      "assignment completion after ambiguous durable comment response",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1108).find(body => body.includes("<!-- bridge-result:comment-ambiguous -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const durable = commentBodies(harness, 1108).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
+    assert.equal(new Set(revisions).size, revisions.length, "no duplicate durable revisions should be created");
+    assert.ok(durable.length >= 2);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("transient later checkpoint write is retried despite earlier durable revisions sharing the marker", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-later-checkpoint-retry-"));
+  const args = {
+    assignmentId: "later-checkpoint-retry",
+    objective: "Verify a later durable checkpoint retries after earlier revisions already exist",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const issue = makeIssue(1109, taskBody("later-checkpoint-retry", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failDurableStateWriteAfter(1109, 2);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => commentBodies(harness, 1109).some(body => body.includes("<!-- bridge-result:later-checkpoint-retry -->")),
+      "assignment completion after transient later checkpoint write",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1109).find(body => body.includes("<!-- bridge-result:later-checkpoint-retry -->")) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const durable = commentBodies(harness, 1109).filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"));
+    const revisions = durable.map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()).revision);
+    assert.ok(revisions.includes(3), "the checkpoint revision should be persisted");
+    assert.ok(revisions.includes(4), "the terminal success revision should be persisted");
+    assert.equal(new Set(revisions).size, revisions.length);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
