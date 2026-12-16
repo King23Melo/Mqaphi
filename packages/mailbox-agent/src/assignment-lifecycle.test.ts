@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { migrateLegacyDurableAssignment, startAssignmentStep, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds: declaredStepIds.length ? declaredStepIds : ["placeholder"] });
 
@@ -520,9 +520,7 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
   const running = checkpointAssignmentStep(
     startAssignmentStep(transitionAssignment(record("PAUSE", [], ["step-one", "step-two"]), { state: "running", slotHeld: true }), "step-one"), "step-one", 1
   );
-  const paused = transitionAssignment(running, {
-    state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: 1
-  });
+  const paused = pauseAssignmentAtCheckpoint(running, 1);
   assert.equal(validateDurableAssignment(JSON.parse(JSON.stringify(paused))).state, "paused-at-checkpoint");
   assert.equal(countOccupiedSlots([paused]), 1);
   assert.throws(() => applyLeadEngineerCommand(paused, { action: "accept", assignmentId: "PAUSE" }, "King23Melo"));
@@ -628,4 +626,58 @@ test("queued assignments cannot jump directly to agent success, Lead Engineer ac
       /Illegal assignment lifecycle transition/
     );
   }
+});
+
+
+test("generic lifecycle transitions cannot mutate immutable identity, plan, or checkpoint fields", () => {
+  const running = transitionAssignment(record("IMMUTABLE", [], ["inspect", "write"]), {
+    state: "running", slotHeld: true
+  });
+  const protectedPatches: Array<Record<string, unknown>> = [
+    { schemaVersion: 1 },
+    { assignmentId: "other-assignment" },
+    { issueNumber: 9999 },
+    { taskId: "other-task" },
+    { dependsOn: ["other-dependency"] },
+    { declaredStepIds: ["write", "inspect"] },
+    { declaredStepIdsSha256: "b".repeat(64) },
+    { planSha256: "c".repeat(64) },
+    { expectedWorkspaceRoot: "/other/workspace" },
+    { envelopeRevision: 99 },
+    { completedStepIds: ["inspect"] },
+    { nextStepIndex: 1 },
+    { activeStepId: "inspect" },
+    { failedStepId: "inspect" },
+    { pausedAtCheckpoint: 1 },
+    { legacyUnverifiedCheckpoint: { completedStepIds: [], nextStepIndex: 0 } }
+  ];
+  for (const patch of protectedPatches) {
+    assert.throws(
+      () => transitionAssignment(running, patch as never),
+      /Only lifecycle metadata may be changed/
+    );
+  }
+  assert.equal(running.assignmentId, "IMMUTABLE");
+  assert.equal(running.issueNumber, "IMMUTABLE".charCodeAt(0));
+  assert.equal(running.taskId, "task-IMMUTABLE");
+  assert.deepEqual(running.dependsOn, []);
+  assert.deepEqual(running.declaredStepIds, ["inspect", "write"]);
+  assert.equal(running.planSha256, "a".repeat(64));
+  assert.equal(running.expectedWorkspaceRoot, undefined);
+  assert.equal(running.envelopeRevision, undefined);
+  assert.equal(running.nextStepIndex, 0);
+  assert.equal(running.pausedAtCheckpoint, undefined);
+});
+
+test("checkpoint pause helper accepts only the current durable prefix with no active step", () => {
+  const running = transitionAssignment(record("PAUSE-BOUNDARY", [], ["one", "two"]), {
+    state: "running", slotHeld: true
+  });
+  assert.throws(() => pauseAssignmentAtCheckpoint(running, 1), /current durable checkpoint/);
+  const first = checkpointAssignmentStep(startAssignmentStep(running, "one"), "one", 1);
+  const paused = pauseAssignmentAtCheckpoint(first, 1);
+  assert.equal(paused.state, "paused-at-checkpoint");
+  assert.equal(paused.pausedAtCheckpoint, 1);
+  assert.equal(paused.nextStepIndex, 1);
+  assert.throws(() => pauseAssignmentAtCheckpoint(startAssignmentStep(first, "two"), 1), /current durable checkpoint/);
 });
