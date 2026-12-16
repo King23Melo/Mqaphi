@@ -334,6 +334,9 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
   if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (record.legacyUnverifiedCheckpoint) {
+    throw new Error("Legacy assignment progress has no verifiable original step plan; resumption is prohibited. Cancel this record and create a new assignment.");
+  }
   return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
