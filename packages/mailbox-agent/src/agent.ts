@@ -1760,6 +1760,18 @@ async function poll() {
       console.error(`Could not report held assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
     }
   }
+  // Reconcile in-memory slot leases only from successfully reconstructed,
+  // validated durable records. A worker finalizer that could not read its
+  // authoritative state deliberately leaves its lease held; this poll is the
+  // recovery path once GitHub state becomes readable again.
+  for (const record of currentRecords) {
+    if (activeTasks.has(record.issueNumber) || record.slotHeld === true) continue;
+    const release = assignmentReleases.get(record.issueNumber);
+    if (release) {
+      release();
+      assignmentReleases.delete(record.issueNumber);
+    }
+  }
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
   const eligible = new Set<string>();
@@ -1818,12 +1830,24 @@ async function poll() {
     const taskPromise = processIssue(issue).finally(async () => {
       const parsed = (() => { try { return parseTask(issue.body); } catch { return undefined; } })();
       if (parsed?.operation === "assignment.execute") {
-        const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
-        if (state?.state === "failed-awaiting-resolution" || state?.state === "invalidated-dependency-review") {
+        let state: DurableAssignment | undefined;
+        try {
+          state = await readAssignmentState(issue.number, parsed);
+        } catch (error) {
+          // Unknown/corrupt durable state is not evidence that the assignment
+          // released its slot. Retain the lease for the next authoritative poll.
+          console.error(`Could not reconcile final assignment state for issue #${issue.number}; retaining execution slot: ${error instanceof Error ? error.message : "unknown error"}`);
+          state = undefined;
+        }
+        if (state?.slotHeld === true ||
+            state?.state === "failed-awaiting-resolution" ||
+            state?.state === "invalidated-dependency-review") {
           // Keep the logical slot occupied across polls and process restarts.
-          // Keep the release callback so an authorized Lead Engineer resolution can free this slot.
-        } else {
-          assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
+          // An authorized Lead Engineer resolution or a later authoritative
+          // poll may release it.
+        } else if (state) {
+          assignmentReleases.get(issue.number)?.();
+          assignmentReleases.delete(issue.number);
         }
       } else { assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number); }
       // Keep the worker registered until terminal state reconciliation and slot
