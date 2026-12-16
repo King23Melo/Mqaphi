@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -1449,14 +1449,11 @@ async function processIssue(issue: any): Promise<void> {
         if (durable!.state === "running") {
           if (!assignmentFailed && durable!.nextStepIndex !== durable!.declaredStepIds.length) {
             assignmentFailed = true;
-            durable = transitionAssignment(durable!, {
-              state: "failed-awaiting-resolution", slotHeld: true,
-              error: "Assignment executor reported success without checkpointing the complete immutable step plan."
-            });
+            durable = failAssignment(durable!, "Assignment executor reported success without checkpointing the complete immutable step plan.");
+          } else if (assignmentFailed) {
+            durable = failAssignment(durable!, JSON.stringify(result).slice(0, 3000));
           } else {
-            durable = transitionAssignment(durable!, assignmentFailed
-              ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-              : { state: "agent-succeeded-awaiting-review", slotHeld: false });
+            durable = markAssignmentSucceeded(durable!);
           }
           await persistAssignmentState(issue, durable!);
         } else {
