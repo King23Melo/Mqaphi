@@ -1337,6 +1337,7 @@ test("durable accepted state retries lifecycle-label reconciliation after a tran
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
