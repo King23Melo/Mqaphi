@@ -278,6 +278,9 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   if (Object.keys(patch).some(field => !mutableFields.has(field))) {
     throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
+  if (patch.state !== undefined && !isAllowedAssignmentTransition(record.state, patch.state)) {
+    throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${patch.state}.`);
+  }
   const privilegedTargets = new Set<DurableAssignment["state"]>([
     "paused-at-checkpoint", "agent-succeeded-awaiting-review", "lead-engineer-accepted",
     "reopened-ready-to-resume", "invalidated-dependency-review", "cancelled"
