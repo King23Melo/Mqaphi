@@ -218,8 +218,8 @@ Windows has a documented handle-relative create/open candidate (`NtCreateFile`) 
 
 ### Matrix gaps that remain contract decisions
 
-- Freeze the Linux supported kernel/distribution/filesystem matrix and exact Landlock handled rights; runtime ABI query is mandatory. DNS/UDP and enforceable GitHub egress remain unresolved.
-- Freeze the Windows minimum supported build, supported filesystem list, effective AppContainer policy and the complete handle/share-mode transaction. No Windows minimum build is currently approved.
+- Freeze the Linux supported kernel/distribution/filesystem matrix and exact Landlock handled rights; runtime ABI query is mandatory. The mailbox source inventory and api.github.com:443 proxy policy are now specified in section 3.3.1, but Linux OS-level no-bypass enforcement and proxy implementation remain unproven. Direct DNS should be denied; if the final design requires direct DNS, its resolver and UDP/TCP policy must be explicitly qualified.
+- Freeze the Windows minimum supported build, supported filesystem list, effective AppContainer policy, Windows Filtering Platform or equivalent no-bypass egress enforcement, and the complete handle/share-mode transaction. No Windows minimum build is currently approved.
 - Neither platform has yet demonstrated parent-ancestry continuity against a competing process with sufficient namespace/ACL rights.
 - Neither platform has yet demonstrated target-name conditional identity for replace/restore.
 - Until these gaps are resolved and independently reviewed, the matrix is a research/prototype map, not a support declaration or mutation enablement decision.
@@ -247,11 +247,30 @@ Windows has a documented handle-relative create/open candidate (`NtCreateFile`) 
 - Run deterministic cases and repeated stress on Windows and Ubuntu.
 - Build and test the exact VSIX, then verify the installed runtime enforces the same boundary.
 
+## 6. Contract acceptance checklist
+
+The contract is **NOT ACCEPTED** until every item below has an explicit decision, supporting API evidence, and independent review. “Prototype candidate” is not a pass.
+
+- [ ] Threat model freezes adversaries and privilege assumptions, including same-user processes, administrators/root, pre-existing handles, VS Code and child/grandchild processes.
+- [ ] Workspace identity and assignment/checkpoint binding are normative, including root identity, volume/device identity, filesystem identity and re-open/restart behaviour.
+- [ ] Linux support matrix freezes minimum kernel/API capabilities, Landlock handled rights, openat2 requirements, filesystem exclusions and unsupported-kernel fail-closed behaviour.
+- [ ] Windows support matrix freezes minimum client build, supported filesystems, documented user-mode API/flag combinations, reparse-point policy and unsupported-case behaviour.
+- [ ] Parent-ancestry continuity is enforced for the entire transaction, including parent relocation after handle acquisition.
+- [ ] Exclusive create is separately proven with atomic no-replace semantics and parent-ancestry continuity.
+- [ ] Replace/restore have a proven target-name conditional commit or a reviewed OS-enforced exclusive-namespace lease; a post-commit identity check is not accepted as a substitute.
+- [ ] Cleanup is restricted to the exact operation-owned temporary object and cannot fall back to a pathname.
+- [ ] Descendant confinement is established before Node starts and proven for child/grandchild processes, with no unsandboxed fallback.
+- [ ] Mailbox egress is deny-by-default, limited to the reviewed GitHub API route set through an enforceable broker/proxy, and cannot be bypassed by direct sockets, DNS, redirects, environment variables or descendants.
+- [ ] Deterministic synchronization hooks and adversarial tests cover parent relocation, target substitution, competing create, reparse/symlink/hardlink, restore, cleanup, crash/restart, network bypass and outside sentinels.
+- [ ] Exact packaged VSIX payload and installed-runtime qualification are tied to the exact accepted source head.
+- [ ] The final operation matrix, unsupported combinations, failure semantics and audit evidence are independently reviewed and accepted.
+
+Any unchecked item blocks acceptance of #189. #171/#172 may continue API research and non-mutating prototype preparation only; mutation-capable implementation and qualification remain blocked. #169 remains HIGH / RELEASE BLOCKER.
 ## 6. Explicit non-claims
 
 This record does not close #169, approve #171/#172, establish a native implementation, or enable workspace mutation. Linux and Windows candidates remain subject to prototype evidence. The target-name compare-and-swap problem is an explicit unresolved design question, not an assumed property of directory handles.
 
-## 7. Primary references
+## 8. Primary references
 
 - Linux `openat2(2)`: https://man7.org/linux/man-pages/man2/openat2.2.html
 - Linux Landlock userspace API: https://docs.kernel.org/userspace-api/landlock.html
