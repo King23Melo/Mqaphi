@@ -224,6 +224,10 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
   if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
   if (command.action === "accept") {
     if (record.state !== "agent-succeeded-awaiting-review") throw new Error("Only agent-succeeded assignments can be accepted.");
+    if (record.nextStepIndex !== record.declaredStepIds.length ||
+        JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds)) {
+      throw new Error("Lead Engineer acceptance requires every declared assignment step to be durably checkpointed.");
+    }
     return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
   if (command.action === "reject") {
