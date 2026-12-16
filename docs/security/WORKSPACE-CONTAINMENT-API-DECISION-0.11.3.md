@@ -93,6 +93,21 @@ Primary references:
 - `FILE_RENAME_INFORMATION`: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 
 
+
+### 3.2.2 Parent-directory ancestry continuity
+
+The handle-relative APIs described above bind operations to a directory object, but a retained handle does not itself prove that the directory object remains a descendant of the selected workspace root until the mutation commits.
+
+- **Linux:** an `openat2` lookup with `RESOLVE_BENEATH` constrains resolution while the lookup occurs. Once a child directory FD has been obtained, a competing process with sufficient namespace permissions may attempt to rename that directory elsewhere before a later `openat`, `renameat2` or `unlinkat` operation uses the FD. The FD still identifies the same directory object; the lookup flag is not a documented reservation of its future ancestry. Landlock constrains the agent's own actions and descendants; it does not automatically constrain an unrelated competing process performing the rename.
+- **Windows:** `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` and a retained directory HANDLE bind the relative open to that directory object. The handle does not, by itself, reserve the directory's position beneath the selected workspace root. AppContainer constrains the agent token and descendants; it does not automatically prevent a separate process with sufficient ACL rights from relocating the directory object.
+
+**Required prototype result:** after resolving and retaining a child parent directory, a competing process must attempt to rename it outside the workspace root and replace the original path before the agent's mutation syscall. The operation must reject without mutating the relocated directory. The test must cover create, replace, restore and cleanup, with outside sentinels and exact object-identity evidence.
+
+A pre-operation ancestry walk or pathname recheck is not sufficient because it recreates the same check/use race. The implementation must prove an OS-enforced namespace exclusion mechanism or another native primitive that preserves ancestry for the full operation. If no such mechanism is available for a supported platform/filesystem, mutations through that directory remain fail-closed.
+
+This ancestry-continuity requirement is independent of the target-name conditional-replace problem in section 3.2.1. Both must be solved; solving only one does not close #169.
+
+
 ### 3.3 Process containment
 
 AppContainer is a process security boundary and must be qualified separately from the file operation primitive. Verify the effective token, package SID ACLs, capabilities, network restrictions, inherited child-process context and cleanup/rollback. AppContainer does not automatically prove that a pathname-based mutation is atomic relative to a concurrently modified directory namespace.
