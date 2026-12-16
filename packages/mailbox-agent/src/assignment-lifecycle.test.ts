@@ -539,6 +539,9 @@ test("immutable declared step plan rejects skipped, reordered, repeated, and dir
   assert.throws(() => checkpointAssignmentStep(inspected, "verify", 2), /exact next declared step/);
   assert.throws(() => transitionAssignment(inspected, { nextStepIndex: 2 } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { completedStepIds: ["inspect", "write"] } as never), /dedicated lifecycle operations/);
+  assert.throws(() => transitionAssignment(inspected, { activeStepId: "write" } as never), /dedicated lifecycle operations/);
+  assert.throws(() => transitionAssignment(inspected, { failedStepId: "write" } as never), /dedicated lifecycle operations/);
+  assert.throws(() => startAssignmentStep(inspected, "write"), /no other step in flight/);
   assert.throws(() => validateDurableAssignment({ ...inspected, completedStepIds: ["write"] }));
   assert.throws(() => validateDurableAssignment({ ...inspected, declaredStepIds: ["inspect", "verify", "write"] }));
 });
