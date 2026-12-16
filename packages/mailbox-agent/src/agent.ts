@@ -1231,8 +1231,11 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       failedStep = step.id;
       await withMutationLock(async () => {
         const latest = await readAssignmentState(issue.number, task);
-        if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
-        else {
+        if (latest) durable = latest;
+        if (durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
+            durable.state === "failed-awaiting-resolution") {
+          // A concurrent integrity failure, rejection, or prior failure is authoritative.
+        } else {
           durable = failAssignmentStep(durable, step.id, failureMessage!);
           await persistAssignmentState(issue, durable);
         }
