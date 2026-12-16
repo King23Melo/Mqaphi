@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
-import { parseTask, isAuthorizedActor } from "./protocol.js";
+import { parseTask, isAuthorizedActor, isMutatingOperation as isMutating } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
@@ -1322,11 +1322,6 @@ function testOnlyMutationCapabilityEnabled(): boolean {
   // integration harness. The packaged runtime is compiled to agent.js; even a
   // deliberately populated test environment cannot enable mutations there.
   return testMutationCapabilityEnabled(import.meta.url, process.env);
-}
-
-function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
-    operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
 }
 
 function requiresInteractiveScriptApproval(value: unknown): boolean {
