@@ -7,7 +7,7 @@ import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, validateDurableAssignment } from "./assignment-lifecycle.js";
+import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, checkpointAssignmentStep, validateDurableAssignment } from "./assignment-lifecycle.js";
 
 const repo = "King23Melo/chatgpt-vscode-bridge";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -333,7 +333,8 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
   const dependentIssue = makeIssue(704, taskBody(dependentTask.taskId, dependentTask.operation, dependentArgs));
   const rootBase = makeDurableAssignment({
     assignmentId: "root-assignment", issueNumber: 703, taskId: "root-task", dependsOn: [],
-    planSha256: assignmentPlanFingerprint(rootTask)
+    planSha256: assignmentPlanFingerprint(rootTask),
+    declaredStepIds: rootArgs.steps.map(step => step.id)
   });
   const rootSucceeded = persistedState(rootBase, "agent-succeeded-awaiting-review", { slotHeld: false });
   const rootAccepted = transitionAssignment(rootSucceeded, {
@@ -426,14 +427,14 @@ test("actual process restart converts persisted running work to held failure wit
     issueNumber: 702,
     taskId: "restart-task",
     dependsOn: [],
-    planSha256: assignmentPlanFingerprint(task)
+    planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id)
   });
   const interrupted = transitionAssignment(initial, {
     state: "running",
     slotHeld: true,
     startedAt: new Date().toISOString(),
-    activeStepId: "inspect",
-    nextStepIndex: 0
+    activeStepId: "inspect"
   });
   const seed: MockComment = {
     id: 900,
@@ -638,14 +639,15 @@ test("resuming a recovered assignment retries only the failed step and preserves
     issueNumber: 706,
     taskId: "resume-task",
     dependsOn: [],
-    planSha256: assignmentPlanFingerprint(task)
+    planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id)
   });
-  const failed = transitionAssignment(initial, {
+  const inProgress = transitionAssignment(initial, { state: "running", slotHeld: true, activeStepId: "already-completed" });
+  const checkpointed = checkpointAssignmentStep(inProgress, "already-completed", 1);
+  const failed = transitionAssignment(checkpointed, {
     state: "failed-awaiting-resolution",
     slotHeld: true,
     startedAt: new Date().toISOString(),
-    completedStepIds: ["already-completed"],
-    nextStepIndex: 1,
     failedStepId: "retry-after-restart",
     error: "Simulated interrupted step; workspace was inspected and is safe to retry."
   });
@@ -1041,6 +1043,7 @@ test("restart recovery refuses to resume when the active workspace differs from 
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: originalWorkspace,
     envelopeRevision: 2
   });
@@ -1294,6 +1297,7 @@ test("durable queued state removes stale lifecycle labels without scheduling unt
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
