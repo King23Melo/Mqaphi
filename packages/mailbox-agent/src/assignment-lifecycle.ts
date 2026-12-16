@@ -29,6 +29,8 @@ export interface DurableAssignment {
   envelopeRevision?: number;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
+  /** Evidence retained when a progressed schema-v1 record cannot prove its original plan. Never used for resume. */
+  legacyUnverifiedCheckpoint?: { completedStepIds: string[]; nextStepIndex: number; activeStepId?: string; failedStepId?: string };
 }
 export type LeadEngineerCommand =
   | { action: "accept"; assignmentId: string }
@@ -76,6 +78,14 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
       (record.lastDispatchedAt !== undefined && !validTimestamp(record.lastDispatchedAt)) ||
       (record.error !== undefined && typeof record.error !== "string") ||
+      (record.legacyUnverifiedCheckpoint !== undefined &&
+        (!record.legacyUnverifiedCheckpoint || typeof record.legacyUnverifiedCheckpoint !== "object" ||
+          !Array.isArray(record.legacyUnverifiedCheckpoint.completedStepIds) ||
+          !record.legacyUnverifiedCheckpoint.completedStepIds.every(validId) ||
+          !Number.isSafeInteger(record.legacyUnverifiedCheckpoint.nextStepIndex) ||
+          record.legacyUnverifiedCheckpoint.nextStepIndex < 0 ||
+          (record.legacyUnverifiedCheckpoint.activeStepId !== undefined && !validId(record.legacyUnverifiedCheckpoint.activeStepId)) ||
+          (record.legacyUnverifiedCheckpoint.failedStepId !== undefined && !validId(record.legacyUnverifiedCheckpoint.failedStepId)))) ||
       !validLeadEngineer ||
       (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) ||
       (record.expectedWorkspaceRoot !== undefined && (typeof record.expectedWorkspaceRoot !== "string" || !record.expectedWorkspaceRoot.trim())) ||
@@ -118,6 +128,49 @@ export function assertAssignmentEnvelopeIdentity(
       record.envelopeRevision !== expected.envelopeRevision) {
     throw new Error("Assignment identity, workspace binding, dependency metadata, or envelope revision changed; refusing to reuse its durable state.");
   }
+}
+
+/** Migrate schema-v1 state only when its checkpoint can be proven pristine.
+ * Progressed legacy state is preserved as evidence but made non-executable. */
+export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: string[]): DurableAssignment {
+  if (!value || typeof value !== "object" || (value as { schemaVersion?: unknown }).schemaVersion !== 1) {
+    throw new Error("Only schema-v1 durable assignments can be migrated.");
+  }
+  const legacy = value as Record<string, any>;
+  if (!Array.isArray(declaredStepIds) || declaredStepIds.length < 1 || declaredStepIds.length > 20 ||
+      !declaredStepIds.every(id => typeof id === "string" && /^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      new Set(declaredStepIds).size !== declaredStepIds.length) {
+    throw new Error("Cannot migrate legacy assignment without a validated immutable step plan.");
+  }
+  const completed = Array.isArray(legacy.completedStepIds) ? legacy.completedStepIds.filter((id: unknown): id is string => typeof id === "string") : [];
+  const nextIndex = Number.isSafeInteger(legacy.nextStepIndex) && legacy.nextStepIndex >= 0 ? legacy.nextStepIndex : 0;
+  const pristine = legacy.state === "queued" && nextIndex === 0 && completed.length === 0 &&
+    legacy.activeStepId === undefined && legacy.failedStepId === undefined && legacy.pausedAtCheckpoint === undefined;
+  const common = {
+    ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds],
+    revision: Number.isSafeInteger(legacy.revision) && legacy.revision > 0 ? legacy.revision + 1 : 1,
+    updatedAt: new Date().toISOString()
+  };
+  if (pristine) return validateDurableAssignment({ ...common, completedStepIds: [], nextStepIndex: 0 });
+  const wasCompleted = legacy.state === "agent-succeeded-awaiting-review" || legacy.state === "lead-engineer-accepted";
+  const wasCancelled = legacy.state === "cancelled";
+  return validateDurableAssignment({
+    ...common,
+    state: wasCompleted ? "invalidated-dependency-review" : wasCancelled ? "cancelled" : "failed-awaiting-resolution",
+    slotHeld: !wasCompleted && !wasCancelled,
+    completedStepIds: [],
+    nextStepIndex: 0,
+    activeStepId: undefined,
+    failedStepId: undefined,
+    pausedAtCheckpoint: undefined,
+    error: "Legacy schema-v1 assignment had progress but no immutable declared step plan. Automatic resume and acceptance are prohibited; inspect the preserved checkpoint evidence and create a new assignment if work must continue.",
+    legacyUnverifiedCheckpoint: {
+      completedStepIds: completed,
+      nextStepIndex: nextIndex,
+      ...(typeof legacy.activeStepId === "string" ? { activeStepId: legacy.activeStepId } : {}),
+      ...(typeof legacy.failedStepId === "string" ? { failedStepId: legacy.failedStepId } : {})
+    }
+  });
 }
 
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
@@ -168,6 +221,11 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
     throw new Error("Checkpoint plan and progress fields can only be changed by the dedicated checkpoint operation.");
   }
   const nextState = patch.state ?? record.state;
+  if ((nextState === "agent-succeeded-awaiting-review" || nextState === "lead-engineer-accepted") &&
+      (record.nextStepIndex !== record.declaredStepIds.length ||
+       JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) {
+    throw new Error("Assignment success requires every declared step to be durably checkpointed.");
+  }
   if (!isAllowedAssignmentTransition(record.state, nextState)) {
     throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
   }
