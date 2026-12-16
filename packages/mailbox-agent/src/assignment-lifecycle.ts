@@ -271,9 +271,7 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
       record.state !== "failed-awaiting-resolution") {
     throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
   }
-  const matchingExecutionBoundary = record.state === "failed-awaiting-resolution"
-    ? record.failedStepId === stepId
-    : record.activeStepId === stepId;
+  const matchingExecutionBoundary = record.activeStepId === stepId || record.failedStepId === stepId;
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
       nextStepIndex !== record.nextStepIndex + 1 ||
       record.declaredStepIds[record.nextStepIndex] !== stepId || !matchingExecutionBoundary) {
