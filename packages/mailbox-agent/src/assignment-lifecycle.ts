@@ -189,14 +189,17 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
   const completedStepIds = [...record.completedStepIds, stepId];
   const stopped = record.state === "invalidated-dependency-review" ||
     record.state === "failed-awaiting-resolution";
-  return transitionAssignment(record, {
+  return validateDurableAssignment({
+    ...record,
     state: stopped ? record.state : "running",
     slotHeld: stopped ? record.slotHeld === true : true,
     activeStepId: undefined,
     failedStepId: undefined,
     nextStepIndex,
-    completedStepIds
-  } as DurableAssignment & Record<string, unknown>);
+    completedStepIds,
+    revision: record.revision + 1,
+    updatedAt: new Date().toISOString()
+  });
 }
 
 /** Fail closed when an assignment's issue identity or executable plan changes. */
