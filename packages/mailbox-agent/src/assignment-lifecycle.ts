@@ -88,6 +88,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.envelopeRevision !== undefined && (!Number.isSafeInteger(record.envelopeRevision) || record.envelopeRevision < 1)) ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
+      ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") && record.nextStepIndex !== record.declaredStepIds.length) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
   return record;
 }
