@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, realpath, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +14,7 @@ import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment,
 const repo = "King23Melo/chatgpt-vscode-bridge";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const agentEntry = path.join(root, "packages/mailbox-agent/src/agent.ts");
+const packagedAgentEntry = path.join(root, "packages/vscode-extension/agent/agent.js");
 
 function persistedState(base: ReturnType<typeof makeDurableAssignment>, state: ReturnType<typeof makeDurableAssignment>["state"], patch: Record<string, unknown> = {}) {
   return validateDurableAssignment({ ...base, ...patch, state, revision: base.revision + 1, updatedAt: new Date().toISOString() });
@@ -204,7 +207,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2, allowWorkspaceMutationsInTests = true, entrypoint = agentEntry): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -234,11 +237,12 @@ class AgentHarness {
         throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
       }
     }
-    const child = spawn(process.execPath, ["--import", "tsx", agentEntry], {
+    const child = spawn(process.execPath, entrypoint === agentEntry ? ["--import", "tsx", entrypoint] : [entrypoint], {
       cwd: root,
       env: {
         ...process.env,
         BRIDGE_TEST_MODE: "1",
+        BRIDGE_TEST_ALLOW_WORKSPACE_MUTATIONS: allowWorkspaceMutationsInTests ? "1" : "0",
         BRIDGE_TEST_API_URL: this.endpoint,
         BRIDGE_MAILBOX_REPO: repo,
         BRIDGE_MAILBOX_ACTOR: "King23Melo",
@@ -2245,5 +2249,122 @@ test("mailbox blocks malformed and duplicate ranking labels without stalling ind
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("unqualified direct workspace mutations fail closed before approval and filesystem side effects", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mutation-gate-"));
+  const localAppData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mutation-gate-data-"));
+  const existingPath = path.join(workspace, "existing.txt");
+  await writeFile(existingPath, "preserve-this-content", { flag: "wx" });
+  const createIssue = makeIssue(1301, taskBody("mutation-gate-create", "workspace.create", {
+    path: "must-not-be-created.txt", content: "must-not-write"
+  }));
+  const writeIssue = makeIssue(1302, taskBody("mutation-gate-write", "workspace.write", {
+    path: "existing.txt", content: "must-not-replace",
+    expectedSha256: createHash("sha256").update("preserve-this-content").digest("hex")
+  }));
+  const harness = new AgentHarness([createIssue, writeIssue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, localAppData, 2, 2, false);
+    for (const [number, taskId] of [[1301, "mutation-gate-create"], [1302, "mutation-gate-write"]] as const) {
+      await waitFor(
+        () => commentBodies(harness, number).some(body => body.includes(`<!-- bridge-result:${taskId} -->`)),
+        `fail-closed result for ${taskId}`,
+        8_000,
+        () => harness.diagnostics(child!)
+      );
+      const body = commentBodies(harness, number).find(item => item.includes(`<!-- bridge-result:${taskId} -->`)) ?? "";
+      assert.match(body, /disabled pending verified native filesystem containment/);
+    }
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-be-created.txt"))));
+    assert.equal(await readFile(existingPath, "utf8"), "preserve-this-content");
+    await assert.rejects(realpath(path.join(localAppData, "TheBridge")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(localAppData, { recursive: true, force: true });
+  }
+});
+
+test("assignment containing a mutation is rejected before its first step starts", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-assignment-mutation-gate-"));
+  const args = {
+    assignmentId: "mutation-gate-assignment",
+    objective: "Prove a mixed assignment is rejected before any step executes while mutation containment is unqualified.",
+    guidelines: ["No step may run when the immutable plan includes a blocked mutation."],
+    steps: [
+      { id: "read-first", instruction: "This read-only step must not start because a later mutation is blocked.", operation: "workspace.list", args: { directory: "." } },
+      { id: "create-second", instruction: "This file must never be created.", operation: "workspace.create", args: { path: "must-not-exist.txt", content: "blocked" } }
+    ]
+  };
+  const issue = makeIssue(1303, taskBody("assignment-mutation-gate", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 2, 2, false);
+    await waitFor(
+      () => commentBodies(harness, 1303).some(body => body.includes("<!-- bridge-result:assignment-mutation-gate -->")),
+      "blocked assignment terminal result",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const bodies = commentBodies(harness, 1303);
+    const result = bodies.find(body => body.includes("<!-- bridge-result:assignment-mutation-gate -->")) ?? "";
+    assert.match(result, /Assignment rejected before (?:execution|initialization)/);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-assignment-started:assignment-mutation-gate -->")), false);
+    assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:assignment-mutation-gate:")), false);
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("packaged VSIX mailbox-agent runtime rejects mutations even when every test override flag is populated", async () => {
+  assert.equal(existsSync(packagedAgentEntry), true, "Packaged agent must be built before qualification.");
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-packaged-runtime-gate-"));
+  const localAppData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-packaged-runtime-data-"));
+  const existingPath = path.join(workspace, "existing.txt");
+  await writeFile(existingPath, "preserve-packaged-runtime-content", { flag: "wx" });
+  const createIssue = makeIssue(1391, taskBody("packaged-runtime-create", "workspace.create", {
+    path: "packaged-runtime-must-not-exist.txt", content: "must-not-write"
+  }));
+  const writeIssue = makeIssue(1392, taskBody("packaged-runtime-write", "workspace.write", {
+    path: "existing.txt", content: "must-not-replace",
+    expectedSha256: createHash("sha256").update("preserve-packaged-runtime-content").digest("hex")
+  }));
+  const harness = new AgentHarness([createIssue, writeIssue]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    // Deliberately populate every test override. The exact compiled agent.js
+    // copied into the extension package must still reject workspace mutation.
+    child = harness.spawnAgent(workspace, localAppData, 2, 2, true, packagedAgentEntry);
+    for (const [number, taskId] of [[1391, "packaged-runtime-create"], [1392, "packaged-runtime-write"]] as const) {
+      await waitFor(
+        () => commentBodies(harness, number).some(body => body.includes(`<!-- bridge-result:${taskId} -->`)),
+        `packaged runtime fail-closed result for ${taskId}`,
+        10_000,
+        () => harness.diagnostics(child!)
+      );
+      const body = commentBodies(harness, number).find(item => item.includes(`<!-- bridge-result:${taskId} -->`)) ?? "";
+      assert.match(body, /disabled pending verified native filesystem containment/);
+    }
+    await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "packaged-runtime-must-not-exist.txt"))));
+    assert.equal(await readFile(existingPath, "utf8"), "preserve-packaged-runtime-content");
+    await assert.rejects(realpath(path.join(localAppData, "TheBridge")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(localAppData, { recursive: true, force: true });
   }
 });

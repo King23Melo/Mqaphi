@@ -5,12 +5,13 @@ import { createInterface } from "node:readline";
 import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
-import { parseTask, isAuthorizedActor } from "./protocol.js";
+import { parseTask, isAuthorizedActor, isMutatingOperation as isMutating } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
+import { testMutationCapabilityEnabled } from "./mutation-capability.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
@@ -655,6 +656,9 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
+  if (isMutating(task.operation) && !testOnlyMutationCapabilityEnabled()) {
+    throw new Error(`Workspace mutation capability is disabled pending verified native filesystem containment (#169). Operation "${task.operation}" was rejected before approval or side effects.`);
+  }
   if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
   const a = task.args;
   switch (task.operation) {
@@ -1119,6 +1123,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
+  const blockedMutation = testOnlyMutationCapabilityEnabled() ? undefined : steps.find(step => isMutating(step.operation));
+  if (blockedMutation) {
+    throw new Error(`Assignment rejected before execution: step "${blockedMutation.id}" requests "${blockedMutation.operation}", which is disabled pending verified native filesystem containment (#169). No assignment steps were started.`);
+  }
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
   const testPauseAfterCheckpoint = process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(task.args.testPauseAfterCheckpoint)
@@ -1309,9 +1317,11 @@ const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 const pendingInvalidations = new PendingInvalidations();
 
-function isMutating(operation: string): boolean {
-  return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
-    operation === "workspace.restore" || operation === "git.create_branch" || operation === "git.commit" || operation === "git.push";
+function testOnlyMutationCapabilityEnabled(): boolean {
+  // The opt-in is restricted to the TypeScript source entry used by the isolated
+  // integration harness. The packaged runtime is compiled to agent.js; even a
+  // deliberately populated test environment cannot enable mutations there.
+  return testMutationCapabilityEnabled(import.meta.url, process.env);
 }
 
 function requiresInteractiveScriptApproval(value: unknown): boolean {
@@ -1366,6 +1376,18 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     envelopeValidated = true;
+    if (!testOnlyMutationCapabilityEnabled()) {
+      if (isMutating(task.operation)) {
+        throw new Error(`Workspace mutation capability is disabled pending verified native filesystem containment (#169). Operation "${task.operation}" was rejected before approval, assignment state changes or filesystem side effects.`);
+      }
+      if (task.operation === "assignment.execute") {
+        const plannedSteps = task.args.steps as Array<{ id: string; operation: string }>;
+        const blockedStep = plannedSteps.find(step => isMutating(step.operation));
+        if (blockedStep) {
+          throw new Error(`Assignment rejected before initialization: step "${blockedStep.id}" requests "${blockedStep.operation}", which is disabled pending verified native filesystem containment (#169). No assignment steps were started.`);
+        }
+      }
+    }
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
       await assertTaskWorkspaceIdentity(task);
