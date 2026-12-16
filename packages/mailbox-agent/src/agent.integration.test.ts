@@ -116,6 +116,10 @@ class AgentHarness {
     return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
   }
 
+  get remainingCommentReadFailures(): number {
+    return [...this.failedCommentReads.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.endpoint);
     this.requests.push(`${request.method} ${url.pathname}${url.search}`);
@@ -1880,6 +1884,79 @@ test("non-Git classification is consistent across status, diagnostics and assign
     assert.equal(report.gitEvidence.after.available, false);
     assert.equal(report.gitEvidence.after.reason, "not-a-repository");
   } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("finalizer comment-read failures retain the execution slot until a later authoritative poll", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-finalizer-slot-retention-"));
+  const firstArgs = {
+    assignmentId: "finalizer-slot-owner",
+    objective: "Complete while the finalizer cannot read its durable state",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect-first", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const secondArgs = {
+    assignmentId: "finalizer-slot-waiter",
+    objective: "Remain queued until the first assignment's slot is authoritatively reconciled",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect-second", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const first = makeIssue(1112, taskBody("finalizer-slot-owner-task", "assignment.execute", firstArgs));
+  const second = makeIssue(1113, taskBody("finalizer-slot-waiter-task", "assignment.execute", secondArgs));
+  const harness = new AgentHarness([first, second]);
+  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->");
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 2, 1);
+    await waitFor(
+      () => harness.isPauseReachedFor(1112),
+      "first assignment result publication barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    // Keep comment reads failing across the finalizer and subsequent scheduler
+    // polls. The semaphore lease must remain held even though the durable record
+    // already says the worker completed.
+    harness.failNextCommentReads(1112, 8);
+    releaseResult();
+
+    await waitFor(
+      () => harness.remainingCommentReadFailures === 0,
+      "all injected finalizer/reconciliation comment-read failures",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    assert.equal(
+      commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-started:finalizer-slot-waiter-task -->")),
+      false,
+      "queued assignment must not start while the first assignment's authoritative state remains unreadable"
+    );
+    assert.equal(
+      commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-result:finalizer-slot-waiter-task -->")),
+      false,
+      "queued assignment must not complete while the first assignment retains the slot"
+    );
+
+    await waitFor(
+      () => commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-result:finalizer-slot-waiter-task -->")),
+      "queued assignment dispatch after a successful authoritative poll releases the slot",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const ownerStates = commentBodies(harness, 1112)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(ownerStates.at(-1)?.state, "agent-succeeded-awaiting-review");
+    assert.equal(ownerStates.at(-1)?.slotHeld, false);
+  } finally {
+    releaseResult();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
