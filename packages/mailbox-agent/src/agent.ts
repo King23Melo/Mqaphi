@@ -262,10 +262,18 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
         : validateDurableAssignment(raw);
       // Return the issue's existing record even if the current task envelope was edited.
       // ensureAssignmentState will convert identity drift into a held failure.
-      if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
+      const comparable = (record: DurableAssignment) => {
+        const copy = { ...record } as DurableAssignment & { legacyMigrationPending?: boolean };
+        delete copy.legacyMigrationPending;
+        return JSON.stringify(copy);
+      };
+      if (latest && parsed.revision === latest.revision && comparable(parsed) !== comparable(latest)) {
         throw new Error(`Conflicting durable assignment records share revision ${parsed.revision} on issue #${issueNumber}.`);
       }
-      if (!latest || parsed.revision > latest.revision) latest = parsed;
+      if (!latest || parsed.revision > latest.revision ||
+          (parsed.revision === latest.revision &&
+           (latest as DurableAssignment & { legacyMigrationPending?: boolean }).legacyMigrationPending === true &&
+           (parsed as DurableAssignment & { legacyMigrationPending?: boolean }).legacyMigrationPending !== true)) latest = parsed;
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
   }
   return latest;
