@@ -3,6 +3,8 @@ import { invalidateDependents, validateDependencyGraph, type AssignmentState } f
 
 export interface DurableAssignment {
   schemaVersion: 2;
+  /** In-memory marker stripped before persisting a migrated legacy record. */
+  legacyMigrationPending?: boolean;
   /** Immutable ordered IDs from the validated assignment envelope. */
   declaredStepIds: string[];
   assignmentId: string;
@@ -133,7 +135,7 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
       legacy.slotHeld === true) {
     throw new Error("Progressed schema-v1 assignment has no immutable declared-step proof; refusing migration or execution.");
   }
-  return validateDurableAssignment({ ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds] });
+  return validateDurableAssignment({ ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds], revision: Number(legacy.revision) + 1, updatedAt: new Date().toISOString(), legacyMigrationPending: true });
 }
 
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
