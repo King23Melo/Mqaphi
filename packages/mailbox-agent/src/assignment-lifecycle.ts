@@ -79,6 +79,9 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.activeStepId !== undefined && !validId(record.activeStepId)) ||
       (record.failedStepId !== undefined && !validId(record.failedStepId)) ||
+      (record.activeStepId !== undefined && record.failedStepId !== undefined) ||
+      (record.legacyMigrationPending !== undefined && record.legacyMigrationPending !== true) ||
+      (record.pausedAtCheckpoint !== undefined && record.state !== "paused-at-checkpoint") ||
       (record.pausedAtCheckpoint !== undefined && (!Number.isSafeInteger(record.pausedAtCheckpoint) || record.pausedAtCheckpoint < 1 || record.pausedAtCheckpoint !== record.nextStepIndex)) ||
       (record.slotHeld !== undefined && typeof record.slotHeld !== "boolean") ||
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
@@ -129,6 +132,7 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
   if (!value || typeof value !== "object") throw new Error("Invalid legacy durable assignment record.");
   const legacy = value as Record<string, unknown>;
   if (legacy.schemaVersion !== 1 || legacy.state !== "queued" ||
+      !Number.isSafeInteger(legacy.revision) || Number(legacy.revision) < 1 ||
       legacy.nextStepIndex !== 0 || !Array.isArray(legacy.completedStepIds) ||
       legacy.completedStepIds.length !== 0 || legacy.activeStepId !== undefined ||
       legacy.failedStepId !== undefined || legacy.pausedAtCheckpoint !== undefined ||
