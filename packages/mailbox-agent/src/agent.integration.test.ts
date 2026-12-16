@@ -941,7 +941,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
     assignmentId: "autonomy-proof",
     objective: "Create one explicitly scoped file without interrupting the user for per-file approval",
     guidelines: ["Stay within the selected workspace", "Create only the named file"],
-    testPollDelayAfterStateReadMs: 1000,
+    testPollDelayAfterStateReadMs: 3000,
     testWorkerCompletionDelayMs: 500,
     steps: [{
       id: "create-scoped-file",
@@ -956,8 +956,16 @@ test("user-authored assignment scope authorizes routine file creation without a 
   let stdout = "";
   try {
     await harness.start();
+    const releaseWorker = harness.pauseComment(707, "<!-- bridge-assignment-started:autonomy-task -->");
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => stdout.includes('"type":"test_stale_running_snapshot_observed"'),
+      "poll to capture the worker's durable running snapshot",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseWorker();
     await waitFor(
       () => commentBodies(harness, 707).some(body => body.includes("<!-- bridge-result:autonomy-task -->")),
       "task-scoped autonomous file creation result",
