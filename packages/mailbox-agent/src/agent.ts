@@ -1589,8 +1589,10 @@ async function poll() {
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
       if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
-        // Test-only delay is bounded separately from production polling; allow the worker's
-        // real filesystem + GitHub harness path to finish before stale-state reconciliation.
+        // Tell the integration harness that this poll has captured a running snapshot.
+        // The harness can then release a deliberately paused worker and prove that
+        // this poll re-reads its terminal state before orphan recovery.
+        process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_observed", issueNumber: issue.number }) + "\\n");
         await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 5000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
