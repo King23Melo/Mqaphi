@@ -87,7 +87,7 @@ test("rejection invalidates all transitive dependents", () => {
 test("rejection propagation can resume idempotently after a partial durable write", () => {
   const reason = "Dependency evidence was rejected.";
   const command = { action: "reject" as const, assignmentId: "A", reason };
-  const completed = persistedState(record("A"), "agent-succeeded-awaiting-review");
+  const completed = completedRecord("A");
   const rejected = applyLeadEngineerCommand(completed, command, "King23Melo");
   const firstRevision = rejected.revision;
 
@@ -103,7 +103,7 @@ test("rejection propagation can resume idempotently after a partial durable writ
 });
 
 test("dependency rejection preserves already-cancelled downstream assignments", () => {
-  const root = persistedState(record("A"), "agent-succeeded-awaiting-review");
+  const root = completedRecord("A");
   const cancelled = persistedState(record("B", ["A"]), "cancelled", { slotHeld: false });
   const child = transitionAssignment(record("C", ["B"]), { state: "queued" });
   const result = invalidateDurableDependents([root, cancelled, child], "A", "King23Melo", "Root rejected.");
@@ -124,7 +124,7 @@ test("resume only changes lifecycle state; checkpoints remain intact", () => {
 });
 
 test("queued invalidated dependents do not consume execution slots", () => {
-  const a = persistedState(record("A"), "agent-succeeded-awaiting-review");
+  const a = completedRecord("A");
   const b = record("B", ["A"]);
   const result = invalidateDurableDependents([a, b], "A");
   assert.equal(result[0]!.state, "invalidated-dependency-review");
