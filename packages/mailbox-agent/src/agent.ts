@@ -357,7 +357,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     const priorComments = await fetchAllIssueComments(issue.number);
     const hasProgress = hasAssignmentProgressMarker(priorComments.map(comment => String(comment.body ?? "")));
     assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels, hasProgress);
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, declaredStepIds: (task.args.steps as Array<{ id: string }>).map(step => step.id), expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
     try {
@@ -1405,9 +1405,17 @@ async function processIssue(issue: any): Promise<void> {
         await assertAssignmentEnvelopeUnchanged(issue, task!);
         durable = await readAssignmentState(issue.number, task!) ?? durable;
         if (durable!.state === "running") {
-          durable = transitionAssignment(durable!, assignmentFailed
-            ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-            : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task!.args.steps as unknown[]).length });
+          if (!assignmentFailed && durable!.nextStepIndex !== durable!.declaredStepIds.length) {
+            assignmentFailed = true;
+            durable = transitionAssignment(durable!, {
+              state: "failed-awaiting-resolution", slotHeld: true,
+              error: "Assignment executor reported success without checkpointing the complete immutable step plan."
+            });
+          } else {
+            durable = transitionAssignment(durable!, assignmentFailed
+              ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
+              : { state: "agent-succeeded-awaiting-review", slotHeld: false });
+          }
           await persistAssignmentState(issue, durable!);
         } else {
           // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
