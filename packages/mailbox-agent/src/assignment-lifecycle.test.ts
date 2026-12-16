@@ -685,6 +685,31 @@ test("generic lifecycle metadata cannot release an invalidated assignment's held
   assert.equal(countOccupiedSlots([cancelled]), 0);
 });
 
+test("property: arbitrary generic transition sequences never change durable assignment state", () => {
+  const states = [
+    "queued", "blocked", "running", "paused-at-checkpoint",
+    "agent-succeeded-awaiting-review", "lead-engineer-accepted",
+    "failed-awaiting-resolution", "reopened-ready-to-resume",
+    "invalidated-dependency-review", "cancelled"
+  ] as const;
+  fc.assert(fc.property(
+    fc.array(fc.constantFrom(...states), { minLength: 1, maxLength: 40 }),
+    sequence => {
+      let current = record("GENERIC-SEQUENCE", [], ["one"]);
+      for (const requestedState of sequence) {
+        const previous = current;
+        try {
+          current = transitionAssignment(current, { state: requestedState });
+        } catch {
+          // A generic transition may reject a state change, but must never partially apply it.
+        }
+        assert.equal(current.state, previous.state);
+        assert.doesNotThrow(() => validateDurableAssignment(current));
+      }
+    }
+  ), { numRuns: 250 });
+});
+
 test("property: persisted paused records require an exact checkpoint and no in-flight step", () => {
   const running = dispatchAssignment(record("PAUSE-PROPERTY", [], ["one", "two"]));
   const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "one"), "one", 1);
