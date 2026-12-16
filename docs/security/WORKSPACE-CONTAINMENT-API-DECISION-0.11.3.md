@@ -42,6 +42,22 @@ Therefore `openat2` plus `renameat2` must not be described as a complete conditi
 - Landlock network controls constrain ports, not destination domains. A GitHub-only domain policy requires a separate enforceable egress control or proxy; port 443 alone is not GitHub-only.
 - Open file descriptors acquired before sandboxing are not constrained by path rules. The launcher must avoid inheriting ambient handles that would bypass the intended boundary.
 
+
+## 2.4 Linux create-versus-replace semantics — documented boundary
+
+The Linux `rename(2)` documentation distinguishes two relevant guarantees:
+
+- `renameat2(..., RENAME_NOREPLACE)` fails when the destination name already exists. This is a no-replace condition and is a viable candidate for publishing a newly created object, subject to filesystem support and the retained-parent-FD design.
+- `renameat2(..., RENAME_EXCHANGE)` atomically exchanges the two names that exist when the syscall executes. It does not compare the destination's current inode/object identity with an identity observed earlier by the caller.
+- Ordinary rename atomically replaces an existing destination name, but likewise does not provide an expected-target-identity compare-and-swap parameter.
+
+Consequently, these documented rename modes do not by themselves implement the conditional-replace contract in section 3.2.1 of the common contract. A competing process can change which object occupies the destination name before the syscall. The syscall then acts atomically on the names as they exist at commit time, not conditionally on the earlier observed object identity.
+
+**Current Linux disposition:** exclusive create may be prototyped using a retained parent FD and an atomic no-replace primitive after filesystem capability checks. Replace and restore remain fail-closed until a separate enforceable namespace-exclusion or conditional-commit design is demonstrated. Do not infer replace safety from `RENAME_EXCHANGE`, `RENAME_NOREPLACE`, or post-operation identity checks.
+
+Primary reference: Linux `rename(2)` / `renameat2(2)`: https://man7.org/linux/man-pages/man2/rename.2.html
+
+
 ## 3. Windows decision details
 
 ### 3.1 Create/open
