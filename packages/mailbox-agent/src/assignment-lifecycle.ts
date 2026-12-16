@@ -136,7 +136,8 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
       legacy.nextStepIndex !== 0 || !Array.isArray(legacy.completedStepIds) ||
       legacy.completedStepIds.length !== 0 || legacy.activeStepId !== undefined ||
       legacy.failedStepId !== undefined || legacy.pausedAtCheckpoint !== undefined ||
-      legacy.slotHeld === true) {
+      legacy.startedAt !== undefined || legacy.lastDispatchedAt !== undefined ||
+      legacy.leadEngineer !== undefined || legacy.error !== undefined || legacy.slotHeld === true) {
     throw new Error("Progressed schema-v1 assignment has no immutable declared-step proof; refusing migration or execution.");
   }
   return validateDurableAssignment({ ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds], legacyMigrationPending: true });
