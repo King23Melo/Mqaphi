@@ -65,7 +65,7 @@ test("accept is restricted to agent success and records authorized decision", ()
 });
 
 test("failed assignments retain a slot until explicit Lead Engineer resolution", () => {
-  const failed = failAssignment(record("A"), "test failure");
+  const failed = failAssignment(dispatchAssignment(record("A")), "test failure");
   assert.equal(countOccupiedSlots([failed]), 1);
   const resumed = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: "A", resolution: "resume" }, "King23Melo");
   assert.equal(resumed.state, "reopened-ready-to-resume");
