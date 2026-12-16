@@ -393,6 +393,10 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
       return record;
     }
     try {
+      const declaredStepIds = (task.args.steps as Array<{ id: string }>).map(step => step.id);
+      if (JSON.stringify(record.declaredStepIds) !== JSON.stringify(declaredStepIds)) {
+        throw new Error("Durable declared step order differs from the validated immutable assignment envelope.");
+      }
       const bound = bindAssignmentPlan(record, planSha256);
       if (bound !== record) {
         record = bound;
