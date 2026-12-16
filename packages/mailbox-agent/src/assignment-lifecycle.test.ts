@@ -7,6 +7,12 @@ const record = (id: string, deps: string[] = [], declaredStepIds: string[] = [])
 const persistedState = (base: ReturnType<typeof record>, state: ReturnType<typeof record>["state"], patch: Record<string, unknown> = {}) =>
   validateDurableAssignment({ ...base, ...patch, state, revision: base.revision + 1, updatedAt: new Date().toISOString() });
 
+const completedRecord = (id: string, deps: string[] = []) => {
+  const running = transitionAssignment(record(id, deps, ["completed"]), { state: "running", slotHeld: true });
+  const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "completed"), "completed", 1);
+  return persistedState(checkpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
+};
+
 
 test("missing durable state cannot reinitialize an assignment with lifecycle evidence", () => {
   assert.doesNotThrow(() => assertAssignmentCanInitialize(false, false, ["bridge-task"]));
@@ -69,7 +75,7 @@ test("failed assignments retain a slot until explicit Lead Engineer resolution",
 });
 
 test("rejection invalidates all transitive dependents", () => {
-  const a = persistedState(record("A"), "agent-succeeded-awaiting-review");
+  const a = completedRecord("A");
   const b = transitionAssignment(record("B", ["A"]), { state: "queued" });
   const c = transitionAssignment(record("C", ["B"]), { state: "running", slotHeld: true });
   const d = record("D");
@@ -163,7 +169,7 @@ test("active step is recorded before execution and cleared when checkpoint succe
 
 test("process restart leaves completed and queued assignments unchanged", () => {
   const queued = record("Q");
-  const completed = persistedState(record("D"), "agent-succeeded-awaiting-review", { slotHeld: false });
+  const completed = completedRecord("D");
   assert.equal(recoverInterruptedAssignment(queued), queued);
   assert.equal(recoverInterruptedAssignment(completed), completed);
 });
@@ -269,7 +275,7 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
     state: "running", slotHeld: true
   }), "write-file");
   assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /durable execution boundary/);
-  const accepted = persistedState(record("ACCEPTED"), "lead-engineer-accepted");
+  const accepted = persistedState(completedRecord("ACCEPTED"), "lead-engineer-accepted", { slotHeld: false });
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
   const invalidated = transitionAssignment(running, {
     state: "invalidated-dependency-review", slotHeld: true,
@@ -309,7 +315,7 @@ test("integrity drift holds executable assignments and sends completed assignmen
   assert.equal(countOccupiedSlots([held]), 1);
   assert.equal(markAssignmentIntegrityFailure(held, "task plan changed"), held);
 
-  const completed = persistedState(record("IC"), "lead-engineer-accepted", { slotHeld: false,
+  const completed = persistedState(completedRecord("IC"), "lead-engineer-accepted", { slotHeld: false,
     leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
   });
   const review = markAssignmentIntegrityFailure(completed, "accepted task body was edited");
@@ -546,16 +552,22 @@ test("immutable declared step plan rejects skipped, reordered, repeated, and dir
   assert.throws(() => validateDurableAssignment({ ...inspected, declaredStepIds: ["inspect", "verify", "write"] }));
 });
 
-test("Lead Engineer cannot accept a success state with an incomplete declared plan", () => {
-  const partial = transitionAssignment(
-    checkpointAssignmentStep(
-      startAssignmentStep(transitionAssignment(record("INCOMPLETE", [], ["first", "second"]), { state: "running", slotHeld: true }), "first"),
-      "first", 1
-    ),
-    { state: "agent-succeeded-awaiting-review", slotHeld: false }
+test("worker success, persisted success, and Lead Engineer acceptance require the complete declared plan", () => {
+  const partial = checkpointAssignmentStep(
+    startAssignmentStep(transitionAssignment(record("INCOMPLETE", [], ["first", "second"]), { state: "running", slotHeld: true }), "first"),
+    "first", 1
   );
   assert.throws(
-    () => applyLeadEngineerCommand(partial, { action: "accept", assignmentId: "INCOMPLETE" }, "King23Melo"),
+    () => transitionAssignment(partial, { state: "agent-succeeded-awaiting-review", slotHeld: false }),
+    /every declared step/
+  );
+  const forgedSuccess = { ...partial, state: "agent-succeeded-awaiting-review" } as never;
+  assert.throws(
+    () => validateDurableAssignment(forgedSuccess),
+    /schema validation/
+  );
+  assert.throws(
+    () => applyLeadEngineerCommand(forgedSuccess, { action: "accept", assignmentId: "INCOMPLETE" }, "King23Melo"),
     /every declared assignment step/
   );
 });
