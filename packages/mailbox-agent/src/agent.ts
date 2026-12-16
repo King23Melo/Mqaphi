@@ -1435,6 +1435,14 @@ async function processIssue(issue: any): Promise<void> {
     const result: unknown = await executeTask();
     let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
+      // Test-only barrier: keep the durable state running long enough for the next
+      // mailbox poll to snapshot it before the worker commits its terminal state.
+      // This makes stale-snapshot reconciliation deterministic without changing
+      // production execution timing.
+      const testWorkerCompletionDelay = Number(task.args.testWorkerCompletionDelayMs);
+      if (process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(testWorkerCompletionDelay) && testWorkerCompletionDelay > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(testWorkerCompletionDelay, 1000)));
+      }
       await withMutationLock(async () => {
         await assertAssignmentEnvelopeUnchanged(issue, task!);
         durable = await readAssignmentState(issue.number, task!) ?? durable;
@@ -1623,7 +1631,11 @@ async function poll() {
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
       if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
-        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 1000)));
+        // Tell the integration harness that this poll has captured a running snapshot.
+        // The harness can then release a deliberately paused worker and prove that
+        // this poll re-reads its terminal state before orphan recovery.
+        process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_observed", issueNumber: issue.number }) + "\n");
+        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 5000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
       // restart. A stale or unavailable workspace must become a held failure,
@@ -1646,7 +1658,9 @@ async function poll() {
       // before treating the assignment as an interrupted orphan.
       if (state.state === "running") {
         await withMutationLock(async () => {
-          if (activeTasks.has(issue.number)) return;
+          // Re-read durable state before consulting the in-memory worker registry.
+          // A worker may have committed its terminal state while this poll slept
+          // on an older running snapshot; activeTasks must not suppress that read.
           const cached = stateCache.get(state.assignmentId);
           const latest = cached && cached.revision > state.revision
             ? cached
