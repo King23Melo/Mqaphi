@@ -274,21 +274,30 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   // Generic transitions may change lifecycle metadata only. Immutable assignment
   // identity, task-plan binding and checkpoint fields are excluded by default;
   // dedicated helpers below are the only mutation boundary for those fields.
-  const mutableFields = new Set(["state", "slotHeld", "startedAt", "lastDispatchedAt", "error", "leadEngineer"]);
+  const mutableFields = new Set(["state", "slotHeld", "startedAt", "lastDispatchedAt", "error"]);
   if (Object.keys(patch).some(field => !mutableFields.has(field))) {
     throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
   if (patch.state !== undefined && !isAllowedAssignmentTransition(record.state, patch.state)) {
     throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${patch.state}.`);
   }
-  const privilegedTargets = new Set<DurableAssignment["state"]>([
-    "paused-at-checkpoint", "agent-succeeded-awaiting-review", "lead-engineer-accepted",
-    "reopened-ready-to-resume", "invalidated-dependency-review", "cancelled"
-  ]);
-  if (patch.state !== undefined && patch.state !== record.state && privilegedTargets.has(patch.state)) {
-    throw new Error(`Privileged lifecycle transition ${record.state} -> ${patch.state} requires its dedicated operation.`);
+  if (patch.state !== undefined && patch.state !== record.state) {
+    throw new Error(`Lifecycle state changes require a dedicated operation: ${record.state} -> ${patch.state}.`);
   }
   return applyAssignmentTransition(record, patch);
+}
+
+/** Dispatch queued or Lead-Engineer-reopened work into the running state. */
+export function dispatchAssignment(record: DurableAssignment, dispatchedAt = new Date().toISOString()): DurableAssignment {
+  if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") {
+    throw new Error("Only queued or explicitly reopened assignments may be dispatched.");
+  }
+  if (!Number.isFinite(Date.parse(dispatchedAt))) throw new Error("Dispatch timestamp must be valid.");
+  return applyAssignmentTransition(record, {
+    state: "running", slotHeld: true,
+    startedAt: record.startedAt ?? dispatchedAt,
+    lastDispatchedAt: dispatchedAt
+  });
 }
 
 /** Record worker completion only after the entire immutable plan is checkpointed. */
