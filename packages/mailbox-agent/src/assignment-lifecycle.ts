@@ -238,13 +238,13 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
 
 function applyAssignmentTransition(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
   const nextState = patch.state ?? record.state;
+  if (!isAllowedAssignmentTransition(record.state, nextState)) {
+    throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
+  }
   if ((nextState === "agent-succeeded-awaiting-review" || nextState === "lead-engineer-accepted") &&
       (record.nextStepIndex !== record.declaredStepIds.length ||
        JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) {
     throw new Error("Assignment success requires every declared step to be durably checkpointed.");
-  }
-  if (!isAllowedAssignmentTransition(record.state, nextState)) {
-    throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
   }
   return validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
 }
