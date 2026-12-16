@@ -307,9 +307,14 @@ test("unproven workspace mutations fail closed before approval or side effects w
   const harness = new AgentHarness(issues);
   let child: ChildProcess | undefined;
   let stdout = "";
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  const isolatedAppData = path.join(workspace, "isolated-appdata");
   try {
     await harness.start();
+    process.env.LOCALAPPDATA = isolatedAppData;
     child = harness.spawnAgent(workspace);
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(
       () => issues.every((issue, index) =>
@@ -328,8 +333,12 @@ test("unproven workspace mutations fail closed before approval or side effects w
       "mutation gate must run before requesting interactive approval");
     await assert.rejects(realpath(path.join(workspace, "must-not-exist.txt")));
     await assert.rejects(realpath(path.join(workspace, "must-not-create")));
+    await assert.rejects(realpath(isolatedAppData),
+      "blocked replacement/restoration must not create backup storage or audit directories");
     assert.equal(await import("node:fs/promises").then(fs => fs.readdir(workspace)).then(names => names.includes("must-not-exist.txt")), false);
   } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
