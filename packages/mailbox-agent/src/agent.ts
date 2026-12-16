@@ -277,6 +277,10 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
       }
       if (!latest || parsed.revision > latest.revision) latest = parsed;
     }
+    const highestLegacyRevision = legacyRecords.reduce((highest, item) => Math.max(highest, item.revision), 0);
+    if (highestLegacyRevision >= latest!.revision) {
+      throw new Error(`Legacy and schema-v2 assignment records have conflicting revisions on issue #${issueNumber}; refusing to choose a potentially stale state.`);
+    }
     return latest;
   }
   if (!legacyRecords.length) return undefined;
