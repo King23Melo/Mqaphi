@@ -227,7 +227,7 @@ export function bindAssignmentPlan(record: DurableAssignment, planSha256: string
   if (record.state !== "queued" || record.nextStepIndex !== 0 || record.completedStepIds.length !== 0 || record.activeStepId !== undefined) {
     throw new Error("Legacy assignment has no plan fingerprint and has progressed; refusing to resume it because its original plan cannot be verified. Create a new assignment.");
   }
-  return transitionAssignment(record, { planSha256 });
+  return applyAssignmentTransition(record, { planSha256 });
 }
 
 /**
@@ -265,9 +265,12 @@ function applyAssignmentTransition(record: DurableAssignment, patch: Partial<Dur
 }
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
-  const protectedFields = ["declaredStepIds", "declaredStepIdsSha256", "completedStepIds", "nextStepIndex", "activeStepId", "failedStepId"];
-  if (protectedFields.some(field => Object.hasOwn(patch, field))) {
-    throw new Error("Assignment plan and checkpoint fields can only be changed by dedicated lifecycle operations.");
+  // Generic transitions may change lifecycle metadata only. Immutable assignment
+  // identity, task-plan binding and checkpoint fields are excluded by default;
+  // dedicated helpers below are the only mutation boundary for those fields.
+  const mutableFields = new Set(["state", "slotHeld", "startedAt", "lastDispatchedAt", "error", "leadEngineer"]);
+  if (Object.keys(patch).some(field => !mutableFields.has(field))) {
+    throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
   return applyAssignmentTransition(record, patch);
 }
@@ -279,6 +282,19 @@ export function startAssignmentStep(record: DurableAssignment, stepId: string): 
     throw new Error("Active step must be the exact next declared step of a running assignment with no other step in flight.");
   }
   return applyAssignmentTransition(record, { slotHeld: true, activeStepId: stepId, failedStepId: undefined });
+}
+
+/** Pause only at the already-persisted completed-step prefix. */
+export function pauseAssignmentAtCheckpoint(record: DurableAssignment, checkpoint: number): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      record.failedStepId !== undefined || checkpoint < 1 ||
+      checkpoint !== record.nextStepIndex ||
+      record.completedStepIds.length !== checkpoint) {
+    throw new Error("Assignment may pause only at its current durable checkpoint with no step in flight.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: checkpoint
+  });
 }
 
 export function failAssignmentStep(record: DurableAssignment, stepId: string, error: string): DurableAssignment {
@@ -371,11 +387,11 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
-  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (command.resolution === "cancel") return applyAssignmentTransition(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
   if (record.legacyUnverifiedCheckpoint) {
     throw new Error("Legacy assignment progress has no verifiable original step plan; resumption is prohibited. Cancel this record and create a new assignment.");
   }
-  return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  return applyAssignmentTransition(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string, actor?: string, reason?: string): DurableAssignment[] {
