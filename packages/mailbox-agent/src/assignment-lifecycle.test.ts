@@ -224,10 +224,10 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
 
 
 test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation", () => {
-  const running = transitionAssignment(record("RACE"), {
-    state: "running", slotHeld: true, activeStepId: "write-file", nextStepIndex: 0
+  const running = transitionAssignment(record("RACE", [], ["write-file"]), {
+    state: "running", slotHeld: true, activeStepId: "write-file"
   });
-  assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /advance exactly one position/);
+  assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /match the active declared step/);
   const accepted = persistedState(record("ACCEPTED"), "lead-engineer-accepted");
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
   const invalidated = transitionAssignment(running, {
@@ -284,8 +284,8 @@ test("integrity drift holds executable assignments and sends completed assignmen
 test("concurrent rejection and read-only checkpoint preserve whichever durable decision wins", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  const running = transitionAssignment(record("READ-RACE"), {
-    state: "running", slotHeld: true, activeStepId: "inspect", nextStepIndex: 0
+  const running = transitionAssignment(record("READ-RACE", [], ["inspect"]), {
+    state: "running", slotHeld: true, activeStepId: "inspect"
   });
   let durable = running;
   let releaseRead!: () => void;
@@ -316,8 +316,8 @@ test("concurrent rejection and read-only checkpoint preserve whichever durable d
 test("mutating side effect and checkpoint serialize against rejection", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  const running = transitionAssignment(record("WRITE-RACE"), {
-    state: "running", slotHeld: true, activeStepId: "write", nextStepIndex: 0
+  const running = transitionAssignment(record("WRITE-RACE", [], ["write"]), {
+    state: "running", slotHeld: true, activeStepId: "write"
   });
   let durable = running;
   let releaseSideEffect!: () => void;
@@ -346,8 +346,8 @@ test("mutating side effect and checkpoint serialize against rejection", async ()
 test("checkpoint wins the mutation lane first, then rejection preserves its completed-step evidence", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  let durable = transitionAssignment(record("CHECKPOINT-FIRST"), {
-    state: "running", slotHeld: true, activeStepId: "write", nextStepIndex: 0
+  let durable = transitionAssignment(record("CHECKPOINT-FIRST", [], ["write"]), {
+    state: "running", slotHeld: true, activeStepId: "write"
   });
   await lock.run(async () => {
     durable = checkpointAssignmentStep(durable, "write", 1);
@@ -369,7 +369,7 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
   let durable = transitionAssignment(record("REJECT-FIRST"), {
-    state: "running", slotHeld: true, activeStepId: undefined, nextStepIndex: 0
+    state: "running", slotHeld: true, activeStepId: undefined
   });
   let sideEffectStarted = false;
   await lock.run(async () => {
@@ -392,9 +392,7 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
 test("terminal success publication and rejection have one serialized lifecycle order", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  let durable = transitionAssignment(record("REPORT-RACE"), {
-    state: "running", slotHeld: true, nextStepIndex: 1, completedStepIds: ["final"]
-  });
+  let durable = checkpointedRecord(record("REPORT-RACE", [], ["final"]), ["final"]);
   let reportPublished = false;
   let rejectionApplied = false;
   let releaseReport!: () => void;
@@ -430,6 +428,7 @@ test("durable assignment identity rejects stale task IDs, assignment IDs, worksp
     taskId: "identity-task",
     dependsOn: [],
     planSha256: "d".repeat(64),
+    declaredStepIds: ["inspect"],
     expectedWorkspaceRoot: "C:\\Arvelo",
     envelopeRevision: 3
   });
@@ -469,9 +468,7 @@ test("progress marker detection recognises persisted execution evidence", () => 
 
 
 test("deliberate test checkpoint pause is durable, holds its slot, and requires explicit resolution", () => {
-  const running = transitionAssignment(record("PAUSE"), {
-    state: "running", slotHeld: true, nextStepIndex: 1, completedStepIds: ["step-one"]
-  });
+  const running = checkpointedRecord(record("PAUSE", [], ["step-one", "step-two"]), ["step-one"]);
   const paused = transitionAssignment(running, {
     state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: 1
   });
