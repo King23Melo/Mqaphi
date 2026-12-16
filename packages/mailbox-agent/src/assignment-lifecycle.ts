@@ -282,7 +282,7 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   // Generic transitions may change lifecycle metadata only. Immutable assignment
   // identity, task-plan binding and checkpoint fields are excluded by default;
   // dedicated helpers below are the only mutation boundary for those fields.
-  const mutableFields = new Set(["state", "slotHeld", "startedAt", "lastDispatchedAt", "error"]);
+  const mutableFields = new Set(["state", "startedAt", "lastDispatchedAt", "error"]);
   if (Object.keys(patch).some(field => !mutableFields.has(field))) {
     throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
