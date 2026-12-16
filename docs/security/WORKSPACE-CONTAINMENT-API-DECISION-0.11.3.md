@@ -70,11 +70,11 @@ The relevant upstream mainline introduction points are:
 | `LANDLOCK_ACCESS_FS_REFER` (ABI 2) | Linux 5.19 | Controls cross-directory link/rename operations. |
 | `LANDLOCK_ACCESS_FS_TRUNCATE` (ABI 3) | Linux 6.2 | Allows truncation to be handled explicitly; before ABI 3, truncation cannot be denied by Landlock. |
 | TCP bind/connect restrictions (ABI 4) | Linux 6.7 | Allows port-based TCP restrictions; does not provide hostname/domain allowlisting. |
-| UDP bind/connect-send restrictions (ABI 10) | Runtime ABI query required | Needed if the policy intends to restrict UDP DNS traffic by port. Verify the upstream kernel mapping and distro backports before publishing a minimum kernel version. |
+| UDP bind/connect-send restrictions (ABI 10) | Linux 7.2 mainline | Controls UDP local-port binding and remote-port connect/send; it is port-based, not hostname/domain filtering. Runtime ABI query remains mandatory. |
 
 These mainline versions are orientation only. At startup the launcher must query the actual Landlock ABI using `landlock_create_ruleset(..., LANDLOCK_CREATE_RULESET_VERSION)`; a kernel version string is not an adequate capability test because distribution kernels may backport features or differ in configuration. Landlock must also be enabled in the running kernel configuration.
 
-**Provisional floor:** if the selected filesystem policy requires both cross-directory rename/link controls and explicit truncation denial, require Landlock ABI >= 3 (mainline Linux 6.2) in addition to `openat2`. If the chosen network policy requires Landlock TCP port restrictions, require ABI >= 4 (mainline Linux 6.7) as well. Do not treat ABI 4 as GitHub-only egress: Landlock TCP rules are port-based, not destination-domain rules. A separate enforceable egress policy/proxy is required to restrict the agent to GitHub endpoints. If DNS is to be restricted at the UDP layer, ABI 10 rights and the ephemeral UDP bind behaviour must be qualified; otherwise use a separately constrained resolver/proxy policy.
+**Provisional floor:** if the selected filesystem policy requires both cross-directory rename/link controls and explicit truncation denial, require Landlock ABI >= 3 (mainline Linux 6.2) in addition to `openat2`. If the chosen network policy requires Landlock TCP port restrictions, require ABI >= 4 (mainline Linux 6.7) as well. Do not treat ABI 4 as GitHub-only egress: Landlock TCP rules are port-based, not destination-domain rules. A separate enforceable egress policy/proxy is required to restrict the agent to GitHub endpoints. If DNS is to be restricted at the UDP layer, ABI 10 rights (mainline Linux 7.2) and the ephemeral UDP bind behaviour must be qualified; otherwise use a separately constrained resolver/proxy policy. The Landlock ABI 10 UDP rights were merged into the Linux 7.2 development cycle; query the runtime ABI rather than inferring support from the kernel release string.
 
 This is a provisional capability floor, not a release support declaration. #189 must freeze the actual required rights and network design before #171 may declare a supported Linux matrix. Unsupported ABI/configuration must fail closed; no best-effort reduction of handled rights is acceptable if it removes a required security control.
 
@@ -82,6 +82,8 @@ Primary references:
 - Linux Landlock kernel documentation: https://docs.kernel.org/userspace-api/landlock.html
 - Linux man-pages Landlock ABI/kernel mapping: https://www.kernel.org/pub/linux/docs/man-pages/book/man-pages-6.16.pdf#page=3580
 - `openat2(2)`: https://man7.org/linux/man-pages/man2/openat2.2.html
+- Linux 7.2-rc1 Landlock merge (UDP access controls): https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/%2B/5e2e14749c3d969e263a879db104db6e9f0eb484
+- Current Landlock ABI documentation (UDP network controls since ABI 10): https://docs.kernel.org/userspace-api/landlock.html
 
 
 ## 3. Windows decision details
