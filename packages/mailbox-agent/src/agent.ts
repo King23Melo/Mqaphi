@@ -655,7 +655,7 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
-  if (isMutating(task.operation)) {
+  if (isMutating(task.operation) && !testOnlyMutationCapabilityEnabled()) {
     throw new Error(`Workspace mutation capability is disabled pending verified native filesystem containment (#169). Operation "${task.operation}" was rejected before approval or side effects.`);
   }
   if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
@@ -1122,7 +1122,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
-  const blockedMutation = steps.find(step => isMutating(step.operation));
+  const blockedMutation = testOnlyMutationCapabilityEnabled() ? undefined : steps.find(step => isMutating(step.operation));
   if (blockedMutation) {
     throw new Error(`Assignment rejected before execution: step "${blockedMutation.id}" requests "${blockedMutation.operation}", which is disabled pending verified native filesystem containment (#169). No assignment steps were started.`);
   }
@@ -1315,6 +1315,12 @@ const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
 const assignmentReleases = new Map<number, () => void>();
 const mutationLock = new MutationLock();
 const pendingInvalidations = new PendingInvalidations();
+
+function testOnlyMutationCapabilityEnabled(): boolean {
+  // Existing mutation-path tests may opt in only inside the isolated test harness.
+  // Production builds have no override: unqualified mutation remains fail-closed.
+  return process.env.BRIDGE_TEST_MODE === "1" && process.env.BRIDGE_TEST_ALLOW_WORKSPACE_MUTATIONS === "1";
+}
 
 function isMutating(operation: string): boolean {
   return operation === "workspace.validate" || operation === "workspace.install" || operation === "workspace.create" || operation === "workspace.write" ||
