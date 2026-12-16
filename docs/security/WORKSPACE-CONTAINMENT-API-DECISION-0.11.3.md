@@ -306,3 +306,48 @@ Before #189 can be accepted, select one of:
 Do not claim the first option solely from a different UID/SID or AppContainer SID. Demonstrate the effective authority of the same-user adversary against the actual protected objects. Deterministic parent-relocation, target-swap, temporary-object and cleanup tests must use a separate process with the same logged-in user identity and synchronize at the exact native pre-commit boundary. A second-identity test remains useful supplemental evidence only.
 
 The administrator/root/kernel boundary remains separate and must be explicit. If no viable same-user boundary is demonstrated, all affected mutation operations remain disabled. This assessment does not authorize mutation-capable implementation, release or Arvelo execution.
+
+
+
+## 8. Architecture options after same-user threat confirmation (16 December 2026)
+
+This section narrows the architecture decision; it does not select or approve a mutation implementation.
+
+### Option A — privileged broker with protected execution identity
+
+A small, separately installed OS service owns the protected execution identity, staging root and policy. The VS Code extension submits bounded, schema-validated assignments over a narrow authenticated IPC protocol. The broker validates workspace identity and assignment authority independently; it does not trust caller-supplied paths or accept arbitrary commands. The worker and all descendants run under a restricted identity and inherit process/network confinement.
+
+**Advantages:** the interactive user's ordinary process token cannot directly modify service-owned staging objects; the security boundary is enforceable outside the user's normal process identity; unattended bounded execution remains possible inside staging.
+
+**Costs and risks:** installation, service lifecycle, privilege management, IPC authentication/authorization, upgrade/rollback, crash recovery and cross-platform parity become product responsibilities. A privileged broker is a high-value attack surface and requires a very small API, strict input validation, no arbitrary path/command primitive, auditable policy and independent security review. Service identity alone does not solve publication into a user-writable workspace.
+
+### Option B — protected staging with mediated, non-privileged publication
+
+The agent works only in a separately protected staging tree. The original workspace is treated as an input snapshot. Results are exported as a reviewed patch/change-set; the user or VS Code applies the change-set to the live workspace. The export must bind to source snapshot identity/content and report conflicts rather than silently overwriting concurrent edits.
+
+**Advantages:** the agent never directly mutates the live user workspace; the same-user namespace race is removed from the agent's own mutation path; no always-running privileged broker is required if staging is securely provisioned.
+
+**Costs and risks:** publication still occurs in a user-controlled namespace and must not be described as an atomic secure write by Mqaphi. The user/apply step may conflict with concurrent edits and is not unattended. A patch is a proposed change, not proof that the live workspace still matches the source snapshot.
+
+**Security boundary:** this is the conservative baseline if a separately protected broker cannot be justified. Mqaphi may generate and validate changes in staging, but live-workspace publication remains explicitly user-mediated and outside the agent's mutation authority.
+
+### Option C — same-user agent with permissions, locks or AppContainer/Landlock only
+
+This option is rejected for the confirmed threat model. The competing process shares the user's authority to change user-owned namespace entries and may not cooperate with locks. Landlock/AppContainer restrict the agent's descendants, not the separate competing process. These controls may be defense in depth but cannot be the sole namespace-exclusion guarantee.
+
+### Required comparison and provisional recommendation
+
+The next design review must compare Option A and Option B against: same-user namespace authority; pre-existing handles; parent relocation; target-name substitution; crash/restart; VS Code concurrent edits; Git/npm caches; mailbox credentials; network egress; installation and upgrade; user consent; supportability; and failure recovery.
+
+**Provisional recommendation:** use Option B as the safe product baseline unless Option A can demonstrate a materially stronger, independently reviewable end-to-end boundary, including safe publication into the live workspace. Do not build a privileged broker merely to preserve unattended mutation if its publication step remains vulnerable. If neither option proves safe live publication, retain staging-only execution and user-mediated patch application; do not claim that the live workspace is protected by the agent.
+
+### Decision gates
+
+1. Product owner accepts the execution model and its editability/consent trade-offs.
+2. Security review defines trust boundaries for staging, IPC (if any), source snapshot and publication.
+3. Platform designs provide concrete identity, ACL/ownership, handle and lifecycle proofs.
+4. Same-user competing-process tests exercise the actual installed identity and protected objects.
+5. Parent ancestry and target-name conditional identity are proven independently.
+6. Only then may #189 be accepted and mutation-capable work in #171/#172 be considered.
+
+No option in this section authorizes mutation of the live workspace. #169 remains HIGH / RELEASE BLOCKER; Mqaphi remains HOLD; Arvelo execution remains prohibited.
