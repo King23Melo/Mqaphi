@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, markAssignmentSucceeded, invalidateAssignmentForReview, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds: declaredStepIds.length ? declaredStepIds : ["placeholder"] });
 
@@ -10,7 +10,7 @@ const persistedState = (base: ReturnType<typeof record>, state: ReturnType<typeo
 const completedRecord = (id: string, deps: string[] = []) => {
   const running = transitionAssignment(record(id, deps, ["completed"]), { state: "running", slotHeld: true });
   const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "completed"), "completed", 1);
-  return persistedState(checkpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
+  return markAssignmentSucceeded(checkpointed);
 };
 
 
@@ -275,12 +275,9 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
     state: "running", slotHeld: true
   }), "write-file");
   assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /durable execution boundary/);
-  const accepted = persistedState(completedRecord("ACCEPTED"), "lead-engineer-accepted", { slotHeld: false });
+  const accepted = applyLeadEngineerCommand(completedRecord("ACCEPTED"), { action: "accept", assignmentId: "ACCEPTED" }, "King23Melo");
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
-  const invalidated = transitionAssignment(running, {
-    state: "invalidated-dependency-review", slotHeld: true,
-    error: "Rejected while an approved step was already executing."
-  });
+  const invalidated = invalidateAssignmentForReview(running, "Rejected while an approved step was already executing.");
   const checkpointed = checkpointAssignmentStep(invalidated, "write-file", 1);
   assert.equal(checkpointed.state, "invalidated-dependency-review");
   assert.equal(checkpointed.slotHeld, true);
@@ -346,10 +343,7 @@ test("concurrent rejection and read-only checkpoint preserve whichever durable d
 
   // Rejection obtains the lock while the read-only operation is still running.
   await lock.run(async () => {
-    durable = transitionAssignment(durable, {
-      state: "invalidated-dependency-review", slotHeld: true,
-      error: "Rejected while read-only step was active."
-    });
+    durable = invalidateAssignmentForReview(durable, "Rejected while read-only step was active.");
   });
   releaseRead();
   await readStep;
@@ -373,10 +367,7 @@ test("mutating side effect and checkpoint serialize against rejection", async ()
     await sideEffectGate; // The real agent holds this lock through the side effect.
   });
   const rejection = lock.run(async () => {
-    durable = transitionAssignment(durable, {
-      state: "invalidated-dependency-review", slotHeld: true,
-      error: "Rejected while mutation was in flight."
-    });
+    durable = invalidateAssignmentForReview(durable, "Rejected while mutation was in flight.");
   });
   releaseSideEffect();
   await Promise.all([mutation, rejection]);
@@ -400,10 +391,7 @@ test("checkpoint wins the mutation lane first, then rejection preserves its comp
     durable = checkpointAssignmentStep(durable, "write", 1);
   });
   await lock.run(async () => {
-    durable = transitionAssignment(durable, {
-      state: "invalidated-dependency-review", slotHeld: true,
-      error: "Prerequisite rejected after checkpoint."
-    });
+    durable = invalidateAssignmentForReview(durable, "Prerequisite rejected after checkpoint.");
   });
   assert.equal(durable.state, "invalidated-dependency-review");
   assert.equal(durable.nextStepIndex, 1);
@@ -420,10 +408,7 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
   });
   let sideEffectStarted = false;
   await lock.run(async () => {
-    durable = transitionAssignment(durable, {
-      state: "invalidated-dependency-review", slotHeld: true,
-      error: "Prerequisite rejected before mutation."
-    });
+    durable = invalidateAssignmentForReview(durable, "Prerequisite rejected before mutation.");
   });
   await lock.run(async () => {
     if (durable.state !== "running") throw new Error("Assignment invalidated before mutation.");
@@ -448,16 +433,13 @@ test("terminal success publication and rejection have one serialized lifecycle o
   const reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
 
   const terminal = lock.run(async () => {
-    durable = transitionAssignment(durable, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+    durable = markAssignmentSucceeded(durable);
     await reportGate; // The final externally visible result is posted while holding the lane.
     reportPublished = true;
   });
   const rejection = lock.run(async () => {
     assert.equal(reportPublished, true, "rejection must wait for terminal result publication");
-    durable = transitionAssignment(durable, {
-      state: "invalidated-dependency-review", slotHeld: false,
-      error: "Rejected after terminal result publication."
-    });
+    durable = invalidateAssignmentForReview(durable, "Rejected after terminal result publication.");
     rejectionApplied = true;
   });
   releaseReport();
@@ -562,7 +544,7 @@ test("worker success, persisted success, and Lead Engineer acceptance require th
     "first", 1
   );
   assert.throws(
-    () => transitionAssignment(partial, { state: "agent-succeeded-awaiting-review", slotHeld: false }),
+    () => markAssignmentSucceeded(partial),
     /every declared step/
   );
   const forgedSuccess = { ...partial, state: "agent-succeeded-awaiting-review" } as never;
@@ -589,10 +571,10 @@ test("central transition graph rejects every unlisted state change and permits e
       const running = transitionAssignment(record(id, [], ["complete"]), { state: "running", slotHeld: true });
       const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "complete"), "complete", 1);
       if (state === "running") return checkpointed;
-      const review = transitionAssignment(checkpointed, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+      const review = markAssignmentSucceeded(checkpointed);
       return state === "agent-succeeded-awaiting-review"
         ? review
-        : transitionAssignment(review, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() } });
+        : applyLeadEngineerCommand(review, { action: "accept", assignmentId: id }, "King23Melo");
     }
     return validateDurableAssignment({
       ...record(id),
@@ -604,15 +586,19 @@ test("central transition graph rejects every unlisted state change and permits e
   for (const from of states) {
     for (const to of states) {
       const allowed = isAllowedAssignmentTransition(from, to);
-      assert.equal(allowed, (() => {
+      const privilegedTargets = new Set(["paused-at-checkpoint", "agent-succeeded-awaiting-review", "lead-engineer-accepted", "reopened-ready-to-resume", "invalidated-dependency-review", "cancelled"]);
+      const genericAllowed = allowed && (from === to || !privilegedTargets.has(to));
+      assert.equal(genericAllowed, (() => {
         try { transitionAssignment(source(from), { state: to }); return true; }
         catch { return false; }
-      })(), `transition graph and enforcement disagree for ${from} -> ${to}`);
+      })(), `generic authority boundary disagrees for ${from} -> ${to}`);
       if (!allowed) {
         assert.throws(
           () => transitionAssignment(source(from), { state: to }),
           new RegExp(`Illegal assignment lifecycle transition: ${from} -> ${to}`)
         );
+      } else if (from !== to && privilegedTargets.has(to)) {
+        assert.throws(() => transitionAssignment(source(from), { state: to }), /requires its dedicated operation/);
       }
     }
   }
