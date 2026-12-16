@@ -46,6 +46,32 @@ All operations must use the same containment boundary:
 
 A path string may be retained for display and audit, but it must not become the authority for a later filesystem mutation.
 
+
+### 3.2.1 Operation-specific namespace guarantees
+
+The common API must distinguish **exclusive create** from **conditional replace**. They are not interchangeable and must not share an assumed safety guarantee.
+
+| Operation | Required commit-time condition | Disposition until proven |
+|---|---|---|
+| `workspace.create` | The destination name is absent at the instant of an exclusive, parent-handle-relative create. Existing names, including links/reparse entries, cause rejection. | May be enabled only after the platform prototype proves atomic no-replace creation against the retained parent object. |
+| `workspace.write` / replace | The destination name still refers to the exact object whose identity/content preconditions were verified, at the instant the replacement commits. | **Fail closed** unless the platform proves an atomic conditional-replace transaction or an OS-enforced namespace-exclusion mechanism. |
+| `workspace.restore` | Both the verified backup object and the destination precondition remain bound through the commit; no attacker-substituted backup or destination may be consumed. | **Fail closed** until the same conditional-replace guarantee is proven for restore. |
+| temporary cleanup | The entry being deleted is the exact temporary object created by this operation, addressed through the retained parent handle. | Never delete by a reconstructed path; if identity cannot be established, report cleanup failure and leave the object untouched. |
+
+A retained parent directory handle prevents a parent-path redirection, but **does not by itself make replacement conditional on the target name's previously observed identity**. A target file handle identifies an object; it does not automatically reserve the directory entry that names that object.
+
+The platform prototype must therefore demonstrate one of these mechanisms before replace/restore can be accepted:
+
+1. A kernel-enforced conditional namespace operation that compares the expected target identity as part of the commit; or
+2. An OS-enforced exclusive namespace-ownership boundary that prevents every untrusted concurrent writer from changing the relevant directory entry for the entire verify-to-commit interval.
+
+Advisory locks, in-process mutexes, repeated `stat`/`realpath`, and post-rename verification are not sufficient against a non-cooperating process with directory write access. A rollback after discovering a target swap is also not equivalent to an atomic conditional commit.
+
+If neither mechanism can be proven on a supported platform, replace and restore remain unavailable on that platform. The team must not silently weaken the stated threat model or reclassify a best-effort operation as secure. Any proposed narrowing of the threat model requires explicit security review and approval in #189 and #169.
+
+The Linux prototype must explicitly resolve the target-swap case; `openat2` plus `renameat2` alone is not accepted as proof of conditional replacement. The Windows prototype must prove the complete `NtCreateFile`/handle-relative rename transaction, including whether share-mode exclusion actually prevents every relevant competing rename/delete case on each supported filesystem. API availability or documentation alone is not qualification evidence.
+
+
 ### 3.3 Process execution
 - The mailbox agent must establish the platform sandbox before parsing or dispatching assignments.
 - Git, npm, test runners, shell processes and all descendants must inherit the same restricted security context.
