@@ -246,11 +246,8 @@ async function postIssueComment(issueNumber: number, marker: string, commentBody
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
   const comments = await fetchAllIssueComments(issueNumber);
-  let latest: DurableAssignment | undefined;
-  let latestWasLegacy = false;
-  const declaredStepIds = task.operation === "assignment.execute" && Array.isArray(task.args.steps)
-    ? (task.args.steps as Array<{ id: string }>).map(step => step.id)
-    : [];
+  const currentRecords: DurableAssignment[] = [];
+  const legacyRecords: Array<{ revision: number; value: unknown }> = [];
   for (const comment of comments) {
     if (!isAuthorizedActor(comment.user?.login, allowedActor)) continue;
     const body = String(comment.body ?? "");
@@ -259,27 +256,45 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const raw = JSON.parse(stateJson) as { schemaVersion?: number };
-      const legacy = raw.schemaVersion === 1;
-      const parsed = legacy
-        ? migrateLegacyDurableAssignment(raw, declaredStepIds)
-        : validateDurableAssignment(raw);
-      // Return the issue's existing record even if the current task envelope was edited.
-      // ensureAssignmentState will convert identity drift into a held failure.
+      const raw = JSON.parse(stateJson) as { schemaVersion?: number; revision?: number };
+      if (raw.schemaVersion === 1) {
+        if (!Number.isSafeInteger(raw.revision) || Number(raw.revision) < 1) throw new Error("Invalid legacy revision.");
+        legacyRecords.push({ revision: Number(raw.revision), value: raw });
+      } else {
+        currentRecords.push(validateDurableAssignment(raw));
+      }
+    } catch {
+      throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`);
+    }
+  }
+  // Once a v2 record exists, it supersedes every historical v1 comment. Never
+  // re-migrate old comments on later polls or compare a fresh migration timestamp.
+  if (currentRecords.length) {
+    let latest: DurableAssignment | undefined;
+    for (const parsed of currentRecords) {
       if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
         throw new Error(`Conflicting durable assignment records share revision ${parsed.revision} on issue #${issueNumber}.`);
       }
-      if (!latest || parsed.revision > latest.revision) {
-        latest = parsed;
-        latestWasLegacy = legacy;
-      }
-    } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
+      if (!latest || parsed.revision > latest.revision) latest = parsed;
+    }
+    return latest;
   }
-  if (latest && latestWasLegacy) {
-    // Persist schema v2 before the migrated record can be scheduled or resumed.
-    await postIssueComment(issueNumber, STATE_MARKER, `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(latest)}`);
+  if (!legacyRecords.length) return undefined;
+  let latestLegacy: { revision: number; value: unknown } | undefined;
+  for (const item of legacyRecords) {
+    if (latestLegacy && item.revision === latestLegacy.revision &&
+        JSON.stringify(item.value) !== JSON.stringify(latestLegacy.value)) {
+      throw new Error(`Conflicting legacy assignment records share revision ${item.revision} on issue #${issueNumber}.`);
+    }
+    if (!latestLegacy || item.revision > latestLegacy.revision) latestLegacy = item;
   }
-  return latest;
+  const declaredStepIds = task.operation === "assignment.execute" && Array.isArray(task.args.steps)
+    ? (task.args.steps as Array<{ id: string }>).map(step => step.id)
+    : [];
+  const migrated = migrateLegacyDurableAssignment(latestLegacy!.value, declaredStepIds);
+  // Persist schema v2 before the migrated record can be scheduled or resumed.
+  await postIssueComment(issueNumber, STATE_MARKER, `<!-- ${STATE_MARKER} -->\n${JSON.stringify(migrated)}`);
+  return migrated;
 }
 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
