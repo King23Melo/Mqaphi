@@ -316,7 +316,11 @@ export function invalidateAssignmentForReview(record: DurableAssignment, reason:
   return applyAssignmentTransition(record, {
     state: "invalidated-dependency-review",
     slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
-    activeStepId: undefined,
+    // Preserve the in-flight step boundary when invalidation races with a worker.
+    // The worker may still need to durably checkpoint a side effect that completed
+    // before it observed the invalidation. The checkpoint helper preserves the
+    // invalidated state and slot ownership; it cannot restore execution authority.
+    activeStepId: record.state === "running" ? record.activeStepId : undefined,
     pausedAtCheckpoint: undefined,
     error: reason.slice(0, 3000),
     ...(leadEngineer ? { leadEngineer } : {})
