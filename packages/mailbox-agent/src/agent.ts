@@ -1401,6 +1401,14 @@ async function processIssue(issue: any): Promise<void> {
     const result: unknown = await executeTask();
     let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
+      // Test-only barrier: keep the durable state running long enough for the next
+      // mailbox poll to snapshot it before the worker commits its terminal state.
+      // This makes stale-snapshot reconciliation deterministic without changing
+      // production execution timing.
+      const testWorkerCompletionDelay = Number(task.args.testWorkerCompletionDelayMs);
+      if (process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(testWorkerCompletionDelay) && testWorkerCompletionDelay > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(testWorkerCompletionDelay, 1000)));
+      }
       await withMutationLock(async () => {
         await assertAssignmentEnvelopeUnchanged(issue, task!);
         durable = await readAssignmentState(issue.number, task!) ?? durable;
