@@ -121,6 +121,20 @@ export function assertAssignmentEnvelopeIdentity(
   }
 }
 
+/** Migrate only pristine queued v1 records; progressed v1 checkpoints lack a verifiable declared plan. */
+export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: string[]): DurableAssignment {
+  if (!value || typeof value !== "object") throw new Error("Invalid legacy durable assignment record.");
+  const legacy = value as Record<string, unknown>;
+  if (legacy.schemaVersion !== 1 || legacy.state !== "queued" ||
+      legacy.nextStepIndex !== 0 || !Array.isArray(legacy.completedStepIds) ||
+      legacy.completedStepIds.length !== 0 || legacy.activeStepId !== undefined ||
+      legacy.failedStepId !== undefined || legacy.pausedAtCheckpoint !== undefined ||
+      legacy.slotHeld === true) {
+    throw new Error("Progressed schema-v1 assignment has no immutable declared-step proof; refusing migration or execution.");
+  }
+  return validateDurableAssignment({ ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds] });
+}
+
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
   const declaredStepIds = [...input.declaredStepIds];
   if (declaredStepIds.length < 1 || declaredStepIds.length > 20 || declaredStepIds.some(id => !/^[A-Za-z0-9._-]{1,80}$/.test(id)) || new Set(declaredStepIds).size !== declaredStepIds.length) {
