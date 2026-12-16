@@ -38,6 +38,32 @@ test("durable records validate and reconstruct revisioned state", () => {
   assert.throws(() => validateAssignmentCollection([a, a]), /Duplicate durable assignment/);
 });
 
+test("persisted lifecycle states enforce durable execution-slot ownership", () => {
+  const queued = record("SLOT");
+  assert.throws(() => validateDurableAssignment({ ...queued, slotHeld: true }), /schema validation/);
+
+  const running = dispatchAssignment(record("RUN", [], ["one"]));
+  assert.throws(() => validateDurableAssignment({ ...running, slotHeld: false }), /schema validation/);
+
+  const pausedRunning = dispatchAssignment(record("PAUSE", [], ["one"]));
+  const pausedStep = checkpointAssignmentStep(startAssignmentStep(pausedRunning, "one"), "one", 1);
+  const paused = pauseAssignmentAtCheckpoint(pausedStep, 1);
+  assert.throws(() => validateDurableAssignment({ ...paused, slotHeld: false }), /schema validation/);
+
+  const failed = failAssignment(dispatchAssignment(record("FAIL", [], ["one"])), "failure");
+  assert.throws(() => validateDurableAssignment({ ...failed, slotHeld: false }), /schema validation/);
+
+  const succeeded = completedRecord("SUCCESS");
+  assert.throws(() => validateDurableAssignment({ ...succeeded, slotHeld: true }), /schema validation/);
+  const accepted = applyLeadEngineerCommand(succeeded, { action: "accept", assignmentId: succeeded.assignmentId }, "King23Melo");
+  assert.throws(() => validateDurableAssignment({ ...accepted, slotHeld: true }), /schema validation/);
+
+  const cancelled = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: failed.assignmentId, resolution: "cancel" }, "King23Melo");
+  assert.throws(() => validateDurableAssignment({ ...cancelled, slotHeld: true }), /schema validation/);
+  const reopened = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: failed.assignmentId, resolution: "resume" }, "King23Melo");
+  assert.throws(() => validateDurableAssignment({ ...reopened, slotHeld: true }), /schema validation/);
+});
+
 test("Lead Engineer commands parse strictly and reject incomplete reject/resolve", () => {
   assert.deepEqual(parseLeadEngineerCommand("/mqaphi accept A"), { action: "accept", assignmentId: "A" });
   assert.deepEqual(parseLeadEngineerCommand("/bridge accept A"), { action: "accept", assignmentId: "A" }, "legacy /bridge alias remains supported");
