@@ -186,7 +186,7 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
   const immutableFields = ["schemaVersion", "declaredStepIds", "assignmentId", "issueNumber", "taskId", "dependsOn",
-    "planSha256", "expectedWorkspaceRoot", "envelopeRevision", "nextStepIndex", "completedStepIds"];
+    "planSha256", "expectedWorkspaceRoot", "envelopeRevision", "nextStepIndex", "completedStepIds", "activeStepId", "failedStepId"];
   if (immutableFields.some(field => Object.prototype.hasOwnProperty.call(patch, field))) {
     throw new Error("Assignment identity, plan and checkpoint fields may only be changed through their dedicated lifecycle constructors.");
   }
@@ -199,6 +199,31 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 }
 
 /** Persist a completed in-flight step without undoing a concurrent Lead Engineer invalidation. */
+/** Begin only the next declared step; generic lifecycle transitions cannot forge this boundary. */
+export function startAssignmentStep(record: DurableAssignment, stepId: string): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Only the next declared step may be marked active.");
+  }
+  return validateDurableAssignment({
+    ...record, activeStepId: stepId, failedStepId: undefined,
+    revision: record.revision + 1, updatedAt: new Date().toISOString()
+  });
+}
+
+/** Record a failed in-flight step without allowing a generic patch to rewrite its boundary. */
+export function failAssignmentStep(record: DurableAssignment, stepId: string, error: string): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== stepId ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Only the active declared step can be recorded as failed.");
+  }
+  return validateDurableAssignment({
+    ...record, state: "failed-awaiting-resolution", slotHeld: true,
+    activeStepId: undefined, failedStepId: stepId, error: error.slice(0, 3000),
+    revision: record.revision + 1, updatedAt: new Date().toISOString()
+  });
+}
+
 export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
       nextStepIndex !== record.nextStepIndex + 1 ||
@@ -236,12 +261,15 @@ export function markAssignmentIntegrityFailure(record: DurableAssignment, reason
   if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "paused-at-checkpoint" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
-    return transitionAssignment(record, {
+    return validateDurableAssignment({
+      ...record,
       state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
       slotHeld: completed ? false : true,
       activeStepId: undefined,
       pausedAtCheckpoint: undefined,
-      error: `Assignment integrity failure: ${reason}`.slice(0, 3000)
+      error: `Assignment integrity failure: ${reason}`.slice(0, 3000),
+      revision: record.revision + 1,
+      updatedAt: new Date().toISOString()
     });
   }
   throw new Error(reason);
@@ -317,14 +345,17 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
 export function recoverInterruptedAssignment(record: DurableAssignment): DurableAssignment {
   if (record.state !== "running") return record;
   const interruptedStep = record.activeStepId;
-  return transitionAssignment(record, {
+  return validateDurableAssignment({
+    ...record,
     state: "failed-awaiting-resolution",
     slotHeld: true,
     ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
     activeStepId: undefined,
     error: interruptedStep
       ? `Agent restarted while step "${interruptedStep}" was in progress. Its side effects may be partial; inspect workspace state before issuing /mqaphi resolve <id> resume or cancel.`
-      : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel."
+      : "Agent restarted while this assignment was running. Inspect workspace effects, then issue /bridge resolve <id> resume or cancel.",
+    revision: record.revision + 1,
+    updatedAt: new Date().toISOString()
   });
 }
 
