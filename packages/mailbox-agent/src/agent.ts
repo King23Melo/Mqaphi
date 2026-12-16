@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, migrateLegacyDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -255,7 +255,11 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = validateDurableAssignment(JSON.parse(stateJson));
+      const raw = JSON.parse(stateJson) as Record<string, unknown>;
+      const declaredStepIds = (task.args.steps as Array<{ id: string }>).map(step => step.id);
+      const parsed = raw.schemaVersion === 1
+        ? migrateLegacyDurableAssignment(raw, declaredStepIds)
+        : validateDurableAssignment(raw);
       // Return the issue's existing record even if the current task envelope was edited.
       // ensureAssignmentState will convert identity drift into a held failure.
       if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
@@ -357,7 +361,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     const priorComments = await fetchAllIssueComments(issue.number);
     const hasProgress = hasAssignmentProgressMarker(priorComments.map(comment => String(comment.body ?? "")));
     assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels, hasProgress);
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, declaredStepIds: (task.args.steps as Array<{ id: string }>).map(step => step.id), expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
     try {
@@ -1407,7 +1411,7 @@ async function processIssue(issue: any): Promise<void> {
         if (durable!.state === "running") {
           durable = transitionAssignment(durable!, assignmentFailed
             ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-            : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task!.args.steps as unknown[]).length });
+            : { state: "agent-succeeded-awaiting-review", slotHeld: false });
           await persistAssignmentState(issue, durable!);
         } else {
           // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
