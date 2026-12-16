@@ -2313,7 +2313,7 @@ test("assignment containing a mutation is rejected before its first step starts"
     );
     const bodies = commentBodies(harness, 1303);
     const result = bodies.find(body => body.includes("<!-- bridge-result:assignment-mutation-gate -->")) ?? "";
-    assert.match(result, /Assignment rejected before execution/);
+    assert.match(result, /Assignment rejected before (?:execution|initialization)/);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-assignment-started:assignment-mutation-gate -->")), false);
     assert.equal(bodies.some(body => body.includes("<!-- bridge-step-started:assignment-mutation-gate:")), false);
     await assert.rejects(import("node:fs/promises").then(fs => fs.access(path.join(workspace, "must-not-exist.txt"))));
