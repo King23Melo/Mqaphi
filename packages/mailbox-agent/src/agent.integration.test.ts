@@ -89,6 +89,10 @@ class AgentHarness {
     this.failedCommentReads.set(issueNumber, count);
   }
 
+  clearCommentReadFailures(issueNumber: number): void {
+    this.failedCommentReads.delete(issueNumber);
+  }
+
   failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
     this.ambiguousStateWrites.set(issueNumber, count);
   }
@@ -1912,7 +1916,7 @@ test("finalizer comment-read failures retain the execution slot until a later au
   const first = makeIssue(1112, taskBody("finalizer-slot-owner-task", "assignment.execute", firstArgs));
   const second = makeIssue(1113, taskBody("finalizer-slot-waiter-task", "assignment.execute", secondArgs));
   const harness = new AgentHarness([first, second]);
-  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->", 8);
+  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->", 1000);
   let child: ChildProcess | undefined;
   try {
     await harness.start();
@@ -1930,13 +1934,12 @@ test("finalizer comment-read failures retain the execution slot until a later au
     releaseResult();
 
     await waitFor(
-      () => harness.remainingCommentReadFailures === 0,
-      "all injected finalizer/reconciliation comment-read failures",
+      () => harness.diagnostics(child!).includes("Could not reconcile final assignment state for issue #1112; retaining execution slot"),
+      "worker finalizer to observe the injected durable-state read failure",
       10_000,
       () => harness.diagnostics(child!)
     );
-    await new Promise(resolve => setTimeout(resolve, 100));
-
+    assert.ok(harness.remainingCommentReadFailures > 0, "read failures must remain armed while the lease-retention assertion is made");
     assert.equal(
       commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-started:finalizer-slot-waiter-task -->")),
       false,
@@ -1948,6 +1951,9 @@ test("finalizer comment-read failures retain the execution slot until a later au
       "queued assignment must not complete while the first assignment retains the slot"
     );
 
+    // Permit the next scheduler poll to read the durable terminal record. Only
+    // that successful reconstruction is allowed to release the retained lease.
+    harness.clearCommentReadFailures(1112);
     await waitFor(
       () => commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-result:finalizer-slot-waiter-task -->")),
       "queued assignment dispatch after a successful authoritative poll releases the slot",
