@@ -1670,6 +1670,122 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
 });
 
 
+test("dependency acceptance survives a stale running poll without duplicate recovery or dependent dispatch", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dependency-stale-poll-"));
+  const prerequisiteArgs = {
+    assignmentId: "dependency-prerequisite",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Complete prerequisite work while a poll retains a stale running snapshot.",
+    guidelines: ["Read-only workspace listing only."],
+    dependsOn: [],
+    testPollDelayAfterStateReadMs: 2500,
+    steps: [{ id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const dependentArgs = {
+    assignmentId: "dependency-dependent",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Remain blocked until explicit Lead Engineer acceptance.",
+    guidelines: ["Do not execute before prerequisite acceptance."],
+    dependsOn: ["dependency-prerequisite"],
+    steps: [{ id: "must-wait", instruction: "List the workspace root after acceptance.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const prerequisite = makeIssue(802, taskBody("dependency-prerequisite-task", "assignment.execute", prerequisiteArgs));
+  const dependent = makeIssue(803, taskBody("dependency-dependent-task", "assignment.execute", dependentArgs));
+  const harness = new AgentHarness([prerequisite, dependent]);
+  const releaseWorker = harness.pauseComment(802, "<!-- bridge-assignment-started:dependency-prerequisite-task -->");
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => harness.isPauseReachedFor(802) && stdout.includes('"type":"test_stale_running_snapshot_observed"'),
+      "prerequisite worker barrier and stale running snapshot capture",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+
+    // The poll is now holding a running snapshot while the worker is prevented
+    // from completing. Release it, then require terminal persistence before
+    // issuing acceptance. The delayed poll must reconcile the newer revision.
+    releaseWorker();
+    await waitFor(
+      () => commentBodies(harness, 802).some(body => body.includes("<!-- bridge-result:dependency-prerequisite-task -->")),
+      "prerequisite result publication",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const readState = (number: number): Record<string, any> | undefined => {
+      const marker = "<!-- bridge-assignment-state:v1 -->";
+      const states = commentBodies(harness, number).filter(body => body.includes(marker));
+      const last = states.at(-1);
+      if (!last) return undefined;
+      try { return JSON.parse(last.slice(last.indexOf(marker) + marker.length).trim()); }
+      catch { return undefined; }
+    };
+    await waitFor(
+      () => readState(802)?.state === "agent-succeeded-awaiting-review" &&
+        readState(803)?.state === "queued" &&
+        dependent.labels.some(label => label.name === "bridge-blocked"),
+      "prerequisite awaiting review and dependent still blocked",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(commentBodies(harness, 803).some(body => body.includes("<!-- bridge-started:dependency-dependent-task -->")), false);
+
+    harness.addComment(802, "/bridge accept dependency-prerequisite");
+    await waitFor(
+      () => readState(802)?.state === "lead-engineer-accepted" &&
+        commentBodies(harness, 803).some(body => body.includes("<!-- bridge-result:dependency-dependent-task -->")),
+      "Lead Engineer acceptance and dependent completion",
+      15_000,
+      () => harness.diagnostics(child!)
+    );
+    await waitFor(
+      () => stdout.includes('"type":"test_stale_running_snapshot_reconciled"'),
+      "stale poll to reconcile the prerequisite's newer accepted/terminal state",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    const prerequisiteStates = commentBodies(harness, 802)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    const dependentStates = commentBodies(harness, 803)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(prerequisiteStates.some(state => state.state === "failed-awaiting-resolution"), false,
+      "stale running snapshot must not overwrite a newer successful prerequisite state");
+    assert.equal(prerequisiteStates.at(-1).state, "lead-engineer-accepted");
+    assert.equal(prerequisiteStates.at(-1).slotHeld, false);
+    assert.equal(dependentStates.at(-1).state, "agent-succeeded-awaiting-review");
+    assert.equal(dependentStates.at(-1).slotHeld, false);
+    for (const states of [prerequisiteStates, dependentStates]) {
+      const revisions = states.map(state => state.revision);
+      assert.deepEqual(revisions, [...new Set(revisions)].sort((a, b) => a - b),
+        "durable lifecycle revisions must be strictly increasing without duplicate writes");
+    }
+    assert.equal(
+      commentBodies(harness, 803).filter(body => body.includes("<!-- bridge-started:dependency-dependent-task -->")).length,
+      1,
+      "dependent must be dispatched exactly once after acceptance"
+    );
+    assert.equal(
+      commentBodies(harness, 803).filter(body => body.includes("<!-- bridge-step-started:dependency-dependent-task:must-wait -->")).length,
+      1,
+      "dependent operation must start exactly once"
+    );
+  } finally {
+    releaseWorker();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("dependent assignment stays blocked until its prerequisite is Lead Engineer accepted", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dependency-acceptance-gate-"));
   const prerequisite = makeIssue(802, taskBody("dependency-prerequisite-task", "assignment.execute", {
