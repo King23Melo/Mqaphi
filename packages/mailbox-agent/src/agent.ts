@@ -655,6 +655,9 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
 }
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
+  if (isMutating(task.operation)) {
+    throw new Error(`Workspace mutation capability is disabled pending verified native filesystem containment (#169). Operation "${task.operation}" was rejected before approval or side effects.`);
+  }
   if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
   const a = task.args;
   switch (task.operation) {
@@ -1119,6 +1122,10 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   const objective = String(task.args.objective);
   const guidelines = task.args.guidelines as string[];
   const steps = task.args.steps as Array<{ id: string; instruction: string; operation: string; args: Record<string, unknown> }>;
+  const blockedMutation = steps.find(step => isMutating(step.operation));
+  if (blockedMutation) {
+    throw new Error(`Assignment rejected before execution: step "${blockedMutation.id}" requests "${blockedMutation.operation}", which is disabled pending verified native filesystem containment (#169). No assignment steps were started.`);
+  }
   const completed: Array<{ id: string; operation: string; result: unknown }> = [];
   const startIndex = durable.nextStepIndex;
   const testPauseAfterCheckpoint = process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(task.args.testPauseAfterCheckpoint)
