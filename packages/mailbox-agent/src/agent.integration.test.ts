@@ -1050,9 +1050,7 @@ test("restart recovery refuses to resume when the active workspace differs from 
     expectedWorkspaceRoot: originalWorkspace,
     envelopeRevision: 2
   });
-  const interrupted = startAssignmentStep(transitionAssignment(initial, {
-    state: "running", slotHeld: true, startedAt: new Date().toISOString()
-  }), "must-not-resume");
+  const interrupted = startAssignmentStep(dispatchAssignment(initial), "must-not-resume");
   const seed: MockComment = {
     id: 930,
     user: { login: "King23Melo" },
