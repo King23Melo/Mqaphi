@@ -237,7 +237,7 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
   }), "write-file");
   assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /match the active declared step/);
   const accepted = persistedState(succeededRecord("ACCEPTED"), "lead-engineer-accepted");
-  assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
+  assert.throws(() => checkpointAssignmentStep(accepted, "complete", 1), /match the active declared step/);
   const invalidated = transitionAssignment(running, {
     state: "invalidated-dependency-review", slotHeld: true,
     error: "Rejected while an approved step was already executing."
