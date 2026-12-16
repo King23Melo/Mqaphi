@@ -35,8 +35,8 @@ async function run() {
     };
     try {
       // The source extension-host suite verifies that missing credentials
-      // reject startup. Keep this UI assertion out of the artifact smoke test:
-      // VS Code gives each extension an isolated API context.
+      // reject startup. The artifact smoke test focuses on loading the exact
+      // packaged extension and byte-for-byte payload parity.
       await vscode.commands.executeCommand("theBridge.startMailbox");
       assert.ok(warnings.some(message => /Connect the GitHub mailbox first/.test(message)),
         "single-workspace startup without a token must be rejected");
