@@ -268,7 +268,7 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
   const running = startAssignmentStep(transitionAssignment(record("RACE", [], ["write-file"]), {
     state: "running", slotHeld: true
   }), "write-file");
-  assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /advance exactly one position/);
+  assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /durable execution boundary/);
   const accepted = persistedState(record("ACCEPTED"), "lead-engineer-accepted");
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
   const invalidated = transitionAssignment(running, {
