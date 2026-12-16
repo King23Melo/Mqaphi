@@ -1352,7 +1352,7 @@ test("durable accepted state retries lifecycle-label reconciliation after a tran
   const running = dispatchAssignment(queued);
   const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "inspect"), "inspect", 1);
   const succeeded = persistedState(checkpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
-  const accepted = applyLeadEngineerCommand(succeeded, { action: "accept", assignmentId: "resume-assignment" }, "King23Melo");
+  const accepted = applyLeadEngineerCommand(succeeded, { action: "accept", assignmentId: args.assignmentId }, "King23Melo");
   const seed: MockComment = {
     id: 1300,
     user: { login: "King23Melo" },
