@@ -546,7 +546,7 @@ test("immutable declared step plan rejects skipped, reordered, repeated, and dir
 test("Lead Engineer cannot accept a success state with an incomplete declared plan", () => {
   const partial = transitionAssignment(
     checkpointAssignmentStep(
-      transitionAssignment(record("INCOMPLETE", [], ["first", "second"]), { state: "running", slotHeld: true }),
+      startAssignmentStep(transitionAssignment(record("INCOMPLETE", [], ["first", "second"]), { state: "running", slotHeld: true }), "first"),
       "first", 1
     ),
     { state: "agent-succeeded-awaiting-review", slotHeld: false }
