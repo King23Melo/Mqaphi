@@ -144,16 +144,26 @@ Windows has a documented handle-relative create/open candidate (`NtCreateFile`) 
 
 ## 4. Cross-platform operation matrix
 
-| Operation | Linux candidate | Windows candidate | Acceptance evidence |
+**Interpretation:** “Candidate” means a documented primitive suitable for an isolated prototype, not an accepted security guarantee. No mutation operation is approved until both parent-ancestry continuity (section 3.2.2) and the operation-specific namespace condition (section 3.2.1) are demonstrated on the supported OS/filesystem combination. If either invariant is not proven, the operation remains fail-closed.
+
+| Operation | Linux candidate | Windows candidate | Acceptance evidence / current disposition |
 |---|---|---|---|
-| Root binding | retained root FD + `fstat` | retained directory HANDLE + file ID/volume identity | rename/replace root during operation |
-| List/search | FD-relative traversal + `openat2` | handle-based component walk | no reparse/symlink traversal |
-| Read | `openat2` + opened-FD verification | `CreateFile3` no-redirection + handle verification; relative-open gap unresolved | target swap and parent swap tests |
-| Exclusive create | `openat2` + `O_EXCL` under parent FD | native relative create candidate unresolved | deterministic parent replacement + competing create |
-| Replace | retained parent FD + temp + rename; conditional target swap still unresolved | `SetFileInformationByHandle` relative rename; create/open gap unresolved | target swap immediately before replace |
-| Restore | same replace primitive plus verified backup handle | same Windows replace primitive plus verified backup handle | backup and destination substitution |
-| Cleanup | descriptor-relative unlink | handle-relative disposition/delete | cleanup cannot escape or delete attacker replacement |
-| Descendants | Landlock established before Node exec | AppContainer established before Node exec | child/grandchild escape tests |
+| Root binding | Retained root directory FD + `fstat` identity | Retained directory HANDLE + volume/file identity | Root replacement/relocation during operation; identity must remain bound. |
+| List/search | FD-relative component traversal using `openat2` with explicit beneath/no-symlink/no-magic-link resolution | Component-by-component `NtCreateFile` opens relative to retained directory HANDLEs; reject reparse points at every component | Symlink/reparse, magic-link, junction, hardlink and parent substitution tests. Read-only prototype only until traversal policy is accepted. |
+| Read | `openat2` relative to retained parent FD + opened-FD type/identity verification | `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` + opened-HANDLE type/volume/file identity verification; `FILE_OPEN_REPARSE_POINT` handled per component | Parent/target substitution tests and identity verification. `CreateFile3` is not the handle-relative primitive; it has no `RootDirectory` parameter. |
+| Exclusive create | `openat2`/descriptor-relative create with `O_CREAT | O_EXCL | O_NOFOLLOW` under retained parent FD | `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` and `FILE_CREATE`; documented create-only semantics | Deterministic competing-create and parent-relocation tests; filesystem qualification. Candidate only. Parent ancestry continuity remains unproven, so production create remains fail-closed. |
+| Replace/write | Retained parent FD + operation-owned temporary object + descriptor-relative rename candidate; no documented expected-target-identity compare in the cited rename modes | Retained parent HANDLE + operation-owned temporary object + handle-relative `FILE_RENAME_INFO.RootDirectory` candidate; documented API has no expected-target-file-ID compare | Pause after target precondition verification, swap destination entry, then resume. Reject without changing competitor. Both platforms remain fail-closed absent conditional commit or enforceable exclusive namespace ownership; ancestry continuity must also pass. |
+| Restore | Same conditional-replace requirements, with verified backup object identity and destination preconditions | Same conditional-replace requirements, with verified backup object identity and destination preconditions | Race backup and destination substitution independently; preserve sentinels. Fail-closed until both invariants pass. |
+| Cleanup | Descriptor-relative unlink of the exact operation-owned temporary object | Handle-relative disposition/delete of the exact operation-owned temporary object | Relocate parent after handle acquisition and substitute the original path; cleanup must not touch relocated/outside objects or attacker replacements. Fail-closed if ancestry continuity is not enforced. |
+| Descendants | Landlock established before Node exec; exact handled rights and runtime ABI must be queried | AppContainer established before Node exec; effective token, capabilities, ACLs and network policy must be verified | Child/grandchild inheritance and escape tests. Process confinement is separate from filesystem transaction safety. |
+
+### Matrix gaps that remain contract decisions
+
+- Freeze the Linux supported kernel/distribution/filesystem matrix and exact Landlock handled rights; runtime ABI query is mandatory. DNS/UDP and enforceable GitHub egress remain unresolved.
+- Freeze the Windows minimum supported build, supported filesystem list, effective AppContainer policy and the complete handle/share-mode transaction. No Windows minimum build is currently approved.
+- Neither platform has yet demonstrated parent-ancestry continuity against a competing process with sufficient namespace/ACL rights.
+- Neither platform has yet demonstrated target-name conditional identity for replace/restore.
+- Until these gaps are resolved and independently reviewed, the matrix is a research/prototype map, not a support declaration or mutation enablement decision.
 
 ## 5. Required prototypes and tests
 
