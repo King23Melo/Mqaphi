@@ -83,6 +83,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
         (!record.legacyUnverifiedCheckpoint || typeof record.legacyUnverifiedCheckpoint !== "object" ||
           !Array.isArray(record.legacyUnverifiedCheckpoint.completedStepIds) ||
           !record.legacyUnverifiedCheckpoint.completedStepIds.every(validId) ||
+          new Set(record.legacyUnverifiedCheckpoint.completedStepIds).size !== record.legacyUnverifiedCheckpoint.completedStepIds.length ||
           !Number.isSafeInteger(record.legacyUnverifiedCheckpoint.nextStepIndex) ||
           record.legacyUnverifiedCheckpoint.nextStepIndex < 0 ||
           (record.legacyUnverifiedCheckpoint.activeStepId !== undefined && !validId(record.legacyUnverifiedCheckpoint.activeStepId)) ||
@@ -254,8 +255,10 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 }
 
 export function startAssignmentStep(record: DurableAssignment, stepId: string): DurableAssignment {
-  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId) {
-    throw new Error("Active step must be the exact next declared step of a running assignment.");
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      (record.failedStepId !== undefined && record.failedStepId !== stepId) ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Active step must be the exact next declared step of a running assignment with no other step in flight.");
   }
   return applyAssignmentTransition(record, { slotHeld: true, activeStepId: stepId, failedStepId: undefined });
 }
