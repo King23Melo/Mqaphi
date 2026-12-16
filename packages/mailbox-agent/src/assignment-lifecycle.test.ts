@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = ["step-one", "step-two", "step-three"]) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds });
 const checkpointedRecord = (base: ReturnType<typeof record>, stepIds: string[]) => {
@@ -182,14 +182,20 @@ test("durable assignment plan fingerprint rejects edits and only migrates untouc
   assert.throws(() => bindAssignmentPlan(original, "b".repeat(64)), /plan changed/);
 
   const legacyQueued = JSON.parse(JSON.stringify(original)) as Record<string, unknown>;
+  legacyQueued.schemaVersion = 1;
+  delete legacyQueued.declaredStepIds;
   delete legacyQueued.planSha256;
-  const migrated = bindAssignmentPlan(validateDurableAssignment(legacyQueued), "c".repeat(64));
-  assert.equal(migrated.planSha256, "c".repeat(64));
-  assert.equal(migrated.revision, original.revision + 1);
+  const migrated = migrateLegacyDurableAssignment(legacyQueued, ["step-one", "step-two", "step-three"]);
+  const bound = bindAssignmentPlan(migrated, "c".repeat(64));
+  assert.equal(bound.planSha256, "c".repeat(64));
+  assert.equal(bound.schemaVersion, 2);
+  assert.equal(bound.legacyMigrationPending, true);
+  assert.equal(bound.revision, original.revision + 2);
 
-  const legacyProgressed = checkpointedRecord(original, ["step-one"]);
-  delete (legacyProgressed as { planSha256?: string }).planSha256;
-  assert.throws(() => bindAssignmentPlan(legacyProgressed, "c".repeat(64)), /has progressed/);
+  const progressedV2 = checkpointedRecord(original, ["step-one"]);
+  const legacyProgressed = { ...progressedV2, schemaVersion: 1 } as Record<string, unknown>;
+  delete legacyProgressed.declaredStepIds;
+  assert.throws(() => migrateLegacyDurableAssignment(legacyProgressed, ["step-one", "step-two", "step-three"]), /Progressed schema-v1/);
 });
 
 
