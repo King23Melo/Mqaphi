@@ -477,6 +477,7 @@ test("durable assignment identity rejects stale task IDs, assignment IDs, worksp
     taskId: "identity-task",
     dependsOn: [],
     planSha256: "d".repeat(64),
+    declaredStepIds: ["inspect"],
     expectedWorkspaceRoot: "C:\\Arvelo",
     envelopeRevision: 3
   });
@@ -547,7 +548,7 @@ test("immutable declared step plan rejects skipped, reordered, repeated, and dir
   assert.throws(() => transitionAssignment(inspected, { completedStepIds: ["inspect", "write"] } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { activeStepId: "write" } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { failedStepId: "write" } as never), /dedicated lifecycle operations/);
-  assert.throws(() => startAssignmentStep(inspected, "write"), /no other step in flight/);
+  assert.throws(() => startAssignmentStep(inspected, "verify"), /exact next declared step/);
   assert.throws(() => validateDurableAssignment({ ...inspected, completedStepIds: ["write"] }));
   assert.throws(() => validateDurableAssignment({ ...inspected, declaredStepIds: ["inspect", "verify", "write"] }));
 });
@@ -581,9 +582,10 @@ test("central transition graph rejects every unlisted state change and permits e
   ] as const;
   const source = (state: typeof states[number]) => {
     const id = "GRAPH-" + state.replace(/[^A-Za-z0-9]/g, "-");
-    if (state === "agent-succeeded-awaiting-review" || state === "lead-engineer-accepted") {
+    if (state === "running" || state === "agent-succeeded-awaiting-review" || state === "lead-engineer-accepted") {
       const running = transitionAssignment(record(id, [], ["complete"]), { state: "running", slotHeld: true });
       const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "complete"), "complete", 1);
+      if (state === "running") return checkpointed;
       const review = transitionAssignment(checkpointed, { state: "agent-succeeded-awaiting-review", slotHeld: false });
       return state === "agent-succeeded-awaiting-review"
         ? review
