@@ -106,6 +106,14 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.state === "paused-at-checkpoint" &&
         (record.pausedAtCheckpoint === undefined || record.pausedAtCheckpoint !== record.nextStepIndex ||
          record.activeStepId !== undefined || record.failedStepId !== undefined || record.slotHeld !== true)) ||
+      // Slot ownership is durable lifecycle state, not a best-effort scheduler hint.
+      // Reject tampered records that could leak or over-allocate one of the three slots.
+      ((record.state === "running" || record.state === "failed-awaiting-resolution") && record.slotHeld !== true) ||
+      ((record.state === "queued" || record.state === "blocked" || record.state === "agent-succeeded-awaiting-review" ||
+        record.state === "lead-engineer-accepted" || record.state === "reopened-ready-to-resume" || record.state === "cancelled") &&
+        record.slotHeld === true) ||
+      (record.state === "invalidated-dependency-review" &&
+        (record.activeStepId !== undefined || record.failedStepId !== undefined) && record.slotHeld !== true) ||
       (record.state === "lead-engineer-accepted" && record.leadEngineer?.decision !== "accepted") ||
       (record.state === "reopened-ready-to-resume" && record.leadEngineer?.decision !== "resumed") ||
       (record.state === "cancelled" && record.leadEngineer?.decision !== "cancelled") ||
