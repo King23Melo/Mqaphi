@@ -1592,7 +1592,7 @@ async function poll() {
         // Tell the integration harness that this poll has captured a running snapshot.
         // The harness can then release a deliberately paused worker and prove that
         // this poll re-reads its terminal state before orphan recovery.
-        process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_observed", issueNumber: issue.number }) + "\\n");
+        process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_observed", issueNumber: issue.number }) + "\n");
         await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 5000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
