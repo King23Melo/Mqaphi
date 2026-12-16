@@ -656,6 +656,12 @@ async function inspectGitPushTarget(): Promise<GitPushTarget> {
 
 async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, approvalGranted = false, approvedBackupSnapshot?: BackupMetadata, approvedGitPushTarget?: GitPushTarget, expectedWorkspaceRoot?: string) {
   if (expectedWorkspaceRoot) await assertWorkspaceIdentity(expectedWorkspaceRoot, workspace!, activeWorkspaceRoot);
+  // Until issue #169 has a proven native parent-and-target mutation primitive,
+  // fail closed before approval, backup creation, subprocess execution or any
+  // workspace side effect. Read-only operations remain available.
+  if (isMutating(task.operation)) {
+    throw new Error(`Workspace-mutating operation "${task.operation}" is disabled pending verified filesystem containment (issue #169). Read-only operations remain available.`);
+  }
   const a = task.args;
   switch (task.operation) {
     case "workspace.status": {
