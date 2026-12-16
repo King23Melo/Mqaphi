@@ -278,3 +278,31 @@ This record does not close #169, approve #171/#172, establish a native implement
 - Microsoft `CreateFile3`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfile3
 - Microsoft `FILE_RENAME_INFO`: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
 - Microsoft `SetFileInformationByHandle`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle
+
+
+## 7. Same-user competing-process assessment — required architecture consequence (16 December 2026)
+
+The Product Owner has confirmed that the adversary includes a non-cooperating process running under the same logged-in OS account as Mqaphi. This is stronger than testing a second unprivileged UID/SID and changes how the proposed namespace-lease candidates must be evaluated.
+
+### Linux protected-ancestor candidate
+
+The current proposal to protect the ancestor chain with ownership, mode bits and POSIX ACLs is not sufficient merely because the agent uses a dedicated UID. It must prove that the interactive same-user process cannot change the effective permissions, obtain equivalent namespace authority, or interfere through a privileged helper. If the agent and interactive process share a UID, the existing proposal itself records that the model is invalid; no second-UID-only test may be presented as satisfying the product threat model.
+
+The prototype/design must choose and prove a genuinely separate protected execution identity and its lifecycle, or protected staging with mediated user/VS Code access. It must specify how workspace content enters and leaves staging, how concurrent user edits are handled, and how Git/npm caches, temporary objects, mailbox credentials and recovery are isolated. Landlock applied to the agent and descendants does not confine an unrelated same-user process and therefore cannot substitute for namespace exclusion.
+
+### Windows DACL/share-mode candidate
+
+The DACL and retained no-delete-share handle proposal is not accepted based on ACL presence or a different low-privilege test. Evidence must show that a competing process with the same logged-in user token cannot rewrite the relevant DACL/ownership or exercise another namespace-changing path, and that the retained handle/share-mode design blocks every relevant rename/delete path on each supported filesystem. The prototype must record effective token SIDs, ownership, granted rights, inherited ACEs, handle access/share flags and filesystem identity. If the interactive user can alter the protection or an incompatible handle prevents safe acquisition, reject the lease; never retry with weaker sharing.
+
+AppContainer confines the agent and descendants, not an unrelated process outside the container. It is a separate control and cannot be counted as same-user namespace exclusion.
+
+### Required architecture decision and test change
+
+Before #189 can be accepted, select one of:
+- a separately protected execution identity with an OS-enforced boundary against the interactive same-user process;
+- protected staging with explicit VS Code/user mediation and a reviewed conditional import/export protocol; or
+- another documented OS primitive with equivalent same-user resistance.
+
+Do not claim the first option solely from a different UID/SID or AppContainer SID. Demonstrate the effective authority of the same-user adversary against the actual protected objects. Deterministic parent-relocation, target-swap, temporary-object and cleanup tests must use a separate process with the same logged-in user identity and synchronize at the exact native pre-commit boundary. A second-identity test remains useful supplemental evidence only.
+
+The administrator/root/kernel boundary remains separate and must be explicit. If no viable same-user boundary is demonstrated, all affected mutation operations remain disabled. This assessment does not authorize mutation-capable implementation, release or Arvelo execution.
