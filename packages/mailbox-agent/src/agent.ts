@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -1401,7 +1401,7 @@ async function processIssue(issue: any): Promise<void> {
           throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
         }
         const dispatchedAt = new Date().toISOString();
-        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? dispatchedAt, lastDispatchedAt: dispatchedAt });
+        durable = dispatchAssignment(latest, dispatchedAt);
         await persistAssignmentState(issue, durable);
       });
     }
