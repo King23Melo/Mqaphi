@@ -72,6 +72,22 @@ If neither mechanism can be proven on a supported platform, replace and restore 
 The Linux prototype must explicitly resolve the target-swap case; `openat2` plus `renameat2` alone is not accepted as proof of conditional replacement. The Windows prototype must prove the complete `NtCreateFile`/handle-relative rename transaction, including whether share-mode exclusion actually prevents every relevant competing rename/delete case on each supported filesystem. API availability or documentation alone is not qualification evidence.
 
 
+
+### 3.2.2 Parent-directory ancestry must remain bound to the workspace
+
+A retained parent directory handle proves the identity of that directory object. It does **not** prove that the directory remains beneath the retained workspace root after the handle is obtained. A concurrent process may rename a checked child directory out of the workspace tree while the agent still holds a valid handle to it. A subsequent handle-relative create, replace, restore or cleanup could then mutate an object that is no longer inside the selected workspace.
+
+Therefore every mutating operation must prove both:
+- the parent handle identifies the exact directory object resolved beneath the selected workspace root; and
+- that directory cannot be moved outside the selected root between resolution and commit, or the operation is rejected before it can mutate the relocated directory.
+
+A one-time ancestry walk, path-prefix comparison, repeated `realpath`, retained child handle, or Landlock/AppContainer setup alone must not be assumed to close this race. The native implementation must demonstrate an enforceable namespace boundary that prevents an untrusted concurrent process from relocating the relevant directory during the operation, or another kernel-enforced primitive with equivalent semantics.
+
+**Mandatory deterministic race:** after the native boundary resolves and retains a child parent directory but immediately before create/replace/restore/cleanup, a competing process renames that directory outside the selected workspace root and places a replacement directory at the original path. Release the operation. It must fail closed without creating, replacing, restoring, or deleting anything in the relocated outside directory. Verify outside sentinels and directory contents byte-for-byte. Run the same test for both platforms and every supported filesystem.
+
+If ancestry continuity cannot be enforced under the stated threat model, mutations through that directory remain unavailable. This requirement is independent of the target-name conditional-replace requirement in section 3.2.1.
+
+
 ### 3.3 Process execution
 - The mailbox agent must establish the platform sandbox before parsing or dispatching assignments.
 - Git, npm, test runners, shell processes and all descendants must inherit the same restricted security context.
