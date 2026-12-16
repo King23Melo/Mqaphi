@@ -372,7 +372,7 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
   let durable = transitionAssignment(record("REJECT-FIRST"), {
-    state: "running", slotHeld: true, activeStepId: undefined, nextStepIndex: 0
+    state: "running", slotHeld: true, activeStepId: undefined
   });
   let sideEffectStarted = false;
   await lock.run(async () => {
@@ -490,6 +490,33 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
   const cancelled = applyLeadEngineerCommand(paused, { action: "resolve", assignmentId: "PAUSE", resolution: "cancel" }, "King23Melo");
   assert.equal(cancelled.state, "cancelled");
   assert.equal(cancelled.slotHeld, false);
+});
+
+
+test("immutable declared step plan rejects skipped, reordered, repeated, and direct checkpoint edits", () => {
+  const running = transitionAssignment(record("ORDER", [], ["inspect", "write", "verify"]), { state: "running", slotHeld: true });
+  assert.throws(() => checkpointAssignmentStep(running, "write", 1), /exact next declared step/);
+  const inspected = checkpointAssignmentStep(running, "inspect", 1);
+  assert.throws(() => checkpointAssignmentStep(inspected, "inspect", 2), /exact next declared step/);
+  assert.throws(() => checkpointAssignmentStep(inspected, "verify", 2), /exact next declared step/);
+  assert.throws(() => transitionAssignment(inspected, { nextStepIndex: 2 } as never), /dedicated checkpoint operation/);
+  assert.throws(() => transitionAssignment(inspected, { completedStepIds: ["inspect", "write"] } as never), /dedicated checkpoint operation/);
+  assert.throws(() => validateDurableAssignment({ ...inspected, completedStepIds: ["write"] }));
+  assert.throws(() => validateDurableAssignment({ ...inspected, declaredStepIds: ["inspect", "verify", "write"] }));
+});
+
+test("Lead Engineer cannot accept a success state with an incomplete declared plan", () => {
+  const partial = transitionAssignment(
+    checkpointAssignmentStep(
+      transitionAssignment(record("INCOMPLETE", [], ["first", "second"]), { state: "running", slotHeld: true }),
+      "first", 1
+    ),
+    { state: "agent-succeeded-awaiting-review", slotHeld: false }
+  );
+  assert.throws(
+    () => applyLeadEngineerCommand(partial, { action: "accept", assignmentId: "INCOMPLETE" }, "King23Melo"),
+    /every declared assignment step/
+  );
 });
 
 test("central transition graph rejects every unlisted state change and permits every declared edge", () => {
