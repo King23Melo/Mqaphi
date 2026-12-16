@@ -1319,7 +1319,9 @@ const pendingInvalidations = new PendingInvalidations();
 function testOnlyMutationCapabilityEnabled(): boolean {
   // Existing mutation-path tests may opt in only inside the isolated test harness.
   // Production builds have no override: unqualified mutation remains fail-closed.
-  return process.env.BRIDGE_TEST_MODE === "1" && process.env.BRIDGE_TEST_ALLOW_WORKSPACE_MUTATIONS === "1";
+  return process.env.BRIDGE_TEST_MODE === "1" &&
+    typeof process.env.BRIDGE_TEST_API_URL === "string" && process.env.BRIDGE_TEST_API_URL.length > 0 &&
+    process.env.BRIDGE_TEST_ALLOW_WORKSPACE_MUTATIONS === "1";
 }
 
 function isMutating(operation: string): boolean {
