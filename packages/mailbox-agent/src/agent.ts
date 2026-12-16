@@ -1379,6 +1379,18 @@ async function processIssue(issue: any): Promise<void> {
   try {
     task = parseTask(issue.body);
     envelopeValidated = true;
+    if (!testOnlyMutationCapabilityEnabled()) {
+      if (isMutating(task.operation)) {
+        throw new Error(`Workspace mutation capability is disabled pending verified native filesystem containment (#169). Operation "${task.operation}" was rejected before approval, assignment state changes or filesystem side effects.`);
+      }
+      if (task.operation === "assignment.execute") {
+        const plannedSteps = task.args.steps as Array<{ id: string; operation: string }>;
+        const blockedStep = plannedSteps.find(step => isMutating(step.operation));
+        if (blockedStep) {
+          throw new Error(`Assignment rejected before initialization: step "${blockedStep.id}" requests "${blockedStep.operation}", which is disabled pending verified native filesystem containment (#169). No assignment steps were started.`);
+        }
+      }
+    }
     if (task.operation === "assignment.execute") {
       durable = await ensureAssignmentState(issue, task);
       await assertTaskWorkspaceIdentity(task);
