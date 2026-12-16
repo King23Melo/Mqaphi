@@ -941,8 +941,8 @@ test("user-authored assignment scope authorizes routine file creation without a 
     assignmentId: "autonomy-proof",
     objective: "Create one explicitly scoped file without interrupting the user for per-file approval",
     guidelines: ["Stay within the selected workspace", "Create only the named file"],
-    testPollDelayAfterStateReadMs: 1000,
-    testWorkerCompletionDelayMs: 150,
+    testPollDelayAfterStateReadMs: 3000,
+    testWorkerCompletionDelayMs: 25,
     steps: [{
       id: "create-scoped-file",
       instruction: "Create the file explicitly named in this assignment",
