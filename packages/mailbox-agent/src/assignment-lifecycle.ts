@@ -154,7 +154,7 @@ export function bindAssignmentPlan(record: DurableAssignment, planSha256: string
   if (record.state !== "queued" || record.nextStepIndex !== 0 || record.completedStepIds.length !== 0 || record.activeStepId !== undefined) {
     throw new Error("Legacy assignment has no plan fingerprint and has progressed; refusing to resume it because its original plan cannot be verified. Create a new assignment.");
   }
-  return transitionAssignment(record, { planSha256 });
+  return validateDurableAssignment({ ...record, planSha256, revision: record.revision + 1, updatedAt: new Date().toISOString() });
 }
 
 /**
@@ -179,8 +179,10 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
 }
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
-  if (Object.prototype.hasOwnProperty.call(patch, "nextStepIndex") || Object.prototype.hasOwnProperty.call(patch, "completedStepIds")) {
-    throw new Error("Checkpoint fields may only be changed through checkpointAssignmentStep.");
+  const immutableFields = ["schemaVersion", "declaredStepIds", "assignmentId", "issueNumber", "taskId", "dependsOn",
+    "planSha256", "expectedWorkspaceRoot", "envelopeRevision", "nextStepIndex", "completedStepIds"];
+  if (immutableFields.some(field => Object.prototype.hasOwnProperty.call(patch, field))) {
+    throw new Error("Assignment identity, plan and checkpoint fields may only be changed through their dedicated lifecycle constructors.");
   }
   const nextState = patch.state ?? record.state;
   if (!isAllowedAssignmentTransition(record.state, nextState)) {
@@ -208,13 +210,16 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
     : [...record.completedStepIds, stepId];
   const stopped = record.state === "invalidated-dependency-review" ||
     record.state === "failed-awaiting-resolution";
-  return transitionAssignment(record, {
+  return validateDurableAssignment({
+    ...record,
     state: stopped ? record.state : "running",
     slotHeld: stopped ? record.slotHeld === true : true,
     activeStepId: undefined,
     failedStepId: undefined,
     nextStepIndex,
-    completedStepIds
+    completedStepIds,
+    revision: record.revision + 1,
+    updatedAt: new Date().toISOString()
   });
 }
 
