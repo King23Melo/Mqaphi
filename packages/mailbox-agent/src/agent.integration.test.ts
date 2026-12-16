@@ -289,6 +289,53 @@ async function stopAgent(child: ChildProcess): Promise<void> {
   });
 }
 
+test("unproven workspace mutations fail closed before approval or side effects while read-only work remains available", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mutation-gate-"));
+  const blockedOperations = [
+    ["workspace.create", { path: "must-not-exist.txt", content: "blocked" }],
+    ["workspace.write", { path: "must-not-exist.txt", content: "blocked", expectedSha256: "0".repeat(64) }],
+    ["workspace.restore", { backupId: "00000000-0000-4000-8000-000000000000" }],
+    ["workspace.install", {}],
+    ["workspace.validate", { script: "test" }],
+    ["git.create_branch", { name: "must-not-create" }],
+    ["git.commit", { paths: ["package.json"], message: "must not commit" }],
+    ["git.push", {}]
+  ] as const;
+  const issues = blockedOperations.map(([operation, args], index) =>
+    makeIssue(820 + index, taskBody("mutation-gate-" + index, operation, args))
+  );
+  const harness = new AgentHarness(issues);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => issues.every((issue, index) =>
+        commentBodies(harness, issue.number).some(body => body.includes("<!-- bridge-result:mutation-gate-" + index + " -->"))
+      ),
+      "all workspace mutation operations to be rejected",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    for (let index = 0; index < issues.length; index++) {
+      const body = commentBodies(harness, issues[index]!.number)
+        .find(item => item.includes("<!-- bridge-result:mutation-gate-" + index + " -->")) ?? "";
+      assert.match(body, /disabled pending verified filesystem containment \(issue #169\)/);
+    }
+    assert.equal(stdout.includes('"type":"approval_required"'), false,
+      "mutation gate must run before requesting interactive approval");
+    await assert.rejects(realpath(path.join(workspace, "must-not-exist.txt")));
+    await assert.rejects(realpath(path.join(workspace, "must-not-create")));
+    assert.equal(await import("node:fs/promises").then(fs => fs.readdir(workspace)).then(names => names.includes("must-not-exist.txt")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-integration-"));
   const issue = makeIssue(701, taskBody("integration-list", "workspace.list", { directory: "." }));
