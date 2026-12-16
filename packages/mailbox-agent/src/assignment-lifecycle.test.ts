@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { type DurableAssignment, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = ["step-one", "step-two", "step-three"]) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds });
 const checkpointedRecord = (base: ReturnType<typeof record>, stepIds: string[]) => {
@@ -492,6 +492,24 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
   const cancelled = applyLeadEngineerCommand(paused, { action: "resolve", assignmentId: "PAUSE", resolution: "cancel" }, "King23Melo");
   assert.equal(cancelled.state, "cancelled");
   assert.equal(cancelled.slotHeld, false);
+});
+
+test("declared step order is immutable and every checkpoint must match the next active step", () => {
+  const queued = record("ORDER", [], ["inspect", "write"]);
+  const running = transitionAssignment(queued, { state: "running", slotHeld: true, activeStepId: "inspect" });
+  assert.throws(() => checkpointAssignmentStep(running, "write", 1), /match the active declared step/);
+  assert.throws(() => transitionAssignment(running, { nextStepIndex: 1 } as Partial<DurableAssignment>), /dedicated lifecycle constructors/);
+  assert.throws(() => transitionAssignment(running, { declaredStepIds: ["write", "inspect"] } as Partial<DurableAssignment>), /dedicated lifecycle constructors/);
+  const first = checkpointAssignmentStep(running, "inspect", 1);
+  assert.equal(first.nextStepIndex, 1);
+  assert.deepEqual(first.completedStepIds, ["inspect"]);
+  assert.throws(() => transitionAssignment(first, { activeStepId: "inspect" }), /schema validation/);
+  const secondActive = transitionAssignment(first, { activeStepId: "write" });
+  const second = checkpointAssignmentStep(secondActive, "write", 2);
+  const succeeded = transitionAssignment(second, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+  assert.equal(succeeded.nextStepIndex, 2);
+  assert.equal(applyLeadEngineerCommand(succeeded, { action: "accept", assignmentId: "ORDER" }, "King23Melo").state, "lead-engineer-accepted");
+  assert.throws(() => transitionAssignment(first, { state: "agent-succeeded-awaiting-review", slotHeld: false }), /schema validation/);
 });
 
 test("central transition graph rejects every unlisted state change and permits every declared edge", () => {
