@@ -177,14 +177,14 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 
 /** Persist only the exact next step from the immutable validated task plan. */
 export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
+  if (record.state !== "running" && record.state !== "invalidated-dependency-review" &&
+      record.state !== "failed-awaiting-resolution") {
+    throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
+  }
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
       nextStepIndex !== record.nextStepIndex + 1 ||
       record.declaredStepIds[record.nextStepIndex] !== stepId) {
     throw new Error("Assignment checkpoint must match the exact next declared step and advance one position.");
-  }
-  if (record.state !== "running" && record.state !== "invalidated-dependency-review" &&
-      record.state !== "failed-awaiting-resolution") {
-    throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
   }
   const completedStepIds = [...record.completedStepIds, stepId];
   const stopped = record.state === "invalidated-dependency-review" ||
