@@ -142,10 +142,20 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
       new Set(declaredStepIds).size !== declaredStepIds.length) {
     throw new Error("Cannot migrate legacy assignment without a validated immutable step plan.");
   }
-  const completed = Array.isArray(legacy.completedStepIds) ? legacy.completedStepIds.filter((id: unknown): id is string => typeof id === "string") : [];
-  const nextIndex = Number.isSafeInteger(legacy.nextStepIndex) && legacy.nextStepIndex >= 0 ? legacy.nextStepIndex : 0;
+  const validLegacyId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(id);
+  if (!Array.isArray(legacy.completedStepIds) || !legacy.completedStepIds.every(validLegacyId) ||
+      new Set(legacy.completedStepIds).size !== legacy.completedStepIds.length ||
+      !Number.isSafeInteger(legacy.nextStepIndex) || legacy.nextStepIndex < 0 ||
+      (legacy.activeStepId !== undefined && !validLegacyId(legacy.activeStepId)) ||
+      (legacy.failedStepId !== undefined && !validLegacyId(legacy.failedStepId)) ||
+      (legacy.slotHeld !== undefined && typeof legacy.slotHeld !== "boolean")) {
+    throw new Error("Legacy schema-v1 assignment contains invalid checkpoint or lifecycle evidence; refusing migration.");
+  }
+  const completed = [...legacy.completedStepIds] as string[];
+  const nextIndex = legacy.nextStepIndex as number;
   const pristine = legacy.state === "queued" && nextIndex === 0 && completed.length === 0 &&
-    legacy.activeStepId === undefined && legacy.failedStepId === undefined && legacy.pausedAtCheckpoint === undefined;
+    legacy.activeStepId === undefined && legacy.failedStepId === undefined && legacy.pausedAtCheckpoint === undefined &&
+    legacy.startedAt === undefined && legacy.lastDispatchedAt === undefined && legacy.slotHeld !== true;
   const common = {
     ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds],
     revision: Number.isSafeInteger(legacy.revision) && legacy.revision > 0 ? legacy.revision + 1 : 1,
@@ -175,11 +185,15 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
 
 export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
   if (!Array.isArray(input.declaredStepIds) || input.declaredStepIds.length < 1 ||
-      input.declaredStepIds.length > 20 || input.declaredStepIds.some(id => !/^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      input.declaredStepIds.length > 20 || input.declaredStepIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
       new Set(input.declaredStepIds).size !== input.declaredStepIds.length) {
     throw new Error("Durable assignment requires the validated immutable ordered step IDs.");
   }
-  return { schemaVersion: 2, ...input, declaredStepIds: [...input.declaredStepIds], state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
+  return validateDurableAssignment({
+    schemaVersion: 2, ...input, declaredStepIds: [...input.declaredStepIds],
+    state: "queued", revision: 1, updatedAt: new Date().toISOString(),
+    completedStepIds: [], nextStepIndex: 0
+  });
 }
 
 /** Bind an old, untouched queued record to its first observed immutable plan. */
