@@ -24,12 +24,11 @@ function sha256(bytes) {
 
 try {
   const sourceManifest = JSON.parse(await readFile(sourceManifestPath, "utf8"));
-  await execFileAsync(process.platform === "win32" ? "tar.exe" : "tar", [
-    "-xf",
-    vsixPath,
-    "-C",
-    extractionRoot
-  ], { windowsHide: true });
+  if (process.platform === "win32") {
+    await execFileAsync("tar.exe", ["-xf", vsixPath, "-C", extractionRoot], { windowsHide: true });
+  } else {
+    await execFileAsync("unzip", ["-q", vsixPath, "-d", extractionRoot], { windowsHide: true });
+  }
 
   const packagedExtensionRoot = path.join(extractionRoot, "extension");
   const packagedManifest = JSON.parse(await readFile(path.join(packagedExtensionRoot, "package.json"), "utf8"));
