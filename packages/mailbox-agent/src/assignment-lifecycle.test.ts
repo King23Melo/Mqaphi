@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startAssignmentStep, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { migrateLegacyDurableAssignment, startAssignmentStep, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds: declaredStepIds.length ? declaredStepIds : ["placeholder"] });
 
@@ -193,6 +193,44 @@ test("durable assignment plan fingerprint rejects edits and only migrates untouc
   assert.throws(() => bindAssignmentPlan(legacyProgressed, "c".repeat(64)), /has progressed/);
 });
 
+
+test("legacy schema-v1 migration accepts only pristine queued records and quarantines unverifiable progress", () => {
+  const pristine = {
+    ...record("LEGACY"),
+    schemaVersion: 1,
+    state: "queued",
+    revision: 4,
+    completedStepIds: [],
+    nextStepIndex: 0
+  };
+  const migratedPristine = migrateLegacyDurableAssignment(pristine, ["inspect", "write"]);
+  assert.equal(migratedPristine.schemaVersion, 2);
+  assert.deepEqual(migratedPristine.declaredStepIds, ["inspect", "write"]);
+  assert.equal(migratedPristine.state, "queued");
+  assert.equal(migratedPristine.revision, 5);
+  assert.equal(migratedPristine.legacyUnverifiedCheckpoint, undefined);
+
+  const progressed = {
+    ...pristine,
+    state: "running",
+    completedStepIds: ["inspect"],
+    nextStepIndex: 1,
+    activeStepId: "write"
+  };
+  const quarantined = migrateLegacyDurableAssignment(progressed, ["inspect", "write"]);
+  assert.equal(quarantined.state, "failed-awaiting-resolution");
+  assert.equal(quarantined.nextStepIndex, 0);
+  assert.deepEqual(quarantined.completedStepIds, []);
+  assert.deepEqual(quarantined.legacyUnverifiedCheckpoint, {
+    completedStepIds: ["inspect"], nextStepIndex: 1, activeStepId: "write"
+  });
+  assert.throws(
+    () => applyLeadEngineerCommand(quarantined, { action: "resolve", assignmentId: "LEGACY", resolution: "resume" }, "King23Melo"),
+    /resumption is prohibited/
+  );
+  const cancelled = applyLeadEngineerCommand(quarantined, { action: "resolve", assignmentId: "LEGACY", resolution: "cancel" }, "King23Melo");
+  assert.equal(cancelled.state, "cancelled");
+});
 
 test("assignment fingerprint covers the complete validated task envelope", () => {
   const original = {
