@@ -364,6 +364,11 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, declaredStepIds: (task.args.steps as Array<{ id: string }>).map(step => step.id), expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
+    if ((record as DurableAssignment & { legacyMigrationPending?: boolean }).legacyMigrationPending) {
+      const { legacyMigrationPending: _migrationPending, ...migrated } = record as DurableAssignment & { legacyMigrationPending?: boolean };
+      record = migrated;
+      await persistAssignmentState(issue, record);
+    }
     try {
       assertAssignmentEnvelopeIdentity(record, {
         assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn,
