@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -247,6 +247,10 @@ async function postIssueComment(issueNumber: number, marker: string, commentBody
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
   const comments = await fetchAllIssueComments(issueNumber);
   let latest: DurableAssignment | undefined;
+  let latestWasLegacy = false;
+  const declaredStepIds = task.operation === "assignment.execute" && Array.isArray(task.args.steps)
+    ? (task.args.steps as Array<{ id: string }>).map(step => step.id)
+    : [];
   for (const comment of comments) {
     if (!isAuthorizedActor(comment.user?.login, allowedActor)) continue;
     const body = String(comment.body ?? "");
@@ -255,14 +259,25 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = validateDurableAssignment(JSON.parse(stateJson));
+      const raw = JSON.parse(stateJson) as { schemaVersion?: number };
+      const legacy = raw.schemaVersion === 1;
+      const parsed = legacy
+        ? migrateLegacyDurableAssignment(raw, declaredStepIds)
+        : validateDurableAssignment(raw);
       // Return the issue's existing record even if the current task envelope was edited.
       // ensureAssignmentState will convert identity drift into a held failure.
       if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
         throw new Error(`Conflicting durable assignment records share revision ${parsed.revision} on issue #${issueNumber}.`);
       }
-      if (!latest || parsed.revision > latest.revision) latest = parsed;
+      if (!latest || parsed.revision > latest.revision) {
+        latest = parsed;
+        latestWasLegacy = legacy;
+      }
     } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
+  }
+  if (latest && latestWasLegacy) {
+    // Persist schema v2 before the migrated record can be scheduled or resumed.
+    await postIssueComment(issueNumber, STATE_MARKER, `<!-- ${STATE_MARKER} -->\\n${JSON.stringify(latest)}`);
   }
   return latest;
 }
