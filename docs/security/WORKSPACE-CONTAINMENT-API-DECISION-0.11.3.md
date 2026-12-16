@@ -74,6 +74,25 @@ The prototype must walk one path component at a time using retained directory ha
 
 Microsoft documents `FILE_RENAME_INFO.RootDirectory` as a directory handle used when `FileName` is relative. `SetFileInformationByHandle` can therefore anchor the rename destination to a retained directory object. The prototype must still test target replacement, destination reparse points, cross-volume behaviour, sharing violations, file-system differences and exact replace semantics.
 
+
+### 3.2.1 Windows create-versus-replace semantics — documented boundary
+
+The user-mode `NtCreateFile` documentation establishes the following:
+
+- `OBJECT_ATTRIBUTES.RootDirectory` can anchor a relative name to a directory handle.
+- `FILE_CREATE` fails if the name already exists and creates it only when absent. This is the documented no-replace create candidate.
+- `FILE_SUPERSEDE`, `FILE_OVERWRITE` and their `*_IF` variants perform replacement/overwrite semantics, but the documented call does not accept an expected target file ID to compare atomically at commit.
+- `ShareAccess` controls which access modes other opens may request while a handle remains open. An exclusive share mode can cause conflicting opens to fail, and an existing incompatible handle can cause the attempted exclusive open to fail.
+
+The documented `FILE_RENAME_INFORMATION` structure similarly provides a relative destination directory handle and a `ReplaceIfExists` boolean. The documentation does not describe an expected destination file ID parameter or a conditional replacement based on the identity previously verified by the caller.
+
+**Current Windows disposition:** `FILE_CREATE` is a candidate for exclusive create, subject to component-by-component traversal, reparse-point rejection, filesystem qualification and parent-handle identity tests. The documented APIs do not, by themselves, prove conditional replacement of a previously verified target. Share-mode exclusion is a prototype candidate only: demonstrate how the agent can hold the necessary exclusion while performing its own replacement, how pre-existing handles are handled, and whether every supported filesystem prevents competing rename/delete operations for the entire transaction. If this cannot be proven, replace and restore remain fail-closed.
+
+Primary references:
+- User-mode `NtCreateFile`: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
+- `FILE_RENAME_INFORMATION`: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+
+
 ### 3.3 Process containment
 
 AppContainer is a process security boundary and must be qualified separately from the file operation primitive. Verify the effective token, package SID ACLs, capabilities, network restrictions, inherited child-process context and cleanup/rollback. AppContainer does not automatically prove that a pathname-based mutation is atomic relative to a concurrently modified directory namespace.
