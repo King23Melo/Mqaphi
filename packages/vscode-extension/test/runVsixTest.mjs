@@ -17,6 +17,8 @@ const sourceAgentPath = path.join(extensionRoot, "agent", "agent.js");
 const sourceCapabilityPath = path.join(extensionRoot, "agent", "mutation-capability.js");
 const extractionRoot = await mkdtemp(path.join(os.tmpdir(), "mqaphi-vsix-extract-"));
 const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-vsix-host-"));
+const userData = await mkdtemp(path.join(os.tmpdir(), "mqaphi-vsix-user-data-"));
+const extensions = await mkdtemp(path.join(os.tmpdir(), "mqaphi-vsix-extensions-"));
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -53,6 +55,10 @@ try {
     extensionTestsPath: here,
     launchArgs: [
       workspace,
+      "--user-data-dir",
+      userData,
+      "--extensions-dir",
+      extensions,
       "--disable-extensions",
       "--skip-welcome",
       "--skip-release-notes",
@@ -63,5 +69,7 @@ try {
   console.log("MQP-VSIX-TEST: extracted VSIX extension-host qualification passed");
 } finally {
   await rm(workspace, { recursive: true, force: true });
+  await rm(userData, { recursive: true, force: true });
+  await rm(extensions, { recursive: true, force: true });
   await rm(extractionRoot, { recursive: true, force: true });
 }
