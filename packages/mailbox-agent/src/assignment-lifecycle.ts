@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { invalidateDependents, validateDependencyGraph, type AssignmentState } from "./assignment-scheduler.js";
 
 export interface DurableAssignment {
-  schemaVersion: 1;
+  schemaVersion: 2;
+  /** Immutable ordered IDs from the validated assignment envelope. */
+  declaredStepIds: string[];
   assignmentId: string;
   issueNumber: number;
   taskId: string;
@@ -59,12 +61,20 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       typeof record.leadEngineer.actor === "string" && /^[A-Za-z0-9-]{1,39}$/.test(record.leadEngineer.actor) &&
       validTimestamp(record.leadEngineer.at) &&
       (record.leadEngineer.reason === undefined || typeof record.leadEngineer.reason === "string"));
-  if (record.schemaVersion !== 1 || !validId(record.assignmentId) ||
+  if (record.schemaVersion !== 2 || !validId(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
       !validId(record.taskId) || !Array.isArray(record.dependsOn) || !record.dependsOn.every(validId) ||
       new Set(record.dependsOn).size !== record.dependsOn.length ||
       !Array.isArray(record.completedStepIds) || !record.completedStepIds.every(validId) ||
       new Set(record.completedStepIds).size !== record.completedStepIds.length ||
+      !Array.isArray(record.declaredStepIds) || record.declaredStepIds.length < 1 ||
+      record.declaredStepIds.length > 20 || !record.declaredStepIds.every(validId) ||
+      new Set(record.declaredStepIds).size !== record.declaredStepIds.length ||
+      !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      record.nextStepIndex > record.declaredStepIds.length ||
+      JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds.slice(0, record.nextStepIndex)) ||
+      (record.activeStepId !== undefined && record.activeStepId !== record.declaredStepIds[record.nextStepIndex]) ||
+      (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.activeStepId !== undefined && !validId(record.activeStepId)) ||
       (record.failedStepId !== undefined && !validId(record.failedStepId)) ||
       (record.pausedAtCheckpoint !== undefined && (!Number.isSafeInteger(record.pausedAtCheckpoint) || record.pausedAtCheckpoint < 1 || record.pausedAtCheckpoint !== record.nextStepIndex)) ||
@@ -76,7 +86,6 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) ||
       (record.expectedWorkspaceRoot !== undefined && (typeof record.expectedWorkspaceRoot !== "string" || !record.expectedWorkspaceRoot.trim())) ||
       (record.envelopeRevision !== undefined && (!Number.isSafeInteger(record.envelopeRevision) || record.envelopeRevision < 1)) ||
-      !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
@@ -112,8 +121,12 @@ export function assertAssignmentEnvelopeIdentity(
   }
 }
 
-export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
-  return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
+  const declaredStepIds = [...input.declaredStepIds];
+  if (declaredStepIds.length < 1 || declaredStepIds.length > 20 || declaredStepIds.some(id => !/^[A-Za-z0-9._-]{1,80}$/.test(id)) || new Set(declaredStepIds).size !== declaredStepIds.length) {
+    throw new Error("Durable assignment requires a unique immutable ordered list of declared step IDs.");
+  }
+  return validateDurableAssignment({ schemaVersion: 2, ...input, declaredStepIds, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 });
 }
 
 /** Bind an old, untouched queued record to its first observed immutable plan. */
@@ -151,6 +164,9 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
 }
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+  if (Object.prototype.hasOwnProperty.call(patch, "nextStepIndex") || Object.prototype.hasOwnProperty.call(patch, "completedStepIds")) {
+    throw new Error("Checkpoint fields may only be changed through checkpointAssignmentStep.");
+  }
   const nextState = patch.state ?? record.state;
   if (!isAllowedAssignmentTransition(record.state, nextState)) {
     throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
@@ -162,8 +178,11 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
 /** Persist a completed in-flight step without undoing a concurrent Lead Engineer invalidation. */
 export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
-      nextStepIndex !== record.nextStepIndex + 1) {
-    throw new Error("Assignment step checkpoint must advance exactly one position.");
+      nextStepIndex !== record.nextStepIndex + 1 ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId ||
+      nextStepIndex > record.declaredStepIds.length ||
+      record.activeStepId !== stepId) {
+    throw new Error("Assignment step checkpoint must match the active declared step and advance exactly one position.");
   }
   if (record.state !== "running" && record.state !== "invalidated-dependency-review" &&
       record.state !== "failed-awaiting-resolution") {
@@ -206,6 +225,9 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
   if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
   if (command.action === "accept") {
     if (record.state !== "agent-succeeded-awaiting-review") throw new Error("Only agent-succeeded assignments can be accepted.");
+    if (record.nextStepIndex !== record.declaredStepIds.length || record.completedStepIds.length !== record.declaredStepIds.length) {
+      throw new Error("Cannot accept an assignment until every declared step is checkpointed in order.");
+    }
     return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
   if (command.action === "reject") {
