@@ -134,6 +134,38 @@ A pre-operation ancestry walk or pathname recheck is not sufficient because it r
 This ancestry-continuity requirement is independent of the target-name conditional-replace problem in section 3.2.1. Both must be solved; solving only one does not close #169.
 
 
+### 3.2.3 Candidate: OS-enforced namespace ownership lease (unaccepted)
+
+A protected namespace lease is a candidate design to evaluate alongside platform-specific conditional-commit primitives. The hypothesis is that the agent can obtain exclusive authority over the relevant directory namespace for the complete verify-to-commit interval, rather than relying on cooperative locks. This section records a research direction only; it is not an accepted security boundary.
+
+**Linux candidate — dedicated execution identity and protected ancestor chain**
+
+Linux `rename(2)` checks write permission on the containing directories and search permission along path prefixes. A dedicated Mqaphi execution UID, combined with a protected ancestor chain that denies untrusted principals the directory permissions needed to rename or replace entries, may exclude a competing namespace writer. The protected chain must include the directory containing the selected workspace root; protecting only the workspace root does not prevent an attacker from relocating that root through its parent. A workspace beneath an ancestor writable by the interactive user is not protected against that user. Sharing the agent's UID with untrusted interactive processes invalidates this model.
+
+The prototype must demonstrate effective ownership, mode bits, POSIX ACLs, ancestor permissions and privilege boundaries at lease acquisition and commit. It must test a second UID attempting parent relocation, target substitution and cleanup interference. It must fail closed if the required protected chain cannot be established. A private agent-owned staging root may be necessary, which changes the product model: VS Code/user writes must be paused, mediated, or performed against a separate copy with controlled import/export. A UI mutex alone is not enforcement.
+
+**Windows candidate — protected DACLs and retained no-delete-share handles**
+
+Microsoft documents that `FILE_SHARE_DELETE` controls whether later opens may request delete access, and that delete access permits both rename and delete. Share modes remain effective until the handle is closed. A prototype should attempt to retain handles for the relevant ancestor chain, parent directory and target without `FILE_SHARE_DELETE`; if an incompatible pre-existing handle prevents acquisition, reject the lease. Do not retry with weaker share flags.
+
+Protected DACLs must also be evaluated for untrusted principals, including `DELETE`, `FILE_DELETE_CHILD`, directory create rights, `WRITE_DAC` and `WRITE_OWNER`, including inherited ACEs and ownership changes. The prototype must establish the threat boundary for administrators and privileged owners; it must not imply protection from an administrator who can alter the security descriptor or use privileged access. Test existing handles, competing opens, parent relocation, target replacement, VS Code activity and cleanup on each supported filesystem. No NTFS/ReFS/network/removable-filesystem equivalence is assumed.
+
+**Common acceptance conditions**
+
+- The lease is established by OS access control and/or kernel-enforced handle/share semantics, not advisory locks, in-process mutexes or UI state.
+- Every directory from a stable protected ancestor through the workspace root and operation parent is covered.
+- Every pre-existing incompatible handle or untrusted principal with an effective namespace-changing path causes lease acquisition to fail closed.
+- Deterministic tests pause after parent/target verification, attempt parent relocation and target-name replacement from another process, then resume the operation. No relocated directory, competing object or outside sentinel may be changed.
+- The tests cover create, replace, restore and cleanup separately, and include crash/restart lease teardown.
+- User/VS Code editability, Git/npm cache and temp paths, mailbox access and crash recovery are explicitly designed; no workspace ACL/mode changes are made without a separately reviewed product flow.
+
+Primary references:
+- Linux `rename(2)` permissions and rename semantics: https://man7.org/linux/man-pages/man2/rename.2.html
+- Windows file sharing modes and delete/rename access: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea
+- Windows file/directory rights, including `FILE_DELETE_CHILD`, `WRITE_DAC` and `WRITE_OWNER`: https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
+
+**Disposition:** candidate for #171/#172 research after #189's contract gate; not a platform guarantee. Until the complete lease is independently proven, parent ancestry continuity and target-name conditional identity remain unresolved and mutation remains fail-closed.
+
 ### 3.3 Process containment
 
 AppContainer is a process security boundary and must be qualified separately from the file operation primitive. Verify the effective token, package SID ACLs, capabilities, network restrictions, inherited child-process context and cleanup/rollback. AppContainer does not automatically prove that a pathname-based mutation is atomic relative to a concurrently modified directory namespace.
