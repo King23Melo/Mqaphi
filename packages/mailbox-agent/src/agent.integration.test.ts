@@ -7,7 +7,7 @@ import { mkdtemp, rm, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, validateDurableAssignment } from "./assignment-lifecycle.js";
+import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, startAssignmentStep, checkpointAssignmentStep, failAssignmentStep, validateDurableAssignment } from "./assignment-lifecycle.js";
 
 const repo = "King23Melo/chatgpt-vscode-bridge";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -333,9 +333,11 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
   const dependentIssue = makeIssue(704, taskBody(dependentTask.taskId, dependentTask.operation, dependentArgs));
   const rootBase = makeDurableAssignment({
     assignmentId: "root-assignment", issueNumber: 703, taskId: "root-task", dependsOn: [],
-    planSha256: assignmentPlanFingerprint(rootTask)
+    planSha256: assignmentPlanFingerprint(rootTask), declaredStepIds: rootArgs.steps.map(step => step.id)
   });
-  const rootSucceeded = persistedState(rootBase, "agent-succeeded-awaiting-review", { slotHeld: false });
+  const rootRunning = transitionAssignment(rootBase, { state: "running", slotHeld: true });
+  const rootCheckpoint = checkpointAssignmentStep(startAssignmentStep(rootRunning, "root-inspect"), "root-inspect", 1);
+  const rootSucceeded = persistedState(rootCheckpoint, "agent-succeeded-awaiting-review", { slotHeld: false });
   const rootAccepted = transitionAssignment(rootSucceeded, {
     state: "lead-engineer-accepted", slotHeld: false,
     leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
@@ -426,15 +428,12 @@ test("actual process restart converts persisted running work to held failure wit
     issueNumber: 702,
     taskId: "restart-task",
     dependsOn: [],
-    planSha256: assignmentPlanFingerprint(task)
+    planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id)
   });
-  const interrupted = transitionAssignment(initial, {
-    state: "running",
-    slotHeld: true,
-    startedAt: new Date().toISOString(),
-    activeStepId: "inspect",
-    nextStepIndex: 0
-  });
+  const interrupted = startAssignmentStep(transitionAssignment(initial, {
+    state: "running", slotHeld: true, startedAt: new Date().toISOString()
+  }), "inspect");
   const seed: MockComment = {
     id: 900,
     user: { login: "King23Melo" },
@@ -638,17 +637,13 @@ test("resuming a recovered assignment retries only the failed step and preserves
     issueNumber: 706,
     taskId: "resume-task",
     dependsOn: [],
-    planSha256: assignmentPlanFingerprint(task)
+    planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id)
   });
-  const failed = transitionAssignment(initial, {
-    state: "failed-awaiting-resolution",
-    slotHeld: true,
-    startedAt: new Date().toISOString(),
-    completedStepIds: ["already-completed"],
-    nextStepIndex: 1,
-    failedStepId: "retry-after-restart",
-    error: "Simulated interrupted step; workspace was inspected and is safe to retry."
-  });
+  const running = transitionAssignment(initial, { state: "running", slotHeld: true, startedAt: new Date().toISOString() });
+  const firstCheckpoint = checkpointAssignmentStep(startAssignmentStep(running, "already-completed"), "already-completed", 1);
+  const failed = failAssignmentStep(startAssignmentStep(firstCheckpoint, "retry-after-restart"), "retry-after-restart",
+    "Simulated interrupted step; workspace was inspected and is safe to retry.");
   const stateComment: MockComment = {
     id: 900,
     user: { login: "King23Melo" },
@@ -1041,15 +1036,13 @@ test("restart recovery refuses to resume when the active workspace differs from 
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: originalWorkspace,
     envelopeRevision: 2
   });
-  const interrupted = transitionAssignment(initial, {
-    state: "running",
-    slotHeld: true,
-    startedAt: new Date().toISOString(),
-    activeStepId: "must-not-resume"
-  });
+  const interrupted = startAssignmentStep(transitionAssignment(initial, {
+    state: "running", slotHeld: true, startedAt: new Date().toISOString()
+  }), "must-not-resume");
   const seed: MockComment = {
     id: 930,
     user: { login: "King23Melo" },
@@ -1294,6 +1287,7 @@ test("durable queued state removes stale lifecycle labels without scheduling unt
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
@@ -1346,7 +1340,9 @@ test("durable accepted state retries lifecycle-label reconciliation after a tran
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
-  const succeeded = persistedState(queued, "agent-succeeded-awaiting-review", { slotHeld: false });
+  const running = transitionAssignment(queued, { state: "running", slotHeld: true });
+  const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "inspect"), "inspect", 1);
+  const succeeded = persistedState(checkpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
   const accepted = transitionAssignment(succeeded, {
     state: "lead-engineer-accepted",
     slotHeld: false,
