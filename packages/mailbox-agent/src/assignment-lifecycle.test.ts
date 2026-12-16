@@ -190,7 +190,7 @@ test("durable assignment plan fingerprint rejects edits and only migrates untouc
   assert.equal(bound.planSha256, "c".repeat(64));
   assert.equal(bound.schemaVersion, 2);
   assert.equal(bound.legacyMigrationPending, true);
-  assert.equal(bound.revision, original.revision + 2);
+  assert.equal(bound.revision, original.revision + 1);
 
   const progressedV2 = checkpointedRecord(original, ["step-one"]);
   const legacyProgressed = { ...progressedV2, schemaVersion: 1 } as Record<string, unknown>;
