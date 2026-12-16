@@ -336,7 +336,9 @@ test("rejection of an accepted prerequisite invalidates a live dependent before 
     planSha256: assignmentPlanFingerprint(rootTask),
     declaredStepIds: rootArgs.steps.map(step => step.id)
   });
-  const rootSucceeded = persistedState(rootBase, "agent-succeeded-awaiting-review", { slotHeld: false });
+  const rootRunning = transitionAssignment(rootBase, { state: "running", slotHeld: true, activeStepId: "root-inspect" });
+  const rootCheckpointed = checkpointAssignmentStep(rootRunning, "root-inspect", 1);
+  const rootSucceeded = persistedState(rootCheckpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
   const rootAccepted = transitionAssignment(rootSucceeded, {
     state: "lead-engineer-accepted", slotHeld: false,
     leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
@@ -1347,10 +1349,13 @@ test("durable accepted state retries lifecycle-label reconciliation after a tran
     taskId: task.taskId,
     dependsOn: [],
     planSha256: assignmentPlanFingerprint(task),
+    declaredStepIds: args.steps.map(step => step.id),
     expectedWorkspaceRoot: workspace,
     envelopeRevision: 1
   });
-  const succeeded = persistedState(queued, "agent-succeeded-awaiting-review", { slotHeld: false });
+  const active = transitionAssignment(queued, { state: "running", slotHeld: true, activeStepId: "inspect" });
+  const checkpointed = checkpointAssignmentStep(active, "inspect", 1);
+  const succeeded = persistedState(checkpointed, "agent-succeeded-awaiting-review", { slotHeld: false });
   const accepted = transitionAssignment(succeeded, {
     state: "lead-engineer-accepted",
     slotHeld: false,
