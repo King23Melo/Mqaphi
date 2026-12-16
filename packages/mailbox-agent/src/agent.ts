@@ -11,6 +11,7 @@ import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArgumen
 import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
+import { testMutationCapabilityEnabled } from "./mutation-capability.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
@@ -1317,11 +1318,10 @@ const mutationLock = new MutationLock();
 const pendingInvalidations = new PendingInvalidations();
 
 function testOnlyMutationCapabilityEnabled(): boolean {
-  // Existing mutation-path tests may opt in only inside the isolated test harness.
-  // Production builds have no override: unqualified mutation remains fail-closed.
-  return process.env.BRIDGE_TEST_MODE === "1" &&
-    typeof process.env.BRIDGE_TEST_API_URL === "string" && process.env.BRIDGE_TEST_API_URL.length > 0 &&
-    process.env.BRIDGE_TEST_ALLOW_WORKSPACE_MUTATIONS === "1";
+  // The opt-in is restricted to the TypeScript source entry used by the isolated
+  // integration harness. The packaged runtime is compiled to agent.js; even a
+  // deliberately populated test environment cannot enable mutations there.
+  return testMutationCapabilityEnabled(import.meta.url, process.env);
 }
 
 function isMutating(operation: string): boolean {
