@@ -974,6 +974,12 @@ test("user-authored assignment scope authorizes routine file creation without a 
     );
     assert.equal(stdout.includes('"type":"approval_required"'), false,
       "routine assignment-scoped file creation must not request a separate approval");
+    await waitFor(
+      () => stdout.includes('"type":"test_stale_running_snapshot_reconciled"'),
+      "poll to reconcile the stale running snapshot after worker completion",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
     assert.equal(stdout.includes('"type":"test_stale_running_snapshot_reconciled"'), true,
       "poll must re-read the durable terminal state rather than recover its stale running snapshot");
     const fs = await import("node:fs/promises");
