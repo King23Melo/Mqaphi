@@ -259,7 +259,7 @@ export function startAssignmentStep(record: DurableAssignment, stepId: string): 
 }
 
 export function failAssignmentStep(record: DurableAssignment, stepId: string, error: string): DurableAssignment {
-  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId) {
+  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId || record.activeStepId !== stepId) {
     throw new Error("Failed step must be the exact active declared step of a running assignment.");
   }
   return applyAssignmentTransition(record, {
