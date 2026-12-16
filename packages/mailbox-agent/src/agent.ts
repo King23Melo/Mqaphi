@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, startAssignmentStep, failAssignmentStep, failAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -1177,7 +1177,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         return await withMutationLock(async () => {
           await assertTaskWorkspaceIdentity(task);
           await assertAssignmentNotInvalidated(issue, task);
-          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+          durable = startAssignmentStep(durable, step.id);
           await persistAssignmentState(issue, durable);
           return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget, expectedWorkspaceRoot);
         });
@@ -1208,7 +1208,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         await persistAssignmentState(issue, checkpointed);
         durable = checkpointed;
         if (testPauseAfterCheckpoint === index + 1) {
-          durable = transitionAssignment(durable, { state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: index + 1, activeStepId: undefined });
+          durable = transitionAssignment(durable, { state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: index + 1 });
           await persistAssignmentState(issue, durable);
           throw new Error("MQAPHI_TEST_PAUSED_AT_DURABLE_CHECKPOINT");
         }
@@ -1233,10 +1233,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         const latest = await readAssignmentState(issue.number, task);
         if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
         else {
-          durable = transitionAssignment(durable, {
-            state: "failed-awaiting-resolution", slotHeld: true,
-            activeStepId: undefined, failedStepId: step.id, error: failureMessage!.slice(0, 3000)
-          });
+          durable = failAssignmentStep(durable, step.id, failureMessage!);
           await persistAssignmentState(issue, durable);
         }
       });
@@ -1478,7 +1475,7 @@ async function processIssue(issue: any): Promise<void> {
           if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
               durable!.state === "lead-engineer-accepted" || durable!.state === "agent-succeeded-awaiting-review" ||
               durable!.state === "failed-awaiting-resolution") return;
-          durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
+          durable = failAssignment(durable!, message);
           await persistAssignmentState(issue, durable!);
         });
       }
