@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, dispatchAssignment, markAssignmentSucceeded, invalidateAssignmentForReview, failAssignment, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds: declaredStepIds.length ? declaredStepIds : ["placeholder"] });
@@ -636,6 +637,33 @@ test("generic lifecycle transitions cannot mutate immutable identity, plan, or c
   assert.equal(running.envelopeRevision, undefined);
   assert.equal(running.nextStepIndex, 0);
   assert.equal(running.pausedAtCheckpoint, undefined);
+});
+
+test("property: persisted paused records require an exact checkpoint and no in-flight step", () => {
+  const running = dispatchAssignment(record("PAUSE-PROPERTY", [], ["one", "two"]));
+  const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "one"), "one", 1);
+  fc.assert(fc.property(
+    fc.record({
+      checkpoint: fc.integer({ min: 0, max: 3 }),
+      slotHeld: fc.boolean(),
+      active: fc.boolean(),
+      failed: fc.boolean()
+    }),
+    candidate => {
+      const valid = candidate.checkpoint === 1 && candidate.slotHeld &&
+        !candidate.active && !candidate.failed;
+      const persisted = {
+        ...checkpointed,
+        state: "paused-at-checkpoint" as const,
+        pausedAtCheckpoint: candidate.checkpoint,
+        slotHeld: candidate.slotHeld,
+        ...(candidate.active ? { activeStepId: "two" } : { activeStepId: undefined }),
+        ...(candidate.failed ? { failedStepId: "two" } : { failedStepId: undefined })
+      };
+      if (valid) assert.doesNotThrow(() => validateDurableAssignment(persisted));
+      else assert.throws(() => validateDurableAssignment(persisted));
+    }
+  ), { numRuns: 250 });
 });
 
 test("checkpoint pause helper accepts only the current durable prefix with no active step", () => {
