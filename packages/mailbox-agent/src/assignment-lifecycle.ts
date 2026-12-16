@@ -103,6 +103,12 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") &&
         (record.nextStepIndex !== record.declaredStepIds.length ||
          JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) ||
+      (record.state === "paused-at-checkpoint" &&
+        (record.pausedAtCheckpoint === undefined || record.pausedAtCheckpoint !== record.nextStepIndex ||
+         record.activeStepId !== undefined || record.failedStepId !== undefined || record.slotHeld !== true)) ||
+      (record.state === "lead-engineer-accepted" && record.leadEngineer?.decision !== "accepted") ||
+      (record.state === "reopened-ready-to-resume" && record.leadEngineer?.decision !== "resumed") ||
+      (record.state === "cancelled" && record.leadEngineer?.decision !== "cancelled") ||
       (record.activeStepId !== undefined && record.activeStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.activeStepId !== undefined && record.failedStepId !== undefined) ||
@@ -272,7 +278,37 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   if (Object.keys(patch).some(field => !mutableFields.has(field))) {
     throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
+  const privilegedTargets = new Set<DurableAssignment["state"]>([
+    "paused-at-checkpoint", "agent-succeeded-awaiting-review", "lead-engineer-accepted",
+    "reopened-ready-to-resume", "invalidated-dependency-review", "cancelled"
+  ]);
+  if (patch.state !== undefined && patch.state !== record.state && privilegedTargets.has(patch.state)) {
+    throw new Error(`Privileged lifecycle transition ${record.state} -> ${patch.state} requires its dedicated operation.`);
+  }
   return applyAssignmentTransition(record, patch);
+}
+
+/** Record worker completion only after the entire immutable plan is checkpointed. */
+export function markAssignmentSucceeded(record: DurableAssignment): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined || record.failedStepId !== undefined ||
+      record.nextStepIndex !== record.declaredStepIds.length ||
+      JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds)) {
+    throw new Error("Worker success requires a running assignment with every declared step durably checkpointed and no step in flight.");
+  }
+  return applyAssignmentTransition(record, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+}
+
+/** Invalidate through the dedicated integrity/dependency review boundary, never the generic transition API. */
+export function invalidateAssignmentForReview(record: DurableAssignment, reason: string, leadEngineer?: DurableAssignment["leadEngineer"]): DurableAssignment {
+  if (record.state === "cancelled" || record.state === "invalidated-dependency-review") return record;
+  return applyAssignmentTransition(record, {
+    state: "invalidated-dependency-review",
+    slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
+    activeStepId: undefined,
+    pausedAtCheckpoint: undefined,
+    error: reason.slice(0, 3000),
+    ...(leadEngineer ? { leadEngineer } : {})
+  });
 }
 
 export function startAssignmentStep(record: DurableAssignment, stepId: string): DurableAssignment {
@@ -372,7 +408,7 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
         JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds)) {
       throw new Error("Lead Engineer acceptance requires every declared assignment step to be durably checkpointed.");
     }
-    return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
+    return applyAssignmentTransition(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
   if (command.action === "reject") {
     if (record.state === "invalidated-dependency-review" &&
@@ -384,7 +420,7 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     if (record.state !== "agent-succeeded-awaiting-review" && record.state !== "lead-engineer-accepted") {
       throw new Error("Only completed assignments can be rejected.");
     }
-    return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
+    return invalidateAssignmentForReview(record, command.reason, { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
   if (command.resolution === "cancel") return applyAssignmentTransition(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
@@ -399,14 +435,13 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
   return records.map(record => {
     if (!invalidated.has(record.assignmentId) || record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
-    return transitionAssignment(record, {
-      state: "invalidated-dependency-review",
-      slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
-      error: reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`,
-      ...(record.assignmentId === rejectedId && actor
-        ? { leadEngineer: { decision: "rejected" as const, actor, ...(reason ? { reason } : {}), at: new Date().toISOString() } }
-        : {})
-    });
+    return invalidateAssignmentForReview(
+      record,
+      reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`,
+      record.assignmentId === rejectedId && actor
+        ? { decision: "rejected", actor, ...(reason ? { reason } : {}), at: new Date().toISOString() }
+        : undefined
+    );
   });
 }
 
