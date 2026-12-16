@@ -14,6 +14,8 @@ const checkpointedRecord = (base: ReturnType<typeof record>, stepIds: string[]) 
 
 const persistedState = (base: ReturnType<typeof record>, state: ReturnType<typeof record>["state"], patch: Record<string, unknown> = {}) =>
   validateDurableAssignment({ ...base, ...patch, state, revision: base.revision + 1, updatedAt: new Date().toISOString() });
+const succeededRecord = (id: string, deps: string[] = []) =>
+  persistedState(checkpointedRecord(record(id, deps, ["complete"]), ["complete"]), "agent-succeeded-awaiting-review", { slotHeld: false });
 
 
 test("missing durable state cannot reinitialize an assignment with lifecycle evidence", () => {
@@ -58,7 +60,7 @@ test("reject requires a non-empty reason and accepts the documented command enve
 });
 
 test("accept is restricted to agent success and records authorized decision", () => {
-  const done = persistedState(record("A"), "agent-succeeded-awaiting-review");
+  const done = succeededRecord("A");
   assert.equal(applyLeadEngineerCommand(done, { action: "accept", assignmentId: "A" }, "King23Melo").state, "lead-engineer-accepted");
   assert.throws(() => applyLeadEngineerCommand(record("A"), { action: "accept", assignmentId: "A" }, "King23Melo"), /Only agent-succeeded/);
 });
@@ -162,7 +164,7 @@ test("active step is recorded before execution and cleared when checkpoint succe
 
 test("process restart leaves completed and queued assignments unchanged", () => {
   const queued = record("Q");
-  const completed = persistedState(record("D"), "agent-succeeded-awaiting-review", { slotHeld: false });
+  const completed = succeededRecord("D");
   assert.equal(recoverInterruptedAssignment(queued), queued);
   assert.equal(recoverInterruptedAssignment(completed), completed);
 });
@@ -228,7 +230,7 @@ test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation",
     state: "running", slotHeld: true, activeStepId: "write-file"
   });
   assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /match the active declared step/);
-  const accepted = persistedState(record("ACCEPTED"), "lead-engineer-accepted");
+  const accepted = persistedState(succeededRecord("ACCEPTED"), "lead-engineer-accepted");
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
   const invalidated = transitionAssignment(running, {
     state: "invalidated-dependency-review", slotHeld: true,
@@ -268,7 +270,7 @@ test("integrity drift holds executable assignments and sends completed assignmen
   assert.equal(countOccupiedSlots([held]), 1);
   assert.equal(markAssignmentIntegrityFailure(held, "task plan changed"), held);
 
-  const completed = persistedState(record("IC"), "lead-engineer-accepted", { slotHeld: false,
+  const completed = persistedState(succeededRecord("IC"), "lead-engineer-accepted", { slotHeld: false,
     leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() }
   });
   const review = markAssignmentIntegrityFailure(completed, "accepted task body was edited");
