@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, markAssignmentSucceeded, invalidateAssignmentForReview, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { migrateLegacyDurableAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, markAssignmentSucceeded, invalidateAssignmentForReview, failAssignment, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = []) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds: declaredStepIds.length ? declaredStepIds : ["placeholder"] });
 
@@ -104,7 +104,7 @@ test("rejection propagation can resume idempotently after a partial durable writ
 
 test("dependency rejection preserves already-cancelled downstream assignments", () => {
   const root = completedRecord("A");
-  const cancelled = persistedState(record("B", ["A"]), "cancelled", { slotHeld: false });
+  const cancelled = persistedState(record("B", ["A"]), "cancelled", { slotHeld: false, leadEngineer: { decision: "cancelled", actor: "King23Melo", at: new Date().toISOString() } });
   const child = transitionAssignment(record("C", ["B"]), { state: "queued" });
   const result = invalidateDurableDependents([root, cancelled, child], "A", "King23Melo", "Root rejected.");
   assert.equal(result[0]!.state, "invalidated-dependency-review");
@@ -321,7 +321,7 @@ test("integrity drift holds executable assignments and sends completed assignmen
   assert.equal(countOccupiedSlots([review]), 0);
   assert.match(review.error ?? "", /integrity failure/);
 
-  const cancelled = persistedState(record("IX"), "cancelled", { slotHeld: false });
+  const cancelled = persistedState(record("IX"), "cancelled", { slotHeld: false, leadEngineer: { decision: "cancelled", actor: "King23Melo", at: new Date().toISOString() } });
   assert.equal(markAssignmentIntegrityFailure(cancelled, "edited after cancellation"), cancelled);
 });
 
@@ -567,21 +567,21 @@ test("central transition graph rejects every unlisted state change and permits e
   ] as const;
   const source = (state: typeof states[number]) => {
     const id = "GRAPH-" + state.replace(/[^A-Za-z0-9]/g, "-");
-    if (state === "running" || state === "agent-succeeded-awaiting-review" || state === "lead-engineer-accepted") {
-      const running = transitionAssignment(record(id, [], ["complete"]), { state: "running", slotHeld: true });
-      const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "complete"), "complete", 1);
-      if (state === "running") return checkpointed;
-      const review = markAssignmentSucceeded(checkpointed);
-      return state === "agent-succeeded-awaiting-review"
-        ? review
-        : applyLeadEngineerCommand(review, { action: "accept", assignmentId: id }, "King23Melo");
+    const base = record(id, [], ["complete"]);
+    const running = transitionAssignment(base, { state: "running", slotHeld: true });
+    const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "complete"), "complete", 1);
+    switch (state) {
+      case "queued": return base;
+      case "blocked": return persistedState(base, "blocked");
+      case "running": return running;
+      case "paused-at-checkpoint": return pauseAssignmentAtCheckpoint(checkpointed, 1);
+      case "agent-succeeded-awaiting-review": return markAssignmentSucceeded(checkpointed);
+      case "lead-engineer-accepted": return applyLeadEngineerCommand(markAssignmentSucceeded(checkpointed), { action: "accept", assignmentId: id }, "King23Melo");
+      case "failed-awaiting-resolution": return failAssignment(running, "test failure");
+      case "reopened-ready-to-resume": return applyLeadEngineerCommand(failAssignment(running, "test failure"), { action: "resolve", assignmentId: id, resolution: "resume" }, "King23Melo");
+      case "invalidated-dependency-review": return invalidateAssignmentForReview(running, "test invalidation");
+      case "cancelled": return applyLeadEngineerCommand(failAssignment(running, "test failure"), { action: "resolve", assignmentId: id, resolution: "cancel" }, "King23Melo");
     }
-    return validateDurableAssignment({
-      ...record(id),
-      state,
-      revision: 2,
-      updatedAt: new Date().toISOString()
-    });
   };
   for (const from of states) {
     for (const to of states) {
