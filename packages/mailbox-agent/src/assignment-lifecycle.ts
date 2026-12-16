@@ -94,6 +94,13 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") && record.nextStepIndex !== record.declaredStepIds.length) ||
+      ((record.state === "queued" || record.state === "blocked") &&
+        (record.nextStepIndex !== 0 || record.completedStepIds.length !== 0 ||
+         record.activeStepId !== undefined || record.failedStepId !== undefined || record.pausedAtCheckpoint !== undefined)) ||
+      ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") &&
+        (record.activeStepId !== undefined || record.failedStepId !== undefined || record.pausedAtCheckpoint !== undefined || record.slotHeld === true)) ||
+      (record.state === "cancelled" &&
+        (record.activeStepId !== undefined || record.pausedAtCheckpoint !== undefined || record.slotHeld === true)) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
   return record;
 }
