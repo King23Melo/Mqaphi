@@ -89,6 +89,10 @@ class AgentHarness {
     this.failedCommentReads.set(issueNumber, count);
   }
 
+  clearCommentReadFailures(issueNumber: number): void {
+    this.failedCommentReads.delete(issueNumber);
+  }
+
   failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
     this.ambiguousStateWrites.set(issueNumber, count);
   }
@@ -101,12 +105,17 @@ class AgentHarness {
     return [...this.failedLabelWrites.values()].reduce((sum, count) => sum + count, 0);
   }
 
-  pauseComment(issueNumber: number, marker: string): () => void {
+  pauseComment(issueNumber: number, marker: string, failCommentReadsAfterRelease = 0): () => void {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
     this.pauseRules.set(issueNumber, { marker, wait, release });
     this.reachedPauses.delete(issueNumber);
-    return release;
+    return () => {
+      // Arm the read fault atomically with releasing the paused POST. Polls
+      // that occurred while the POST was blocked cannot consume this budget.
+      if (failCommentReadsAfterRelease > 0) this.failedCommentReads.set(issueNumber, failCommentReadsAfterRelease);
+      release();
+    };
   }
 
   get isPauseReached(): boolean { return this.reachedPauses.size > 0; }
@@ -114,6 +123,10 @@ class AgentHarness {
 
   get remainingStateWriteFailures(): number {
     return [...this.failedStateWrites.values()].reduce((sum, count) => sum + count, 0);
+  }
+
+  get remainingCommentReadFailures(): number {
+    return [...this.failedCommentReads.values()].reduce((sum, count) => sum + count, 0);
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -1880,6 +1893,80 @@ test("non-Git classification is consistent across status, diagnostics and assign
     assert.equal(report.gitEvidence.after.available, false);
     assert.equal(report.gitEvidence.after.reason, "not-a-repository");
   } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("finalizer comment-read failures retain the execution slot until a later authoritative poll", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-finalizer-slot-retention-"));
+  const firstArgs = {
+    assignmentId: "finalizer-slot-owner",
+    objective: "Complete while the finalizer cannot read its durable state",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect-first", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const secondArgs = {
+    assignmentId: "finalizer-slot-waiter",
+    objective: "Remain queued until the first assignment's slot is authoritatively reconciled",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect-second", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const first = makeIssue(1112, taskBody("finalizer-slot-owner-task", "assignment.execute", firstArgs));
+  const second = makeIssue(1113, taskBody("finalizer-slot-waiter-task", "assignment.execute", secondArgs));
+  const harness = new AgentHarness([first, second]);
+  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->", 1000);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 2, 1);
+    await waitFor(
+      () => harness.isPauseReachedFor(1112),
+      "first assignment result publication barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    // Keep comment reads failing across the finalizer and subsequent scheduler
+    // polls. The semaphore lease must remain held even though the durable record
+    // already says the worker completed.
+    releaseResult();
+
+    await waitFor(
+      () => harness.diagnostics(child!).includes("Could not reconcile final assignment state for issue #1112; retaining execution slot"),
+      "worker finalizer to observe the injected durable-state read failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.ok(harness.remainingCommentReadFailures > 0, "read failures must remain armed while the lease-retention assertion is made");
+    assert.equal(
+      commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-started:finalizer-slot-waiter-task -->")),
+      false,
+      "queued assignment must not start while the first assignment's authoritative state remains unreadable"
+    );
+    assert.equal(
+      commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-result:finalizer-slot-waiter-task -->")),
+      false,
+      "queued assignment must not complete while the first assignment retains the slot"
+    );
+
+    // Permit the next scheduler poll to read the durable terminal record. Only
+    // that successful reconstruction is allowed to release the retained lease.
+    harness.clearCommentReadFailures(1112);
+    await waitFor(
+      () => commentBodies(harness, 1113).some(body => body.includes("<!-- bridge-result:finalizer-slot-waiter-task -->")),
+      "queued assignment dispatch after a successful authoritative poll releases the slot",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const ownerStates = commentBodies(harness, 1112)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
+    assert.equal(ownerStates.at(-1)?.state, "agent-succeeded-awaiting-review");
+    assert.equal(ownerStates.at(-1)?.slotHeld, false);
+  } finally {
+    releaseResult();
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
