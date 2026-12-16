@@ -542,9 +542,14 @@ test("immutable declared step plan rejects skipped, reordered, repeated, and dir
   const running = transitionAssignment(record("ORDER", [], ["inspect", "write", "verify"]), { state: "running", slotHeld: true });
   assert.throws(() => checkpointAssignmentStep(running, "write", 1), /exact next declared step/);
   const inspected = checkpointAssignmentStep(startAssignmentStep(running, "inspect"), "inspect", 1);
+  assert.equal(Object.isFrozen(inspected.declaredStepIds), true);
+  assert.equal(Object.isFrozen(inspected.completedStepIds), true);
+  assert.throws(() => (inspected.declaredStepIds as string[]).push("tampered"), TypeError);
   assert.throws(() => checkpointAssignmentStep(inspected, "inspect", 2), /exact next declared step/);
   assert.throws(() => checkpointAssignmentStep(inspected, "verify", 2), /exact next declared step/);
   assert.throws(() => transitionAssignment(inspected, { nextStepIndex: 2 } as never), /dedicated lifecycle operations/);
+  assert.throws(() => transitionAssignment(inspected, { declaredStepIds: ["inspect", "verify", "write"] } as never), /dedicated lifecycle operations/);
+  assert.throws(() => transitionAssignment(inspected, { declaredStepIdsSha256: "0".repeat(64) } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { completedStepIds: ["inspect", "write"] } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { activeStepId: "write" } as never), /dedicated lifecycle operations/);
   assert.throws(() => transitionAssignment(inspected, { failedStepId: "write" } as never), /dedicated lifecycle operations/);
