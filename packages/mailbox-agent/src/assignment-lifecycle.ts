@@ -95,6 +95,9 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
       record.nextStepIndex > record.declaredStepIds.length ||
       JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds.slice(0, record.nextStepIndex)) ||
+      ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") &&
+        (record.nextStepIndex !== record.declaredStepIds.length ||
+         JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) ||
       (record.activeStepId !== undefined && record.activeStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.activeStepId !== undefined && record.failedStepId !== undefined) ||
