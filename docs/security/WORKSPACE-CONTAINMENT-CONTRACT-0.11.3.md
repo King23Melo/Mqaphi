@@ -88,6 +88,52 @@ A one-time ancestry walk, path-prefix comparison, repeated `realpath`, retained 
 If ancestry continuity cannot be enforced under the stated threat model, mutations through that directory remain unavailable. This requirement is independent of the target-name conditional-replace requirement in section 3.2.1.
 
 
+
+### 3.2.3 Operation state machine
+
+The state machine is normative. A failed gate rejects the operation before the next state. A platform must not skip a state because a pathname was previously validated.
+
+```mermaid
+flowchart TD
+  A[Assignment received] --> B{Selected workspace identity verified?}
+  B -->|No| R[Reject; no filesystem effects]
+  B -->|Yes| C{Process sandbox and descendant policy verified?}
+  C -->|No| R
+  C -->|Yes| D[Resolve parent handle beneath retained root]
+  D --> E{Parent ancestry exclusion remains enforceable through commit?}
+  E -->|No| R
+  E -->|Yes| F{Requested operation}
+  F -->|List / search / read| G[Handle-relative read operation]
+  G --> H[Verify opened object identity and type]
+  H -->|Mismatch| R
+  H -->|Verified| S[Return result]
+  F -->|Exclusive create| I[Atomic parent-relative no-replace create]
+  I -->|Exists / unsupported / uncertain| R
+  I -->|Created| J[Record created object identity]
+  J --> S
+  F -->|Replace / restore| K[Verify target and backup preconditions]
+  K --> L{Conditional target commit or exclusive namespace ownership proven?}
+  L -->|No| R
+  L -->|Yes| M[Create operation-owned temporary object]
+  M --> N[Atomic handle-relative commit]
+  N -->|Failure / identity uncertain| R
+  N -->|Success| O[Verify committed object and record identity]
+  O --> S
+  F -->|Cleanup| P{Exact operation-owned temp object still bound?}
+  P -->|No| R
+  P -->|Yes| Q[Handle-relative cleanup]
+  Q -->|Failure| T[Report cleanup failure; no path fallback]
+  Q -->|Success| S
+```
+
+**State invariants:**
+- No filesystem mutation occurs before workspace identity, process confinement and parent-ancestry gates pass.
+- Exclusive create requires an atomic no-replace primitive; it does not inherit replace semantics.
+- Replace/restore require both parent-ancestry continuity and target-name conditional identity. If either is unavailable, reject before creating a temporary object.
+- A post-commit identity check is evidence and detection only; it cannot retroactively make a non-conditional commit safe.
+- Cleanup operates only on the exact temporary object created by this operation. Never reconstruct a path and retry cleanup after an identity failure.
+
+
 ### 3.3 Process execution
 - The mailbox agent must establish the platform sandbox before parsing or dispatching assignments.
 - Git, npm, test runners, shell processes and all descendants must inherit the same restricted security context.
