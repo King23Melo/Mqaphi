@@ -579,12 +579,23 @@ test("central transition graph rejects every unlisted state change and permits e
     "failed-awaiting-resolution", "reopened-ready-to-resume",
     "invalidated-dependency-review", "cancelled"
   ] as const;
-  const source = (state: typeof states[number]) => validateDurableAssignment({
-    ...record("GRAPH-" + state.replace(/[^A-Za-z0-9]/g, "-")),
-    state,
-    revision: 2,
-    updatedAt: new Date().toISOString()
-  });
+  const source = (state: typeof states[number]) => {
+    const id = "GRAPH-" + state.replace(/[^A-Za-z0-9]/g, "-");
+    if (state === "agent-succeeded-awaiting-review" || state === "lead-engineer-accepted") {
+      const running = transitionAssignment(record(id, [], ["complete"]), { state: "running", slotHeld: true });
+      const checkpointed = checkpointAssignmentStep(startAssignmentStep(running, "complete"), "complete", 1);
+      const review = transitionAssignment(checkpointed, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+      return state === "agent-succeeded-awaiting-review"
+        ? review
+        : transitionAssignment(review, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor: "King23Melo", at: new Date().toISOString() } });
+    }
+    return validateDurableAssignment({
+      ...record(id),
+      state,
+      revision: 2,
+      updatedAt: new Date().toISOString()
+    });
+  };
   for (const from of states) {
     for (const to of states) {
       const allowed = isAllowedAssignmentTransition(from, to);
