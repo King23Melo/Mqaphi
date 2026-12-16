@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { type DurableAssignment, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
+import { type DurableAssignment, startAssignmentStep, failAssignmentStep, isAllowedAssignmentTransition, applyLeadEngineerCommand, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, countOccupiedSlots, invalidateDurableDependents, makeDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, parseLeadEngineerCommand, recoverInterruptedAssignment, transitionAssignment, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, hasAssignmentProgressMarker, assertAssignmentEnvelopeIdentity } from "./assignment-lifecycle.js";
 
 const record = (id: string, deps: string[] = [], declaredStepIds: string[] = ["step-one", "step-two", "step-three"]) => makeDurableAssignment({ assignmentId: id, issueNumber: id.charCodeAt(0), taskId: "task-" + id, dependsOn: deps, planSha256: "a".repeat(64), declaredStepIds });
 const checkpointedRecord = (base: ReturnType<typeof record>, stepIds: string[]) => {
   let current = transitionAssignment(base, { state: "running", slotHeld: true });
   for (const stepId of stepIds) {
-    current = transitionAssignment(current, { activeStepId: stepId });
+    current = startAssignmentStep(current, stepId);
     current = checkpointAssignmentStep(current, stepId, current.nextStepIndex + 1);
   }
   return current;
@@ -115,7 +115,7 @@ test("dependency rejection preserves already-cancelled downstream assignments", 
 });
 
 test("resume only changes lifecycle state; checkpoints remain intact", () => {
-  const failed = transitionAssignment(checkpointedRecord(record("A", [], ["s1", "s2", "s3"]), ["s1", "s2"]), { state: "failed-awaiting-resolution", failedStepId: "s3" });
+  const failed = failAssignmentStep(startAssignmentStep(checkpointedRecord(record("A", [], ["s1", "s2", "s3"]), ["s1", "s2"]), "s3"), "s3", "Simulated failure.");
   const resumed = applyLeadEngineerCommand(failed, { action: "resolve", assignmentId: "A", resolution: "resume" }, "King23Melo");
   assert.equal(resumed.nextStepIndex, 2);
   assert.deepEqual(resumed.completedStepIds, ["s1","s2"]);
@@ -133,7 +133,7 @@ test("queued invalidated dependents do not consume execution slots", () => {
 test("process restart converts running work to held failure without losing checkpoints", () => {
   const running = transitionAssignment(checkpointedRecord(record("R", [], ["inspect", "prepare", "write-config"]), ["inspect", "prepare"]), { startedAt: new Date().toISOString() });
 
-  const inFlight = transitionAssignment(running, { activeStepId: "write-config" });
+  const inFlight = startAssignmentStep(running, "write-config");
   const recovered = recoverInterruptedAssignment(JSON.parse(JSON.stringify(inFlight)));
   assert.equal(recovered.state, "failed-awaiting-resolution");
   assert.equal(recovered.failedStepId, "write-config");
@@ -153,7 +153,7 @@ test("process restart converts running work to held failure without losing check
 
 test("active step is recorded before execution and cleared when checkpoint succeeds", () => {
   const running = transitionAssignment(record("I", [], ["create-file"]), { state: "running", slotHeld: true });
-  const inFlight = transitionAssignment(running, { activeStepId: "create-file" });
+  const inFlight = startAssignmentStep(running, "create-file");
   assert.equal(inFlight.activeStepId, "create-file");
   const checkpointed = checkpointAssignmentStep(inFlight, "create-file", 1);
   assert.equal(checkpointed.activeStepId, undefined);
@@ -232,9 +232,9 @@ test("assignment fingerprint covers the complete validated task envelope", () =>
 
 
 test("an in-flight step checkpoint cannot overwrite Lead Engineer invalidation", () => {
-  const running = transitionAssignment(record("RACE", [], ["write-file"]), {
-    state: "running", slotHeld: true, activeStepId: "write-file"
-  });
+  const running = startAssignmentStep(transitionAssignment(record("RACE", [], ["write-file"]), {
+    state: "running", slotHeld: true
+  }), "write-file");
   assert.throws(() => checkpointAssignmentStep(running, "write-file", 2), /match the active declared step/);
   const accepted = persistedState(succeededRecord("ACCEPTED"), "lead-engineer-accepted");
   assert.throws(() => checkpointAssignmentStep(accepted, "write-file", 1), /Cannot checkpoint/);
@@ -292,9 +292,9 @@ test("integrity drift holds executable assignments and sends completed assignmen
 test("concurrent rejection and read-only checkpoint preserve whichever durable decision wins", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  const running = transitionAssignment(record("READ-RACE", [], ["inspect"]), {
-    state: "running", slotHeld: true, activeStepId: "inspect"
-  });
+  const running = startAssignmentStep(transitionAssignment(record("READ-RACE", [], ["inspect"]), {
+    state: "running", slotHeld: true
+  }), "inspect");
   let durable = running;
   let releaseRead!: () => void;
   const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
@@ -324,9 +324,9 @@ test("concurrent rejection and read-only checkpoint preserve whichever durable d
 test("mutating side effect and checkpoint serialize against rejection", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  const running = transitionAssignment(record("WRITE-RACE", [], ["write"]), {
-    state: "running", slotHeld: true, activeStepId: "write"
-  });
+  const running = startAssignmentStep(transitionAssignment(record("WRITE-RACE", [], ["write"]), {
+    state: "running", slotHeld: true
+  }), "write");
   let durable = running;
   let releaseSideEffect!: () => void;
   const sideEffectGate = new Promise<void>(resolve => { releaseSideEffect = resolve; });
@@ -354,9 +354,9 @@ test("mutating side effect and checkpoint serialize against rejection", async ()
 test("checkpoint wins the mutation lane first, then rejection preserves its completed-step evidence", async () => {
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
-  let durable = transitionAssignment(record("CHECKPOINT-FIRST", [], ["write"]), {
-    state: "running", slotHeld: true, activeStepId: "write"
-  });
+  let durable = startAssignmentStep(transitionAssignment(record("CHECKPOINT-FIRST", [], ["write"]), {
+    state: "running", slotHeld: true
+  }), "write");
   await lock.run(async () => {
     durable = checkpointAssignmentStep(durable, "write", 1);
   });
@@ -377,7 +377,7 @@ test("rejection wins the mutation lane first and prevents a waiting mutation fro
   const { MutationLock } = await import("./concurrency.js");
   const lock = new MutationLock();
   let durable = transitionAssignment(record("REJECT-FIRST"), {
-    state: "running", slotHeld: true, activeStepId: undefined
+    state: "running", slotHeld: true
   });
   let sideEffectStarted = false;
   await lock.run(async () => {
@@ -496,15 +496,15 @@ test("deliberate test checkpoint pause is durable, holds its slot, and requires 
 
 test("declared step order is immutable and every checkpoint must match the next active step", () => {
   const queued = record("ORDER", [], ["inspect", "write"]);
-  const running = transitionAssignment(queued, { state: "running", slotHeld: true, activeStepId: "inspect" });
+  const running = startAssignmentStep(transitionAssignment(queued, { state: "running", slotHeld: true }), "inspect");
   assert.throws(() => checkpointAssignmentStep(running, "write", 1), /match the active declared step/);
   assert.throws(() => transitionAssignment(running, { nextStepIndex: 1 } as Partial<DurableAssignment>), /dedicated lifecycle constructors/);
   assert.throws(() => transitionAssignment(running, { declaredStepIds: ["write", "inspect"] } as Partial<DurableAssignment>), /dedicated lifecycle constructors/);
   const first = checkpointAssignmentStep(running, "inspect", 1);
   assert.equal(first.nextStepIndex, 1);
   assert.deepEqual(first.completedStepIds, ["inspect"]);
-  assert.throws(() => transitionAssignment(first, { activeStepId: "inspect" }), /schema validation/);
-  const secondActive = transitionAssignment(first, { activeStepId: "write" });
+  assert.throws(() => transitionAssignment(first, { activeStepId: "inspect" }), /dedicated lifecycle constructors/);
+  const secondActive = startAssignmentStep(first, "write");
   const second = checkpointAssignmentStep(secondActive, "write", 2);
   const succeeded = transitionAssignment(second, { state: "agent-succeeded-awaiting-review", slotHeld: false });
   assert.equal(succeeded.nextStepIndex, 2);
