@@ -645,6 +645,7 @@ test("generic lifecycle transitions cannot mutate immutable identity, plan, or c
     { activeStepId: "inspect" },
     { failedStepId: "inspect" },
     { pausedAtCheckpoint: 1 },
+    { slotHeld: false },
     { legacyUnverifiedCheckpoint: { completedStepIds: [], nextStepIndex: 0 } }
   ];
   for (const patch of protectedPatches) {
@@ -663,6 +664,25 @@ test("generic lifecycle transitions cannot mutate immutable identity, plan, or c
   assert.equal(running.envelopeRevision, undefined);
   assert.equal(running.nextStepIndex, 0);
   assert.equal(running.pausedAtCheckpoint, undefined);
+});
+
+test("generic lifecycle metadata cannot release an invalidated assignment's held slot", () => {
+  const running = startAssignmentStep(dispatchAssignment(record("HELD", [], ["one"])), "one");
+  const invalidated = invalidateAssignmentForReview(running, "dependency rejected");
+  assert.equal(invalidated.state, "invalidated-dependency-review");
+  assert.equal(invalidated.slotHeld, true);
+  assert.equal(countOccupiedSlots([invalidated]), 1);
+  assert.throws(() => transitionAssignment(invalidated, { slotHeld: false }), /Only lifecycle metadata may be changed/);
+  assert.equal(countOccupiedSlots([invalidated]), 1);
+  const checkpointed = checkpointAssignmentStep(invalidated, "one", 1);
+  assert.equal(checkpointed.state, "invalidated-dependency-review");
+  assert.equal(checkpointed.slotHeld, true);
+  assert.equal(countOccupiedSlots([checkpointed]), 1);
+  const cancelled = applyLeadEngineerCommand(checkpointed, {
+    action: "resolve", assignmentId: checkpointed.assignmentId, resolution: "cancel"
+  }, "King23Melo");
+  assert.equal(cancelled.slotHeld, false);
+  assert.equal(countOccupiedSlots([cancelled]), 0);
 });
 
 test("property: persisted paused records require an exact checkpoint and no in-flight step", () => {
