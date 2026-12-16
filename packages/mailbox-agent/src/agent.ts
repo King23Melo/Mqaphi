@@ -8,7 +8,7 @@ import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWo
 import { parseTask, isAuthorizedActor } from "./protocol.js";
 import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
-import { makeDurableAssignment, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
+import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
 import { getIsolationReadiness } from "./isolation-readiness.js";
 import { classifyAssignmentFailure } from "./failure-classification.js";
@@ -246,7 +246,8 @@ async function postIssueComment(issueNumber: number, marker: string, commentBody
 
 async function readAssignmentState(issueNumber: number, task: ReturnType<typeof parseTask>): Promise<DurableAssignment | undefined> {
   const comments = await fetchAllIssueComments(issueNumber);
-  let latest: DurableAssignment | undefined;
+  const currentRecords: DurableAssignment[] = [];
+  const legacyRecords: Array<{ revision: number; value: unknown }> = [];
   for (const comment of comments) {
     if (!isAuthorizedActor(comment.user?.login, allowedActor)) continue;
     const body = String(comment.body ?? "");
@@ -255,16 +256,49 @@ async function readAssignmentState(issueNumber: number, task: ReturnType<typeof 
     if (markerIndex < 0) continue;
     const stateJson = body.slice(markerIndex + markerText.length).trim();
     try {
-      const parsed = validateDurableAssignment(JSON.parse(stateJson));
-      // Return the issue's existing record even if the current task envelope was edited.
-      // ensureAssignmentState will convert identity drift into a held failure.
+      const raw = JSON.parse(stateJson) as { schemaVersion?: number; revision?: number };
+      if (raw.schemaVersion === 1) {
+        if (!Number.isSafeInteger(raw.revision) || Number(raw.revision) < 1) throw new Error("Invalid legacy revision.");
+        legacyRecords.push({ revision: Number(raw.revision), value: raw });
+      } else {
+        currentRecords.push(validateDurableAssignment(raw));
+      }
+    } catch {
+      throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`);
+    }
+  }
+  // Once a v2 record exists, it supersedes every historical v1 comment. Never
+  // re-migrate old comments on later polls or compare a fresh migration timestamp.
+  if (currentRecords.length) {
+    let latest: DurableAssignment | undefined;
+    for (const parsed of currentRecords) {
       if (latest && parsed.revision === latest.revision && JSON.stringify(parsed) !== JSON.stringify(latest)) {
         throw new Error(`Conflicting durable assignment records share revision ${parsed.revision} on issue #${issueNumber}.`);
       }
       if (!latest || parsed.revision > latest.revision) latest = parsed;
-    } catch { throw new Error(`Corrupt durable assignment state on issue #${issueNumber}; refusing execution.`); }
+    }
+    const highestLegacyRevision = legacyRecords.reduce((highest, item) => Math.max(highest, item.revision), 0);
+    if (highestLegacyRevision >= latest!.revision) {
+      throw new Error(`Legacy and schema-v2 assignment records have conflicting revisions on issue #${issueNumber}; refusing to choose a potentially stale state.`);
+    }
+    return latest;
   }
-  return latest;
+  if (!legacyRecords.length) return undefined;
+  let latestLegacy: { revision: number; value: unknown } | undefined;
+  for (const item of legacyRecords) {
+    if (latestLegacy && item.revision === latestLegacy.revision &&
+        JSON.stringify(item.value) !== JSON.stringify(latestLegacy.value)) {
+      throw new Error(`Conflicting legacy assignment records share revision ${item.revision} on issue #${issueNumber}.`);
+    }
+    if (!latestLegacy || item.revision > latestLegacy.revision) latestLegacy = item;
+  }
+  const declaredStepIds = task.operation === "assignment.execute" && Array.isArray(task.args.steps)
+    ? (task.args.steps as Array<{ id: string }>).map(step => step.id)
+    : [];
+  const migrated = migrateLegacyDurableAssignment(latestLegacy!.value, declaredStepIds);
+  // Persist schema v2 before the migrated record can be scheduled or resumed.
+  await postIssueComment(issueNumber, STATE_MARKER, `<!-- ${STATE_MARKER} -->\n${JSON.stringify(migrated)}`);
+  return migrated;
 }
 
 async function persistAssignmentState(issue: any, record: DurableAssignment): Promise<void> {
@@ -357,7 +391,7 @@ async function ensureAssignmentState(issue: any, task: ReturnType<typeof parseTa
     const priorComments = await fetchAllIssueComments(issue.number);
     const hasProgress = hasAssignmentProgressMarker(priorComments.map(comment => String(comment.body ?? "")));
     assertAssignmentCanInitialize(false, stateCache.has(assignmentId), labels, hasProgress);
-    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
+    record = makeDurableAssignment({ assignmentId, issueNumber: issue.number, taskId: task.taskId, dependsOn, planSha256, declaredStepIds: (task.args.steps as Array<{ id: string }>).map(step => step.id), expectedWorkspaceRoot: String(task.args.expectedWorkspaceRoot), envelopeRevision: Number(task.args.assignmentRevision) });
     await persistAssignmentState(issue, record);
   } else {
     try {
@@ -1147,7 +1181,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         return await withMutationLock(async () => {
           await assertTaskWorkspaceIdentity(task);
           await assertAssignmentNotInvalidated(issue, task);
-          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+          durable = startAssignmentStep(durable, step.id);
           await persistAssignmentState(issue, durable);
           return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget, expectedWorkspaceRoot);
         });
@@ -1157,7 +1191,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       await withMutationLock(async () => {
         await assertTaskWorkspaceIdentity(task);
         await assertAssignmentNotInvalidated(issue, task);
-        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+        durable = startAssignmentStep(durable, step.id);
         await persistAssignmentState(issue, durable);
       });
       return await execute(issue.number, childTask, false, undefined, undefined, expectedWorkspaceRoot);
@@ -1178,7 +1212,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         await persistAssignmentState(issue, checkpointed);
         durable = checkpointed;
         if (testPauseAfterCheckpoint === index + 1) {
-          durable = transitionAssignment(durable, { state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: index + 1, activeStepId: undefined });
+          durable = pauseAssignmentAtCheckpoint(durable, index + 1);
           await persistAssignmentState(issue, durable);
           throw new Error("MQAPHI_TEST_PAUSED_AT_DURABLE_CHECKPOINT");
         }
@@ -1201,12 +1235,12 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       failedStep = step.id;
       await withMutationLock(async () => {
         const latest = await readAssignmentState(issue.number, task);
-        if (latest?.state === "invalidated-dependency-review" || latest?.state === "cancelled") durable = latest;
-        else {
-          durable = transitionAssignment(durable, {
-            state: "failed-awaiting-resolution", slotHeld: true,
-            activeStepId: undefined, failedStepId: step.id, error: failureMessage!.slice(0, 3000)
-          });
+        if (latest) durable = latest;
+        if (durable.state === "invalidated-dependency-review" || durable.state === "cancelled" ||
+            durable.state === "failed-awaiting-resolution") {
+          // A concurrent integrity failure, rejection, or prior failure is authoritative.
+        } else {
+          durable = failAssignmentStep(durable, step.id, failureMessage!);
           await persistAssignmentState(issue, durable);
         }
       });
@@ -1367,7 +1401,7 @@ async function processIssue(issue: any): Promise<void> {
           throw new Error(`Assignment is no longer eligible to start (current state: ${latest.state}).`);
         }
         const dispatchedAt = new Date().toISOString();
-        durable = transitionAssignment(latest, { state: "running", slotHeld: true, startedAt: latest.startedAt ?? dispatchedAt, lastDispatchedAt: dispatchedAt });
+        durable = dispatchAssignment(latest, dispatchedAt);
         await persistAssignmentState(issue, durable);
       });
     }
@@ -1401,13 +1435,26 @@ async function processIssue(issue: any): Promise<void> {
     const result: unknown = await executeTask();
     let assignmentFailed = task.operation === "assignment.execute" && (result as { status?: string }).status !== "completed";
     if (task.operation === "assignment.execute" && durable) {
+      // Test-only barrier: keep the durable state running long enough for the next
+      // mailbox poll to snapshot it before the worker commits its terminal state.
+      // This makes stale-snapshot reconciliation deterministic without changing
+      // production execution timing.
+      const testWorkerCompletionDelay = Number(task.args.testWorkerCompletionDelayMs);
+      if (process.env.BRIDGE_TEST_MODE === "1" && Number.isSafeInteger(testWorkerCompletionDelay) && testWorkerCompletionDelay > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(testWorkerCompletionDelay, 1000)));
+      }
       await withMutationLock(async () => {
         await assertAssignmentEnvelopeUnchanged(issue, task!);
         durable = await readAssignmentState(issue.number, task!) ?? durable;
         if (durable!.state === "running") {
-          durable = transitionAssignment(durable!, assignmentFailed
-            ? { state: "failed-awaiting-resolution", slotHeld: true, error: JSON.stringify(result).slice(0, 3000) }
-            : { state: "agent-succeeded-awaiting-review", slotHeld: false, nextStepIndex: (task!.args.steps as unknown[]).length });
+          if (!assignmentFailed && durable!.nextStepIndex !== durable!.declaredStepIds.length) {
+            assignmentFailed = true;
+            durable = failAssignment(durable!, "Assignment executor reported success without checkpointing the complete immutable step plan.");
+          } else if (assignmentFailed) {
+            durable = failAssignment(durable!, JSON.stringify(result).slice(0, 3000));
+          } else {
+            durable = markAssignmentSucceeded(durable!);
+          }
           await persistAssignmentState(issue, durable!);
         } else {
           // A concurrent integrity failure or Lead Engineer invalidation is authoritative;
@@ -1440,7 +1487,7 @@ async function processIssue(issue: any): Promise<void> {
           if (durable!.state === "invalidated-dependency-review" || durable!.state === "cancelled" ||
               durable!.state === "lead-engineer-accepted" || durable!.state === "agent-succeeded-awaiting-review" ||
               durable!.state === "failed-awaiting-resolution") return;
-          durable = transitionAssignment(durable!, { state: "failed-awaiting-resolution", slotHeld: true, activeStepId: undefined, error: message.slice(0, 3000) });
+          durable = failAssignment(durable!, message);
           await persistAssignmentState(issue, durable!);
         });
       }
@@ -1581,7 +1628,11 @@ async function poll() {
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
       if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
-        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 1000)));
+        // Tell the integration harness that this poll has captured a running snapshot.
+        // The harness can then release a deliberately paused worker and prove that
+        // this poll re-reads its terminal state before orphan recovery.
+        process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_observed", issueNumber: issue.number }) + "\n");
+        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 5000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
       // restart. A stale or unavailable workspace must become a held failure,
@@ -1604,7 +1655,9 @@ async function poll() {
       // before treating the assignment as an interrupted orphan.
       if (state.state === "running") {
         await withMutationLock(async () => {
-          if (activeTasks.has(issue.number)) return;
+          // Re-read durable state before consulting the in-memory worker registry.
+          // A worker may have committed its terminal state while this poll slept
+          // on an older running snapshot; activeTasks must not suppress that read.
           const cached = stateCache.get(state.assignmentId);
           const latest = cached && cached.revision > state.revision
             ? cached
