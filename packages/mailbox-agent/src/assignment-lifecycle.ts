@@ -271,10 +271,13 @@ export function checkpointAssignmentStep(record: DurableAssignment, stepId: stri
       record.state !== "failed-awaiting-resolution") {
     throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
   }
+  const matchingExecutionBoundary = record.state === "failed-awaiting-resolution"
+    ? record.failedStepId === stepId
+    : record.activeStepId === stepId;
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
       nextStepIndex !== record.nextStepIndex + 1 ||
-      record.declaredStepIds[record.nextStepIndex] !== stepId) {
-    throw new Error("Assignment checkpoint must match the exact next declared step and advance one position.");
+      record.declaredStepIds[record.nextStepIndex] !== stepId || !matchingExecutionBoundary) {
+    throw new Error("Assignment checkpoint must match the exact next declared step and its durable execution boundary.");
   }
   const completedStepIds = [...record.completedStepIds, stepId];
   const stopped = record.state === "invalidated-dependency-review" ||
