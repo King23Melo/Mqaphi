@@ -1589,7 +1589,9 @@ async function poll() {
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
       if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
-        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 1000)));
+        // Test-only delay is bounded separately from production polling; allow the worker's
+        // real filesystem + GitHub harness path to finish before stale-state reconciliation.
+        await new Promise(resolve => setTimeout(resolve, Math.min(testPollDelay, 5000)));
       }
       // Revalidate the assigned root before scheduling, including after a process
       // restart. A stale or unavailable workspace must become a held failure,
