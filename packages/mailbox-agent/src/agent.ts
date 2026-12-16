@@ -1612,7 +1612,9 @@ async function poll() {
       // before treating the assignment as an interrupted orphan.
       if (state.state === "running") {
         await withMutationLock(async () => {
-          if (activeTasks.has(issue.number)) return;
+          // Re-read durable state before consulting the in-memory worker registry.
+          // A worker may have committed its terminal state while this poll slept
+          // on an older running snapshot; activeTasks must not suppress that read.
           const cached = stateCache.get(state.assignmentId);
           const latest = cached && cached.revision > state.revision
             ? cached
