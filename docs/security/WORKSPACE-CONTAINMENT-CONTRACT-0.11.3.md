@@ -208,3 +208,28 @@ This document does not claim that the current TypeScript implementation closes T
 It does not claim that Landlock or AppContainer alone closes the mutation race.
 It does not approve isolated-workspace mutation, release, or Arvelo execution.
 It is a design/acceptance contract only. Implementation and evidence must be attached to the parent and platform issues.
+
+
+## 8. Threat-model addendum — competing processes under the same user identity (16 December 2026)
+
+The threat model explicitly includes a non-cooperating process running under the same logged-in OS account as the Mqaphi agent. It may execute concurrently and attempt to change the workspace namespace, alter permissions it controls, race target names, interfere with temporary objects, or act through Git/npm and other descendants.
+
+This adversary is not equivalent to a different unprivileged UID/SID. A design that relies only on ordinary ownership, mode bits, user-modifiable ACLs, advisory locks, process-local mutexes, repeated pathname checks or UI coordination does not establish exclusion against this adversary. In particular, the following previously described candidates are **not accepted as same-user protection by themselves**:
+
+- Linux: a protected ancestor chain is useful only if the competing process cannot exercise the relevant namespace-changing authority. If the interactive user and agent share the UID and that user can change the relevant permissions or invoke equivalent namespace operations, the chain is not a security boundary. A second-UID test alone does not satisfy the same-user adversary requirement.
+- Windows: DACLs and retained handles/share modes must be evaluated against processes with the same user token, ownership and available rights. A DACL that the interactive user can rewrite, or a handle/share arrangement that does not prevent all relevant rename/delete paths on the supported filesystem, is not sufficient. A different low-privilege token test alone does not satisfy this requirement.
+- Landlock/AppContainer: descendant confinement can restrict the agent's children, but does not automatically restrict a separate same-user process outside that sandbox. Process confinement and namespace exclusion remain separate proofs.
+
+A candidate architecture must therefore demonstrate one of these outcomes:
+
+1. **Separate protected execution identity:** the mutating agent and its operation objects run under an identity whose namespace and policy cannot be modified or bypassed by the interactive same-user process within the stated threat boundary; or
+2. **Protected staging and mediated publication:** the agent mutates a separately protected staging tree, while VS Code/user changes are paused, mediated, or imported/exported through a separately reviewed conditional publication protocol; or
+3. **A different OS-enforced primitive:** provide documented, version-specific semantics and deterministic same-user race evidence proving equivalent exclusion.
+
+The product contract must explicitly account for user/VS Code editability, workspace discovery and rebinding, Git/npm caches and temporary directories, mailbox access, credentials, crash/restart recovery, cleanup and controlled import/export. A private staging directory is not accepted merely because its path is obscure or its permissions are initially restrictive.
+
+**Mandatory adversarial qualification:** parent-relocation, target-name swap, temporary-object interference and cleanup races must be initiated by a separate competing process running under the same logged-in user identity, synchronized inside the native boundary at the exact pre-commit point. Verify outside-workspace and competitor-owned sentinels byte-for-byte. Repeat against the actual security token/UID, effective ACLs, filesystem and process tree used by the packaged agent. Record the effective identity and policy evidence. Tests using only another UID/SID are supplemental, not substitutes.
+
+Privileged administrator/root or kernel compromise remains a separately documented boundary. This addendum does not claim resistance to an administrator who can take ownership, alter protected policy, or otherwise override the OS boundary.
+
+**Disposition:** the protected-ancestor/DACL lease candidates remain research hypotheses, not accepted solutions. If same-user namespace exclusion cannot be demonstrated, all affected mutation operations remain fail-closed. This addendum changes the threat model and acceptance criteria; it does not approve native implementation, mutation enablement, release or Arvelo execution.
