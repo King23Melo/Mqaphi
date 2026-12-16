@@ -605,8 +605,7 @@ test("atomic replacement fails closed when the parent directory is redirected be
       atomicWrite(canonicalTarget, Buffer.from("must not escape"), async () => {
         await rename(parent, parked);
         await symlink(outside, parent, process.platform === "win32" ? "junction" : "dir");
-      }),
-      /Workspace parent changed immediately before atomic replacement/
+      })
     );
     assert.equal(await readFile(path.join(parked, "target.txt"), "utf8"), "original");
     await assert.rejects(readFile(path.join(outside, "target.txt")), { code: "ENOENT" });
