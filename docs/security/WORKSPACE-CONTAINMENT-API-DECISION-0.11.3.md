@@ -176,6 +176,27 @@ Primary references:
 
 AppContainer is a process security boundary and must be qualified separately from the file operation primitive. Verify the effective token, package SID ACLs, capabilities, network restrictions, inherited child-process context and cleanup/rollback. AppContainer does not automatically prove that a pathname-based mutation is atomic relative to a concurrently modified directory namespace.
 
+### 3.3.1 Mailbox network egress — observed endpoint inventory and policy
+
+**Source inspection:** `packages/mailbox-agent/src/agent.ts` on this qualification branch constructs its production API origin as `https://api.github.com`. Its direct mailbox HTTP operations are:
+- `GET /repos/{owner}/{repo}/issues?state=open&labels=bridge-task&per_page=100&page={n}` (poll open task issues);
+- `GET /repos/{owner}/{repo}/issues/{issue_number}` (refresh issue state);
+- `GET /repos/{owner}/{repo}/issues/{issue_number}/comments` and paginated comment reads (load mailbox/state);
+- `POST /repos/{owner}/{repo}/issues/{issue_number}/comments` (publish result/state comments);
+- `POST /repos/{owner}/{repo}/labels` and `PATCH /repos/{owner}/{repo}/issues/{issue_number}` (label reconciliation).
+
+The inspected agent uses Node `fetch(API + route)`; the API origin is fixed to `https://api.github.com` outside the explicitly test-only localhost override. The inspected Git invocation is for local repository operations. The `npm` invocations are associated with workspace install operations, which remain production-blocked by the fail-closed gate. This inventory is scoped to the inspected mailbox-agent code; it is not a claim that all future Git/npm, VSIX, update, or extension workflows need no other network endpoints.
+
+**Current least-privilege policy candidate:** permit the mailbox process to reach only `api.github.com:443` through an enforceable egress broker/proxy. Deny direct outbound connections from the sandbox to all other destinations, including arbitrary TCP/UDP and direct DNS. The broker must resolve the approved hostname itself, validate TLS certificates and the HTTP Host/SNI authority, reject IP-literal/alternate-host requests, and re-check every redirect destination before following it. Do not assume that a port-443 Landlock rule, AppContainer `internetClient` capability, environment proxy variable, or application-level hostname check alone enforces a destination allowlist.
+
+**DNS:** prefer proxy-side resolution so the sandbox does not require direct DNS. If direct DNS is unavoidable, specify the resolver IP, transport, port, allowed query policy, rebinding behaviour, and whether TCP fallback is allowed; test that no other UDP/TCP destinations can be reached. Landlock ABI 10 UDP port rules do not provide hostname filtering. A wildcard DNS allowance is not equivalent to GitHub-only egress.
+
+**Descendant policy:** mailbox descendants inherit the same deny-by-default network boundary. Git/npm network access is not included in the mailbox allowlist. If a later approved assignment requires remote Git or package registry access, it must use a separate, explicit capability and a separately reviewed destination policy (including redirects, registry scopes, package tarball/CDN hosts, Git remote hosts, and credential forwarding). Do not widen the mailbox proxy allowlist globally to accommodate a child process.
+
+**Acceptance tests:** capture attempted destinations at the OS/proxy boundary; verify approved API calls succeed; verify direct connections to arbitrary HTTPS, DNS, loopback services, link-local/metadata addresses, private networks and alternate GitHub-related hosts fail; test redirects to unapproved hosts, DNS rebinding, IPv4/IPv6, proxy bypass variables, child/grandchild processes and proxy outage. Proxy outage or policy ambiguity must fail closed. Record the exact permitted hostname, port, process identity and policy revision in the sandbox evidence.
+
+This is a contract proposal based on the currently inspected source routes. It does not yet prove that a particular Linux or Windows egress broker is correctly enforced, and it does not authorize mutation-capable implementation.
+
 ### 3.4 Current decision
 
 Windows has a documented handle-relative create/open candidate (`NtCreateFile`) and a documented handle-relative rename destination (`FILE_RENAME_INFO.RootDirectory`). The complete operation set is still not accepted: component traversal, reparse behavior, share-mode exclusion, target identity and file-system differences require a native prototype. If the create/open path cannot meet the common boundary, Windows workspace mutation remains disabled.
