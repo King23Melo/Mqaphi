@@ -4,7 +4,9 @@ import { invalidateDependents, validateDependencyGraph, type AssignmentState } f
 export interface DurableAssignment {
   schemaVersion: 2;
   /** Immutable ordered step IDs captured from the validated task envelope. */
-  declaredStepIds: string[];
+  readonly declaredStepIds: readonly string[];
+  /** Integrity digest for the ordered declared step IDs, independent of the task envelope hash. */
+  declaredStepIdsSha256: string;
   assignmentId: string;
   issueNumber: number;
   taskId: string;
@@ -15,7 +17,7 @@ export interface DurableAssignment {
   startedAt?: string;
   /** Last time the scheduler durably dispatched this assignment. */
   lastDispatchedAt?: string;
-  completedStepIds: string[];
+  readonly completedStepIds: readonly string[];
   nextStepIndex: number;
   slotHeld?: boolean;
   /** Durable test-only pause position; never inferred from an ordinary failure. */
@@ -65,7 +67,10 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.leadEngineer.reason === undefined || typeof record.leadEngineer.reason === "string"));
   if (record.schemaVersion !== 2 || !Array.isArray(record.declaredStepIds) ||
       record.declaredStepIds.length < 1 || record.declaredStepIds.length > 20 ||
-      !record.declaredStepIds.every(validId) || new Set(record.declaredStepIds).size !== record.declaredStepIds.length ||
+      !record.declaredStepIds.every(id => typeof id === "string" && /^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      new Set(record.declaredStepIds).size !== record.declaredStepIds.length ||
+      !/^[a-f0-9]{64}$/.test(record.declaredStepIdsSha256) ||
+      record.declaredStepIdsSha256 !== declaredStepIdsFingerprint(record.declaredStepIds) ||
       !validId(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
       !validId(record.taskId) || !Array.isArray(record.dependsOn) || !record.dependsOn.every(validId) ||
@@ -104,7 +109,11 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
-  return record;
+  return {
+    ...record,
+    declaredStepIds: Object.freeze([...record.declaredStepIds]),
+    completedStepIds: Object.freeze([...record.completedStepIds])
+  };
 }
 
 function canonicalizePlanValue(value: unknown): unknown {
@@ -114,6 +123,10 @@ function canonicalizePlanValue(value: unknown): unknown {
     return Object.fromEntries(Object.keys(object).sort().map(key => [key, canonicalizePlanValue(object[key])]));
   }
   return value;
+}
+
+function declaredStepIdsFingerprint(ids: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
 
 export function assignmentPlanFingerprint(task: { taskId: string; operation: string; args: Record<string, unknown> }): string {
@@ -138,7 +151,7 @@ export function assertAssignmentEnvelopeIdentity(
 
 /** Migrate schema-v1 state only when its checkpoint can be proven pristine.
  * Progressed legacy state is preserved as evidence but made non-executable. */
-export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: string[]): DurableAssignment {
+export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: readonly string[]): DurableAssignment {
   if (!value || typeof value !== "object" || (value as { schemaVersion?: unknown }).schemaVersion !== 1) {
     throw new Error("Only schema-v1 durable assignments can be migrated.");
   }
@@ -164,6 +177,7 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
     legacy.startedAt === undefined && legacy.lastDispatchedAt === undefined && legacy.slotHeld !== true;
   const common = {
     ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds],
+    declaredStepIdsSha256: declaredStepIdsFingerprint(declaredStepIds),
     revision: Number.isSafeInteger(legacy.revision) && legacy.revision > 0 ? legacy.revision + 1 : 1,
     updatedAt: new Date().toISOString()
   };
@@ -189,7 +203,7 @@ export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: 
   });
 }
 
-export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: readonly string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
   if (!Array.isArray(input.declaredStepIds) || input.declaredStepIds.length < 1 ||
       input.declaredStepIds.length > 20 || input.declaredStepIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
       new Set(input.declaredStepIds).size !== input.declaredStepIds.length) {
@@ -197,6 +211,7 @@ export function makeDurableAssignment(input: { assignmentId: string; issueNumber
   }
   return validateDurableAssignment({
     schemaVersion: 2, ...input, declaredStepIds: [...input.declaredStepIds],
+    declaredStepIdsSha256: declaredStepIdsFingerprint(input.declaredStepIds),
     state: "queued", revision: 1, updatedAt: new Date().toISOString(),
     completedStepIds: [], nextStepIndex: 0
   });
@@ -250,7 +265,7 @@ function applyAssignmentTransition(record: DurableAssignment, patch: Partial<Dur
 }
 
 export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
-  const protectedFields = ["declaredStepIds", "completedStepIds", "nextStepIndex", "activeStepId", "failedStepId"];
+  const protectedFields = ["declaredStepIds", "declaredStepIdsSha256", "completedStepIds", "nextStepIndex", "activeStepId", "failedStepId"];
   if (protectedFields.some(field => Object.hasOwn(patch, field))) {
     throw new Error("Assignment plan and checkpoint fields can only be changed by dedicated lifecycle operations.");
   }
