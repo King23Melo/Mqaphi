@@ -101,12 +101,17 @@ class AgentHarness {
     return [...this.failedLabelWrites.values()].reduce((sum, count) => sum + count, 0);
   }
 
-  pauseComment(issueNumber: number, marker: string): () => void {
+  pauseComment(issueNumber: number, marker: string, failCommentReadsAfterRelease = 0): () => void {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
     this.pauseRules.set(issueNumber, { marker, wait, release });
     this.reachedPauses.delete(issueNumber);
-    return release;
+    return () => {
+      // Arm the read fault atomically with releasing the paused POST. Polls
+      // that occurred while the POST was blocked cannot consume this budget.
+      if (failCommentReadsAfterRelease > 0) this.failedCommentReads.set(issueNumber, failCommentReadsAfterRelease);
+      release();
+    };
   }
 
   get isPauseReached(): boolean { return this.reachedPauses.size > 0; }
@@ -1907,7 +1912,7 @@ test("finalizer comment-read failures retain the execution slot until a later au
   const first = makeIssue(1112, taskBody("finalizer-slot-owner-task", "assignment.execute", firstArgs));
   const second = makeIssue(1113, taskBody("finalizer-slot-waiter-task", "assignment.execute", secondArgs));
   const harness = new AgentHarness([first, second]);
-  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->");
+  const releaseResult = harness.pauseComment(1112, "<!-- bridge-result:finalizer-slot-owner-task -->", 8);
   let child: ChildProcess | undefined;
   try {
     await harness.start();
@@ -1922,7 +1927,6 @@ test("finalizer comment-read failures retain the execution slot until a later au
     // Keep comment reads failing across the finalizer and subsequent scheduler
     // polls. The semaphore lease must remain held even though the durable record
     // already says the worker completed.
-    harness.failNextCommentReads(1112, 8);
     releaseResult();
 
     await waitFor(
