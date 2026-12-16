@@ -64,6 +64,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       validTimestamp(record.leadEngineer.at) &&
       (record.leadEngineer.reason === undefined || typeof record.leadEngineer.reason === "string"));
   if (record.schemaVersion !== 2 || !Array.isArray(record.declaredStepIds) ||
+      record.declaredStepIds.length < 1 || record.declaredStepIds.length > 20 ||
       !record.declaredStepIds.every(validId) || new Set(record.declaredStepIds).size !== record.declaredStepIds.length ||
       !validId(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
@@ -95,6 +96,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds.slice(0, record.nextStepIndex)) ||
       (record.activeStepId !== undefined && record.activeStepId !== record.declaredStepIds[record.nextStepIndex]) ||
       (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
+      (record.activeStepId !== undefined && record.failedStepId !== undefined) ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
