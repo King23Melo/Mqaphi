@@ -1156,7 +1156,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
         return await withMutationLock(async () => {
           await assertTaskWorkspaceIdentity(task);
           await assertAssignmentNotInvalidated(issue, task);
-          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+          durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id, failedStepId: undefined });
           await persistAssignmentState(issue, durable);
           return await execute(issue.number, childTask, true, restoreSnapshot, gitPushTarget, expectedWorkspaceRoot);
         });
@@ -1166,7 +1166,7 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
       await withMutationLock(async () => {
         await assertTaskWorkspaceIdentity(task);
         await assertAssignmentNotInvalidated(issue, task);
-        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id });
+        durable = transitionAssignment(durable, { state: "running", slotHeld: true, activeStepId: step.id, failedStepId: undefined });
         await persistAssignmentState(issue, durable);
       });
       return await execute(issue.number, childTask, false, undefined, undefined, expectedWorkspaceRoot);
