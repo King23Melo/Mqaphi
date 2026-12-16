@@ -216,10 +216,7 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
   return ASSIGNMENT_TRANSITIONS[from].has(to);
 }
 
-export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
-  if (Object.hasOwn(patch, "declaredStepIds") || Object.hasOwn(patch, "completedStepIds") || Object.hasOwn(patch, "nextStepIndex")) {
-    throw new Error("Checkpoint plan and progress fields can only be changed by the dedicated checkpoint operation.");
-  }
+function applyAssignmentTransition(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
   const nextState = patch.state ?? record.state;
   if ((nextState === "agent-succeeded-awaiting-review" || nextState === "lead-engineer-accepted") &&
       (record.nextStepIndex !== record.declaredStepIds.length ||
@@ -229,8 +226,43 @@ export function transitionAssignment(record: DurableAssignment, patch: Partial<D
   if (!isAllowedAssignmentTransition(record.state, nextState)) {
     throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
   }
-  const next = validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
-  return next;
+  return validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
+}
+
+export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+  const protectedFields = ["declaredStepIds", "completedStepIds", "nextStepIndex", "activeStepId", "failedStepId"];
+  if (protectedFields.some(field => Object.hasOwn(patch, field))) {
+    throw new Error("Assignment plan and checkpoint fields can only be changed by dedicated lifecycle operations.");
+  }
+  return applyAssignmentTransition(record, patch);
+}
+
+export function startAssignmentStep(record: DurableAssignment, stepId: string): DurableAssignment {
+  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Active step must be the exact next declared step of a running assignment.");
+  }
+  return applyAssignmentTransition(record, { slotHeld: true, activeStepId: stepId, failedStepId: undefined });
+}
+
+export function failAssignmentStep(record: DurableAssignment, stepId: string, error: string): DurableAssignment {
+  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Failed step must be the exact active declared step of a running assignment.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "failed-awaiting-resolution", slotHeld: true,
+    activeStepId: undefined, failedStepId: stepId, error: error.slice(0, 3000)
+  });
+}
+
+export function failAssignment(record: DurableAssignment, error: string): DurableAssignment {
+  if (record.state !== "running" && record.state !== "reopened-ready-to-resume") {
+    throw new Error("Only running assignments can be failed by the worker.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "failed-awaiting-resolution", slotHeld: true,
+    ...(record.activeStepId ? { failedStepId: record.activeStepId } : {}),
+    activeStepId: undefined, error: error.slice(0, 3000)
+  });
 }
 
 /** Persist only the exact next step from the immutable validated task plan. */
@@ -267,7 +299,7 @@ export function markAssignmentIntegrityFailure(record: DurableAssignment, reason
   if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "paused-at-checkpoint" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
-    return transitionAssignment(record, {
+    return applyAssignmentTransition(record, {
       state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
       slotHeld: completed ? false : true,
       activeStepId: undefined,
@@ -349,7 +381,7 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
 export function recoverInterruptedAssignment(record: DurableAssignment): DurableAssignment {
   if (record.state !== "running") return record;
   const interruptedStep = record.activeStepId;
-  return transitionAssignment(record, {
+  return applyAssignmentTransition(record, {
     state: "failed-awaiting-resolution",
     slotHeld: true,
     ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
