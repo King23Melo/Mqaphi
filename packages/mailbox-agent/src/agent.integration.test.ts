@@ -1622,7 +1622,7 @@ test("mailbox dispatch preserves scheduler rank order when issue retrieval order
     assert.deepEqual(harness.pauseArrivalOrder, [853, 852],
       "reservation/start order must follow scheduler ranking, not mailbox retrieval order");
     const diagnostic = JSON.parse(harness.diagnostics(child!)) as { child?: { stdout?: string } };
-    const leaseTrace = (diagnostic.child?.stdout ?? "").split(/\\r?\\n/)
+    const leaseTrace = (diagnostic.child?.stdout ?? "").split(/\r?\n/)
       .filter(line => line.includes("MQP-DISPATCH-LOCAL-LEASE"))
       .map(line => line.match(/assignmentId=([^ ]+)/)?.[1]);
     assert.deepEqual(leaseTrace, ["ranked-high", "ranked-middle"],
