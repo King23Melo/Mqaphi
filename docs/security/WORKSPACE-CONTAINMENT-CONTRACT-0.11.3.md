@@ -134,6 +134,40 @@ flowchart TD
 - Cleanup operates only on the exact temporary object created by this operation. Never reconstruct a path and retry cleanup after an identity failure.
 
 
+
+### 3.2.4 Backup-store namespace, recovery records and restore
+
+The backup store is a separate namespace boundary from the selected workspace and from the live restore destination. Workspace-root identity does not establish backup-store identity or ancestry. Every backup operation must independently bind the backup-store root and every relevant ancestor through the operation's commit or read boundary.
+
+The following requirements apply to backup creation, enumeration, inspection, cleanup, restore and rollback:
+
+- **Store binding:** establish and retain a verifiable identity for the backup-store root, its ancestors, filesystem/volume and a store-generation identifier. Revalidate the binding at each operation boundary using an enforceable object/namespace mechanism; pathname equality or a prior root check is insufficient.
+- **Exact-object pair binding:** backup data and its metadata are distinct objects. Bind both exact object identities, their names, content digests, schema/version and the same store generation. A matching pathname or content hash alone does not establish that the object is the one previously enumerated or created.
+- **Enumeration-to-open:** enumerate entries relative to the verified store boundary, then open and verify the exact metadata/data objects before trusting them. A replacement between enumeration and open is rejected. Do not treat a reconstructed pathname as continuity evidence.
+- **Incomplete pair handling:** data and metadata creation is a multi-object operation unless a qualified primitive proves otherwise. A failure or crash after either object is created but before the pair is durably classified COMPLETE leaves the pair INCOMPLETE/UNAVAILABLE. It must be excluded from restore after restart. Recovery must not promote an incomplete pair merely because both names exist or a digest happens to match.
+- **Generation consistency:** metadata and bytes must be verified against one store generation and the exact object identities captured for that generation. Missing, substituted, mismatched, stale or ambiguous generation/object evidence produces INDETERMINATE; the record is unavailable for restore.
+- **Cleanup:** delete only the exact operation-owned objects while their store ancestry and object identity remain proven. If identity, generation or ancestry is uncertain, preserve the objects and report cleanup as INDETERMINATE. Never delete by reconstructed pathname or hash equality alone.
+- **Restore/rollback:** independently verify the source backup pair and the live destination preconditions. The backup source must remain bound through consumption; the destination must meet the same parent-ancestry continuity and target-name conditional-identity requirements as ordinary replacement. Rollback is another restore transaction and must meet the same requirements. If either side is unproven, restore/rollback remains unavailable and no partial publication is permitted.
+
+Normative backup-record states are:
+- `PREPARING`: creation is in progress; never eligible for restore.
+- `COMPLETE`: pair metadata and bytes have been verified as exact objects in one store generation and the completion record is durably established by a qualified mechanism.
+- `INCOMPLETE` / `UNAVAILABLE`: a crash, partial write, missing pair member or failed validation occurred; permanently excluded from restore unless a separately reviewed recovery procedure re-establishes all identity and generation evidence.
+- `INDETERMINATE`: object identity, ancestry, generation or commit outcome cannot be established. Preserve all uncertain objects; do not retry destructive cleanup or restore automatically.
+
+A status label or journal entry is not proof that the corresponding objects remain bound. The implementation must define durable ordering and restart reconciliation without assuming a multi-file transaction that the underlying filesystem has not demonstrated.
+
+**Deterministic qualification hooks (supplemental to #169):**
+1. Relocate/replace the backup root and each relevant ancestor after validation, before create, enumerate, inspect, cleanup and restore.
+2. Substitute metadata and data entries independently between enumeration and open; verify neither replacement is accepted.
+3. Inject failure/crash after data creation, after metadata creation and before durable COMPLETE; restart and prove all incomplete pairs are unavailable.
+4. Replace either pair member between verification steps; verify generation/object mismatch returns INDETERMINATE and preserves sentinels.
+5. Crash during cleanup and during restore/rollback; verify uncertain objects are preserved and no path-based fallback occurs.
+6. Race backup-source substitution and destination target replacement independently at the native pre-commit boundary; verify whole-operation rejection and byte-for-byte sentinel preservation.
+
+These are test specifications, not evidence of execution. They do not weaken or replace #169's three independent native obligations: ancestry continuity, target-name conditional identity and exact-object cleanup.
+
+
 ### 3.3 Process execution
 - The mailbox agent must establish the platform sandbox before parsing or dispatching assignments.
 - Git, npm, test runners, shell processes and all descendants must inherit the same restricted security context.
