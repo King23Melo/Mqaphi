@@ -1874,6 +1874,11 @@ async function poll() {
     }
     const releaseAssignment = isAssignment ? assignmentSlots.acquire() : undefined;
     if (isAssignment && !releaseAssignment) continue;
+    if (releaseAssignment) {
+      const assignmentId = String(parseTask(issue.body).args.assignmentId);
+      const rank = selectedAssignments.findIndex(record => record.id === assignmentId) + 1;
+      console.info(`MQP-DISPATCH-LOCAL-LEASE: assignmentId=${assignmentId} issue=${issue.number} rank=${rank} pool=process-local`);
+    }
     processed.add(issue.number);
     if (releaseAssignment) assignmentReleases.set(issue.number, releaseAssignment);
     const taskPromise = processIssue(issue).finally(async () => {
