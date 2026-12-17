@@ -1762,7 +1762,6 @@ async function poll() {
   }
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
-  const eligible = new Set<string>();
   const invalidRankingIds = new Set<string>();
   const issueByNumber = new Map(issues.map((issue: any) => [issue.number, issue]));
   // Scheduler helpers are initialized above for label reconciliation and reused here.
@@ -1785,14 +1784,38 @@ async function poll() {
       ...(r.lastDispatchedAt ? { lastDispatchedAt: r.lastDispatchedAt } : {})
     };
   });
-  for (const selected of selectEligibleAssignments(graph, Math.min(3, available))) eligible.add(selected.id);
+  // Keep the scheduler's ranked order through the reservation/start boundary.
+  // A Set is useful for membership checks but must not replace the ordered list:
+  // dispatching the original mailbox array would silently restore API retrieval order.
+  const selectedAssignments = selectEligibleAssignments(graph, Math.min(3, available));
+  const selectedAssignmentIds = new Set(selectedAssignments.map(record => record.id));
+  const assignmentIssueNumbers = new Set<number>();
   for (const issue of issues) {
+    if (issue.pull_request) continue;
+    try {
+      if (parseTask(issue.body).operation === "assignment.execute") assignmentIssueNumbers.add(issue.number);
+    } catch { /* Malformed envelopes are handled by the ordinary failure-reporting path. */ }
+  }
+  const rankedAssignmentIssues = selectedAssignments
+    .map(selected => {
+      const record = currentRecords.find(item => item.assignmentId === selected.id);
+      return record ? issueByNumber.get(record.issueNumber) : undefined;
+    })
+    .filter((issue): issue is any => issue !== undefined);
+  // Non-assignment mailbox commands retain their relative order. Assignment
+  // candidates are admitted first, in rank order, so they cannot be reordered by
+  // the original issue list before slot acquisition.
+  const dispatchIssues = [
+    ...rankedAssignmentIssues,
+    ...issues.filter(issue => !issue.pull_request && !assignmentIssueNumbers.has(issue.number))
+  ];
+  for (const issue of dispatchIssues) {
     if (stopping) break;
     if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
     let isAssignment = false;
     try { isAssignment = parseTask(issue.body).operation === "assignment.execute"; }
     catch { /* Invalid tasks are still picked up and reported as failures. */ }
-    if (isAssignment && !eligible.has(String(parseTask(issue.body).args.assignmentId))) {
+    if (isAssignment && !selectedAssignmentIds.has(String(parseTask(issue.body).args.assignmentId))) {
       const assignmentId = String(parseTask(issue.body).args.assignmentId);
       const record = currentRecords.find(item => item.assignmentId === assignmentId);
       if (record?.state === "queued" && (record.dependsOn.length > 0 || invalidRankingIds.has(assignmentId)) &&
