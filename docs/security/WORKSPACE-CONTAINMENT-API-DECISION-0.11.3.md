@@ -288,7 +288,7 @@ The Product Owner has confirmed that the adversary includes a non-cooperating pr
 
 The current proposal to protect the ancestor chain with ownership, mode bits and POSIX ACLs is not sufficient merely because the agent uses a dedicated UID. It must prove that the interactive same-user process cannot change the effective permissions, obtain equivalent namespace authority, or interfere through a privileged helper. If the agent and interactive process share a UID, the existing proposal itself records that the model is invalid; no second-UID-only test may be presented as satisfying the product threat model.
 
-The prototype/design must choose and prove a genuinely separate protected execution identity and its lifecycle, or protected staging with mediated user/VS Code access. It must specify how workspace content enters and leaves staging, how concurrent user edits are handled, and how Git/npm caches, temporary objects, mailbox credentials and recovery are isolated. Landlock applied to the agent and descendants does not confine an unrelated same-user process and therefore cannot substitute for namespace exclusion.
+The prototype/design must either prove a genuinely separate protected execution identity or use the Product Owner-selected untrusted local staging workflow with independently verified, human-mediated proposal publication. Untrusted staging is not a protected namespace and provides no integrity, confidentiality or availability guarantee against a same-user process. Its purpose is to remove direct live-workspace mutation authority from the worker, not to solve same-user namespace exclusion within staging. Specify snapshot/proposal verification, concurrent-edit conflict rejection, credential/cache isolation and crash recovery. Landlock applied to the agent and descendants does not confine an unrelated same-user process.
 
 ### Windows DACL/share-mode candidate
 
@@ -298,10 +298,7 @@ AppContainer confines the agent and descendants, not an unrelated process outsid
 
 ### Required architecture decision and test change
 
-Before #189 can be accepted, select one of:
-- a separately protected execution identity with an OS-enforced boundary against the interactive same-user process;
-- protected staging with explicit VS Code/user mediation and a reviewed conditional import/export protocol; or
-- another documented OS primitive with equivalent same-user resistance.
+Before #189 can be accepted, the selected Option B workflow must be fully specified as untrusted staging plus independently verified, human-mediated publication. This is not an OS-enforced staging-integrity boundary and does not claim same-user resistance for staging. A separately protected execution identity or another OS primitive would be a different architecture and requires a new explicit Product Owner decision; neither is approved by the current decision.
 
 Do not claim the first option solely from a different UID/SID or AppContainer SID. Demonstrate the effective authority of the same-user adversary against the actual protected objects. Deterministic parent-relocation, target-swap, temporary-object and cleanup tests must use a separate process with the same logged-in user identity and synchronize at the exact native pre-commit boundary. A second-identity test remains useful supplemental evidence only.
 
@@ -309,9 +306,9 @@ The administrator/root/kernel boundary remains separate and must be explicit. If
 
 
 
-## 8. Architecture options after same-user threat confirmation (16 December 2026)
+## 8. Historical architecture options — SUPERSEDED by Product Owner decision in §9 (17 December 2026)
 
-This section narrows the architecture decision; it does not select or approve a mutation implementation.
+This section records historical analysis only. It is not normative architecture direction. In particular, its former description of “protected staging” and any claim that staging removes same-user interference are withdrawn. The selected model is untrusted staging; it does not protect staging against same-user processes.
 
 ### Option A — privileged broker with protected execution identity
 
@@ -321,15 +318,15 @@ A small, separately installed OS service owns the protected execution identity, 
 
 **Costs and risks:** installation, service lifecycle, privilege management, IPC authentication/authorization, upgrade/rollback, crash recovery and cross-platform parity become product responsibilities. A privileged broker is a high-value attack surface and requires a very small API, strict input validation, no arbitrary path/command primitive, auditable policy and independent security review. Service identity alone does not solve publication into a user-writable workspace.
 
-### Option B — protected staging with mediated, non-privileged publication
+### Option B — untrusted local staging with mediated publication (historical label corrected)
 
-The agent works only in a separately protected staging tree. The original workspace is treated as an input snapshot. Results are exported as a reviewed patch/change-set; the user or VS Code applies the change-set to the live workspace. The export must bind to source snapshot identity/content and report conflicts rather than silently overwriting concurrent edits.
+The agent works only in explicitly untrusted local staging. The live workspace is treated as an input snapshot. Another process under the same user may read, alter, replace, rename or delete staging content at any time. The agent and verifier make no staging confidentiality, integrity, availability or isolation claim against that adversary. Results are exported as a proposal/change-set; the user or VS Code performs any live-workspace application.
 
-**Advantages:** the agent never directly mutates the live user workspace; the same-user namespace race is removed from the agent's own mutation path; no always-running privileged broker is required if staging is securely provisioned.
+**Advantages:** the worker has no live-workspace write/publication capability; therefore it cannot directly perform unattended live mutation. This does not protect staging, prevent same-user staging tampering, or prove that the live workspace is race-free during user-mediated application.
 
-**Costs and risks:** publication still occurs in a user-controlled namespace and must not be described as an atomic secure write by Mqaphi. The user/apply step may conflict with concurrent edits and is not unattended. A patch is a proposed change, not proof that the live workspace still matches the source snapshot.
+**Costs and risks:** source and output may be substituted between reads; verification is point-in-time evidence only. The verifier must independently parse/hash exact proposal bytes, bind them to the captured snapshot, recheck affected live preimages, reject the entire set on drift/conflict, and require fresh explicit approval. If exact approved bytes cannot be guaranteed as the bytes consumed, export/present only and leave application to an independently controlled user workflow. Do not claim atomicity, protected staging or a solved same-user namespace race.
 
-**Security boundary:** this is the conservative baseline if a separately protected broker cannot be justified. Mqaphi may generate and validate changes in staging, but live-workspace publication remains explicitly user-mediated and outside the agent's mutation authority.
+**Security boundary:** the worker's lack of live-write authority is the boundary. Staging remains untrusted and human-mediated publication remains outside Mqaphi's mutation authority.
 
 ### Option C — same-user agent with permissions, locks or AppContainer/Landlock only
 
@@ -339,7 +336,7 @@ This option is rejected for the confirmed threat model. The competing process sh
 
 The next design review must compare Option A and Option B against: same-user namespace authority; pre-existing handles; parent relocation; target-name substitution; crash/restart; VS Code concurrent edits; Git/npm caches; mailbox credentials; network egress; installation and upgrade; user consent; supportability; and failure recovery.
 
-**Provisional recommendation:** use Option B as the safe product baseline unless Option A can demonstrate a materially stronger, independently reviewable end-to-end boundary, including safe publication into the live workspace. Do not build a privileged broker merely to preserve unattended mutation if its publication step remains vulnerable. If neither option proves safe live publication, retain staging-only execution and user-mediated patch application; do not claim that the live workspace is protected by the agent.
+**Historical recommendation superseded:** the Product Owner selected the explicitly untrusted staging workflow in §9.1. Option A (privileged broker) is not approved. This decision does not certify staging as secure or protected; it only removes live-workspace mutation authority from the worker and requires independent verification plus user-mediated publication.
 
 ### Decision gates
 
