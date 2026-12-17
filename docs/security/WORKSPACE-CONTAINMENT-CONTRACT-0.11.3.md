@@ -233,3 +233,59 @@ The product contract must explicitly account for user/VS Code editability, works
 Privileged administrator/root or kernel compromise remains a separately documented boundary. This addendum does not claim resistance to an administrator who can take ownership, alter protected policy, or otherwise override the OS boundary.
 
 **Disposition:** the protected-ancestor/DACL lease candidates remain research hypotheses, not accepted solutions. If same-user namespace exclusion cannot be demonstrated, all affected mutation operations remain fail-closed. This addendum changes the threat model and acceptance criteria; it does not approve native implementation, mutation enablement, release or Arvelo execution.
+
+## 9. Selected execution and publication model — Product Owner decision (17 December 2026)
+
+**Decision:** Option B is selected: untrusted local staging plus independently verified, human-mediated publication. This supersedes the earlier provisional comparison in section 8. Option A (privileged broker) is not approved. Option C (same-user agent relying only on permissions, locks, Landlock or AppContainer) remains rejected.
+
+### 9.1 Trust boundaries and non-claims
+
+- The live workspace is an untrusted, concurrently mutable input. It is not protected from other processes by this architecture.
+- Staging is untrusted. A same-user process may read, modify, replace, rename or delete staging files and directories. A private path or ordinary user-owned ACL is not a confidentiality, integrity or immutability guarantee.
+- Worker output is an untrusted proposal, never executable instruction or publication authority.
+- The worker has no capability to write, rename, delete or restore objects in the live workspace. No hidden extension-host writer or privileged broker may publish on its behalf.
+- Landlock/AppContainer may constrain the worker and descendants as defense in depth, but do not constrain an unrelated same-user process and do not prove staging integrity.
+- Publication is an explicit user/VS Code-mediated action. It is not an unattended Mqaphi filesystem transaction and must not be represented as atomic or race-safe against a same-user adversary.
+- If the platform cannot securely provision even the staging execution boundary, assignment execution is disabled; do not silently fall back to the live workspace.
+
+### 9.2 Snapshot and proposal binding
+
+The verifier must independently construct and validate a versioned source manifest containing, at minimum: selected workspace display identity; repository identity where available (remote identities, branch and commit); root object and filesystem/device identity where available; normalized relative path set; object type; preimage content digest; policy/schema version; and capture timestamp/sequence. Missing or ambiguous identity fields are explicit failures, not guessed values.
+
+A proposal is bounded data, not a command stream. It contains normalized relative paths, permitted create/modify/delete intent, expected preimage digest for every affected existing path, exact output bytes and digest, and a complete change-set digest. Reject absolute paths, traversal, alternate data streams, symlink/reparse/hardlink objects, duplicate or case/normalization-colliding paths, unsupported file types, arbitrary commands, hooks and undeclared side effects. The verifier parses and hashes the exact bytes independently; it does not trust worker-supplied parsed objects or digest claims.
+
+The approval record binds the source snapshot identifier and complete change-set digest. Immediately before presenting/applying the proposal, independently re-read the live workspace identity and affected preimages. Any root/repository replacement, missing object, digest mismatch, ambiguity, or concurrent edit rejects the entire change-set. No partial application, automatic rebase or silent conflict resolution is permitted. Approval is fresh and specific to the exact digest; any byte or path change invalidates it.
+
+Because the live workspace remains user-controlled, if the application cannot guarantee that the displayed/approved bytes are the exact bytes the user-mediated operation consumes, Mqaphi must export/present the proposal only and leave application to an independently controlled user workflow. It must never claim secure conditional publication where no native proof exists.
+
+### 9.3 IPC, credentials, caches and egress
+
+All worker-to-verifier messages are untrusted. Enforce strict versioned schemas, bounded sizes/depth/counts, request and sequence binding, replay rejection, and authentication where the platform provides it. IPC must not expose arbitrary paths, shell commands, file handles or publication authority.
+
+Do not pass mailbox tokens, VS Code secrets, credential-store access, SSH agent sockets, browser profiles or unrelated environment secrets to the worker. Git/npm remote access is disabled by default. Caches and temporary data are untrusted, scoped to the assignment, and must not be treated as a trusted source of executable content. Any required mailbox access must use a separately demonstrated allowlisted egress path; direct DNS, arbitrary TCP/UDP, redirects and child-process bypasses remain denied. A port-only Landlock rule is not a hostname allowlist.
+
+### 9.4 Crash, recovery and audit
+
+Record capture, verification, approval and presentation/application lifecycle events with snapshot ID, repository binding, complete proposal digest, verifier/schema version, approval identity/time and outcome. Redact credentials and sensitive absolute paths. A crash or uncertain outcome during any external/user-mediated application is **INDETERMINATE** until independently reconciled. Do not claim success, rollback or atomicity from a partial journal. Preserve the proposal and available evidence; never auto-apply on restart.
+
+### 9.5 Normative requirement-to-test map
+
+The following mapping is mandatory; tests must use deterministic barriers where a race is claimed and preserve sentinel bytes/hashes. These are specifications, not evidence that tests have run.
+
+| Requirement | Required tests |
+|---|---|
+| Staging/source/output/manifest/proposal substitution; exact-byte independent parse and digest | XSEC-T01–T04 |
+| Approval binds snapshot and complete digest; live drift, root/repository replacement reject the whole set | XSEC-T05–T07 |
+| Worker cannot invoke live publication; no hidden broker/writer or live-write capability | XSEC-T08 |
+| IPC spoof/replay/schema abuse; credential/cache isolation; sanitized Git environment | XSEC-T09–T11 |
+| Parent relocation, target-name swap, restore/backup substitution and exact-object cleanup; these remain independent #169 native obligations | XSEC-T12–T15 |
+| Runtime Landlock ABI/rights probe, descendant inheritance, unsupported kernel/filesystem fail-closed | XSEC-T16–T18 |
+| Windows effective AppContainer token/descendant inheritance, reparse/share-mode/filesystem and unsupported-build fail-closed | XSEC-T19–T21 |
+| IPv4/IPv6 egress bypass, DNS/UDP/redirect/rebinding, proxy outage and child/grandchild attempts | XSEC-T22–T24 |
+| Crash at capture/verify/approval/apply boundaries, INDETERMINATE recovery, audit redaction and sentinel preservation | XSEC-T25–T27 |
+
+No test ID is marked passed until exact source SHA, OS/build/kernel, filesystem, test command/run, result and sentinel evidence are attached. #169's three proof obligations—parent ancestry continuity through commit, target-name conditional identity at commit, and exact-object cleanup—remain independent and are not waived by Option B.
+
+### 9.6 Review limitation and release status
+
+Lead Engineer / Boardroom is the designated architecture and contract reviewer. This is a single-reviewer review; no independent Windows/Linux platform reviewer has been appointed. Record that limitation in every acceptance decision. The documents remain proposed and #189 remains OPEN / NOT ACCEPTED until the review and required evidence are complete. No mutation-capable prototype, live-workspace write, merge, release or Arvelo execution is authorized.
