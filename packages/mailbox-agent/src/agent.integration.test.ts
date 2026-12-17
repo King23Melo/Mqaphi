@@ -48,6 +48,7 @@ class AgentHarness {
   private readonly failedLabelWrites = new Map<number, number>();
   private readonly pauseRules = new Map<number, { marker: string; wait: Promise<void>; release: () => void }>();
   private readonly reachedPauses = new Set<number>();
+  readonly pauseArrivalOrder: number[] = [];
   private nextCommentId = 1;
   private readonly server = createServer((request, response) => { void this.handle(request, response); });
   endpoint = "";
@@ -162,6 +163,7 @@ class AgentHarness {
         const pause = this.pauseRules.get(number);
         if (pause && commentBody.includes(pause.marker)) {
           this.reachedPauses.add(number);
+          this.pauseArrivalOrder.push(number);
           await pause.wait;
           if (this.pauseRules.get(number) === pause) this.pauseRules.delete(number);
         }
@@ -1571,6 +1573,52 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
 });
 
 
+test("mailbox dispatch preserves scheduler rank order when issue retrieval order is reversed", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-ranked-mailbox-dispatch-"));
+  const makeAssignment = (assignmentId: string, taskId: string) => ({
+    assignmentId,
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Verify ranked assignment dispatch order at the mailbox boundary.",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  });
+  const low = makeIssue(851, taskBody("ranked-low", "assignment.execute", makeAssignment("ranked-low", "ranked-low")));
+  low.labels.push({ name: "critical-path:10" });
+  const middle = makeIssue(852, taskBody("ranked-middle", "assignment.execute", makeAssignment("ranked-middle", "ranked-middle")));
+  middle.labels.push({ name: "critical-path:50" });
+  const high = makeIssue(853, taskBody("ranked-high", "assignment.execute", makeAssignment("ranked-high", "ranked-high")));
+  high.labels.push({ name: "critical-path:100" });
+  // Deliberately reverse the ranking in the GitHub mailbox response.
+  const harness = new AgentHarness([low, middle, high]);
+  const releaseHigh = harness.pauseComment(853, "<!-- bridge-assignment-started:ranked-high -->");
+  const releaseMiddle = harness.pauseComment(852, "<!-- bridge-assignment-started:ranked-middle -->");
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 4, 2);
+    await waitFor(
+      () => harness.isPauseReachedFor(853) && harness.isPauseReachedFor(852),
+      "the two highest-ranked assignments to reach the actual start boundary",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.deepEqual(harness.pauseArrivalOrder, [853, 852],
+      "reservation/start order must follow scheduler ranking, not mailbox retrieval order");
+    assert.equal(harness.isPauseReachedFor(851), false,
+      "the lower-ranked assignment must remain queued while both higher-ranked slots are held");
+    assert.equal(commentBodies(harness, 851).some(body => body.includes("<!-- bridge-assignment-started:ranked-low -->")), false);
+    assert.equal(commentBodies(harness, 851).some(body => body.includes("<!-- bridge-step-started:ranked-low:inspect -->")), false);
+  } finally {
+    releaseHigh();
+    releaseMiddle();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
 test("mailbox scheduler holds exactly three concurrent assignment slots and leaves the fourth queued", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-three-slot-mailbox-"));
   const makeAssignment = (assignmentId: string) => ({
@@ -2226,6 +2274,16 @@ test("mailbox blocks malformed and duplicate ranking labels without stalling ind
       () => commentBodies(harness, 842).some(body => body.includes("<!-- bridge-result:independent-ranking-task -->")),
       "independent assignment completes while malformed ranking assignments remain blocked",
       12_000,
+      () => harness.diagnostics(child!)
+    );
+    const pollCount = () => harness.requests.filter(request =>
+      request.startsWith("GET ") && request.includes("/issues?state=open&labels=bridge-task")
+    ).length;
+    const pollsAfterIndependent = pollCount();
+    await waitFor(
+      () => pollCount() >= pollsAfterIndependent + 3,
+      "three further scheduler polls preserving malformed-ranking blocked labels",
+      8_000,
       () => harness.diagnostics(child!)
     );
     const latestState = (number: number): Record<string, unknown> | undefined => {
