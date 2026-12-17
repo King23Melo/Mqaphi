@@ -11,6 +11,8 @@ export interface DurableAssignment {
   revision: number;
   updatedAt: string;
   startedAt?: string;
+  /** Last time the scheduler durably dispatched this assignment. */
+  lastDispatchedAt?: string;
   completedStepIds: string[];
   nextStepIndex: number;
   slotHeld?: boolean;
@@ -68,6 +70,7 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.pausedAtCheckpoint !== undefined && (!Number.isSafeInteger(record.pausedAtCheckpoint) || record.pausedAtCheckpoint < 1 || record.pausedAtCheckpoint !== record.nextStepIndex)) ||
       (record.slotHeld !== undefined && typeof record.slotHeld !== "boolean") ||
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
+      (record.lastDispatchedAt !== undefined && !validTimestamp(record.lastDispatchedAt)) ||
       (record.error !== undefined && typeof record.error !== "string") ||
       !validLeadEngineer ||
       (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) ||
