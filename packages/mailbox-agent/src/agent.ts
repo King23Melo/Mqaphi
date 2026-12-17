@@ -1802,13 +1802,20 @@ async function poll() {
       return record ? issueByNumber.get(record.issueNumber) : undefined;
     })
     .filter((issue): issue is any => issue !== undefined);
-  // Non-assignment mailbox commands retain their relative order. Assignment
-  // candidates are admitted first, in rank order, so they cannot be reordered by
-  // the original issue list before slot acquisition.
-  const dispatchIssues = [
-    ...rankedAssignmentIssues,
-    ...issues.filter(issue => !issue.pull_request && !assignmentIssueNumbers.has(issue.number))
-  ];
+  // Preserve non-assignment mailbox order and positions, but substitute the
+  // ranked assignment sequence into assignment positions. Unselected assignment
+  // issues are omitted; selected assignments cannot revert to API retrieval order.
+  const dispatchIssues: any[] = [];
+  let nextRankedAssignment = 0;
+  for (const issue of issues) {
+    if (issue.pull_request) continue;
+    if (assignmentIssueNumbers.has(issue.number)) {
+      const rankedIssue = rankedAssignmentIssues[nextRankedAssignment++];
+      if (rankedIssue) dispatchIssues.push(rankedIssue);
+      continue;
+    }
+    dispatchIssues.push(issue);
+  }
   for (const issue of dispatchIssues) {
     if (stopping) break;
     if (issue.pull_request || processed.has(issue.number) || activeTasks.has(issue.number)) continue;
