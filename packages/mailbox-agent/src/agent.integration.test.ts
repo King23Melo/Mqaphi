@@ -1621,6 +1621,12 @@ test("mailbox dispatch preserves scheduler rank order when issue retrieval order
     );
     assert.deepEqual(harness.pauseArrivalOrder, [853, 852],
       "reservation/start order must follow scheduler ranking, not mailbox retrieval order");
+    const diagnostic = JSON.parse(harness.diagnostics(child!)) as { child?: { stdout?: string } };
+    const leaseTrace = (diagnostic.child?.stdout ?? "").split(/\\r?\\n/)
+      .filter(line => line.includes("MQP-DISPATCH-LOCAL-LEASE"))
+      .map(line => line.match(/assignmentId=([^ ]+)/)?.[1]);
+    assert.deepEqual(leaseTrace, ["ranked-high", "ranked-middle"],
+      "the local slot-acquisition trace must record ranked order; this is not a shared durable reservation");
     assert.equal(harness.isPauseReachedFor(851), false,
       "the lower-ranked assignment must remain queued while both higher-ranked slots are held");
     assert.equal(commentBodies(harness, 851).some(body => body.includes("<!-- bridge-assignment-started:ranked-low -->")), false);
@@ -1743,7 +1749,9 @@ test("dependency acceptance survives a stale running poll without duplicate reco
     steps: [{ id: "must-wait", instruction: "List the workspace root after acceptance.", operation: "workspace.list", args: { directory: "." } }]
   };
   const prerequisite = makeIssue(802, taskBody("dependency-prerequisite-task", "assignment.execute", prerequisiteArgs));
+  prerequisite.labels.push({ name: "critical-path:10" });
   const dependent = makeIssue(803, taskBody("dependency-dependent-task", "assignment.execute", dependentArgs));
+  dependent.labels.push({ name: "critical-path:100" });
   const harness = new AgentHarness([prerequisite, dependent]);
   const releaseWorker = harness.pauseComment(802, "<!-- bridge-assignment-started:dependency-prerequisite-task -->");
   let child: ChildProcess | undefined;
@@ -1785,6 +1793,10 @@ test("dependency acceptance survives a stale running poll without duplicate reco
       10_000,
       () => harness.diagnostics(child!)
     );
+    assert.equal(prerequisite.labels.some(label => label.name === "bridge-blocked"), false,
+      "ordinary queued eligible prerequisite must not inherit the dependency-blocked label");
+    assert.equal(dependent.labels.some(label => label.name === "bridge-blocked"), true,
+      "higher critical-path score must not bypass Lead Engineer dependency acceptance");
     assert.equal(commentBodies(harness, 803).some(body => body.includes("<!-- bridge-started:dependency-dependent-task -->")), false);
 
     harness.addComment(802, "/bridge accept dependency-prerequisite");
