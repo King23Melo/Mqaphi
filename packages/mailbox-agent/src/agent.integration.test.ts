@@ -1575,7 +1575,7 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
 
 test("mailbox dispatch preserves scheduler rank order when issue retrieval order is reversed", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-ranked-mailbox-dispatch-"));
-  const makeAssignment = (assignmentId: string, taskId: string) => ({
+  const makeAssignment = (assignmentId: string) => ({
     assignmentId,
     expectedWorkspaceRoot: workspace,
     assignmentRevision: 1,
@@ -1583,11 +1583,11 @@ test("mailbox dispatch preserves scheduler rank order when issue retrieval order
     guidelines: ["Read-only workspace listing only."],
     steps: [{ id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
   });
-  const low = makeIssue(851, taskBody("ranked-low", "assignment.execute", makeAssignment("ranked-low", "ranked-low")));
+  const low = makeIssue(851, taskBody("ranked-low", "assignment.execute", makeAssignment("ranked-low")));
   low.labels.push({ name: "critical-path:10" });
-  const middle = makeIssue(852, taskBody("ranked-middle", "assignment.execute", makeAssignment("ranked-middle", "ranked-middle")));
+  const middle = makeIssue(852, taskBody("ranked-middle", "assignment.execute", makeAssignment("ranked-middle")));
   middle.labels.push({ name: "critical-path:50" });
-  const high = makeIssue(853, taskBody("ranked-high", "assignment.execute", makeAssignment("ranked-high", "ranked-high")));
+  const high = makeIssue(853, taskBody("ranked-high", "assignment.execute", makeAssignment("ranked-high")));
   high.labels.push({ name: "critical-path:100" });
   // Deliberately reverse the ranking in the GitHub mailbox response.
   const harness = new AgentHarness([low, middle, high]);
