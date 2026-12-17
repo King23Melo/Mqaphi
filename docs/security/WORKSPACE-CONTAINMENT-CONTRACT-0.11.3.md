@@ -313,6 +313,7 @@ The following mapping is mandatory; tests must use deterministic barriers where 
 | Windows effective AppContainer token/descendant inheritance, reparse/share-mode/filesystem and unsupported-build fail-closed | XSEC-T19–T21 |
 | IPv4/IPv6 egress bypass, DNS/UDP/redirect/rebinding, proxy outage and child/grandchild attempts | XSEC-T22–T24 |
 | Crash at capture/verify/approval/apply boundaries, INDETERMINATE recovery, audit redaction and sentinel preservation | XSEC-T25–T27 |
+| Backup-store ancestry, metadata/data exact-object pairing, incomplete-pair restart, generation consistency, cleanup and restore/rollback substitution | BAK-T01–BAK-T06 (supplemental to XSEC-T12–T15 and XSEC-T25–T27) |
 
 No test ID is marked passed until exact source SHA, OS/build/kernel, filesystem, test command/run, result and sentinel evidence are attached. #169's three proof obligations—parent ancestry continuity through commit, target-name conditional identity at commit, and exact-object cleanup—remain independent and are not waived by Option B.
 
