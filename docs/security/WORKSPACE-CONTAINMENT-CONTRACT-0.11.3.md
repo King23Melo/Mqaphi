@@ -210,7 +210,7 @@ It does not approve isolated-workspace mutation, release, or Arvelo execution.
 It is a design/acceptance contract only. Implementation and evidence must be attached to the parent and platform issues.
 
 
-## 8. Threat-model addendum — competing processes under the same user identity (16 December 2026)
+## 8. Historical threat-model addendum — same-user competing processes (16 December 2026; architecture alternatives superseded by §9)
 
 The threat model explicitly includes a non-cooperating process running under the same logged-in OS account as the Mqaphi agent. It may execute concurrently and attempt to change the workspace namespace, alter permissions it controls, race target names, interfere with temporary objects, or act through Git/npm and other descendants.
 
@@ -220,11 +220,7 @@ This adversary is not equivalent to a different unprivileged UID/SID. A design t
 - Windows: DACLs and retained handles/share modes must be evaluated against processes with the same user token, ownership and available rights. A DACL that the interactive user can rewrite, or a handle/share arrangement that does not prevent all relevant rename/delete paths on the supported filesystem, is not sufficient. A different low-privilege token test alone does not satisfy this requirement.
 - Landlock/AppContainer: descendant confinement can restrict the agent's children, but does not automatically restrict a separate same-user process outside that sandbox. Process confinement and namespace exclusion remain separate proofs.
 
-A candidate architecture must therefore demonstrate one of these outcomes:
-
-1. **Separate protected execution identity:** the mutating agent and its operation objects run under an identity whose namespace and policy cannot be modified or bypassed by the interactive same-user process within the stated threat boundary; or
-2. **Protected staging and mediated publication:** the agent mutates a separately protected staging tree, while VS Code/user changes are paused, mediated, or imported/exported through a separately reviewed conditional publication protocol; or
-3. **A different OS-enforced primitive:** provide documented, version-specific semantics and deterministic same-user race evidence proving equivalent exclusion.
+The following are historical architecture candidates, not selected or accepted solutions. The Product Owner subsequently selected explicitly untrusted local staging and human-mediated publication in §9. That selection does not establish a protected staging namespace or same-user resistance within staging. A separately protected execution identity or another OS-enforced primitive would require a new explicit Product Owner decision and independent proof; neither is currently approved.
 
 The product contract must explicitly account for user/VS Code editability, workspace discovery and rebinding, Git/npm caches and temporary directories, mailbox access, credentials, crash/restart recovery, cleanup and controlled import/export. A private staging directory is not accepted merely because its path is obscure or its permissions are initially restrictive.
 
