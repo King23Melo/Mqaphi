@@ -351,3 +351,72 @@ The next design review must compare Option A and Option B against: same-user nam
 6. Only then may #189 be accepted and mutation-capable work in #171/#172 be considered.
 
 No option in this section authorizes mutation of the live workspace. #169 remains HIGH / RELEASE BLOCKER; Mqaphi remains HOLD; Arvelo execution remains prohibited.
+
+## 9. Product Owner execution-model decision and current platform disposition (17 December 2026)
+
+### 9.1 Selected architecture: Option B
+
+The Product Owner selected **untrusted local staging plus independently verified, human-mediated publication**. This supersedes the provisional recommendation in section 8. A privileged broker (Option A) is not approved. Same-user mutation relying only on permissions, locks, Landlock or AppContainer (Option C) is rejected.
+
+The worker operates only on untrusted staging and has no live-workspace write/publication capability. Staging may be altered, replaced, renamed or deleted by another process under the same user. Treat every worker output and IPC message as hostile. No hidden extension-host writer or privileged broker may publish for the worker. Landlock/AppContainer are defense-in-depth process controls only; neither protects staging from an unrelated same-user process.
+
+A separate verifier must parse and hash exact proposal bytes and bind them to a versioned source manifest: workspace/root identity, filesystem/device identity where available, repository remote/branch/commit identity where available, normalized relative paths, object types, preimage digests and policy/schema version. Proposals are bounded create/modify/delete data, not commands. Reject traversal, absolute paths, ADS, links/reparse objects, hardlinks, duplicate/case/normalization collisions, unsupported types, hooks and arbitrary side effects. Approval binds the source snapshot ID and complete change-set digest. Immediately before presentation/application, revalidate root/repository identity and every affected preimage. Any mismatch, drift or ambiguity rejects the entire set; no partial apply, auto-rebase or silent conflict resolution.
+
+Publication is user/VS Code-mediated, not an unattended Mqaphi transaction. If exact approved bytes cannot be guaranteed to be the bytes consumed by the user-mediated operation, Mqaphi only presents/exports the proposal and does not apply it. Never claim atomic or race-safe live publication without separate native proof. A crash or uncertain application result is INDETERMINATE pending independent reconciliation; never auto-apply on restart.
+
+### 9.2 Linux Landlock ABI correction and interpretation
+
+The ABI number, not the kernel release string, is the runtime capability authority. Query landlock_create_ruleset(..., LANDLOCK_CREATE_RULESET_VERSION) and reject unsupported required rights. Upstream mainline introduction points currently documented are:
+
+| Landlock ABI | Mainline kernel baseline | Feature relevant to policy |
+|---:|---:|---|
+| 1 | 5.13 | Initial filesystem access rights |
+| 2 | 5.19 | LANDLOCK_ACCESS_FS_REFER |
+| 3 | 6.2 | LANDLOCK_ACCESS_FS_TRUNCATE |
+| 4 | 6.7 | TCP bind/connect port restrictions |
+| 5 | 6.10 | Device IOCTL restriction |
+| 6 | 6.12 | Abstract UNIX socket and signal scopes |
+| 7 | 6.15 | Landlock audit logging controls |
+| 8 | 7.0 | Thread-synchronized enforcement (LANDLOCK_RESTRICT_SELF_TSYNC) |
+| 9 | 7.1 | Pathname UNIX socket resolution restriction |
+| 10 | 7.2 | UDP bind/connect-send port restrictions and quiet-rule controls |
+
+These are upstream mainline orientation points, not distro support commitments; backports and configuration vary. ABI 4/10 port restrictions are not hostname allowlists. No ABI/kernel floor is approved for Mqaphi because the exact handled rights and independent egress enforcement are not frozen. ABI 11/12 features are outside the current minimum-policy proposal and must not be assumed. A missing required right or unavailable independent network control means fail closed, not a reduced policy.
+
+### 9.3 Windows and filesystem support status
+
+- NtCreateFile with OBJECT_ATTRIBUTES.RootDirectory and FILE_CREATE remains a documented handle-relative exclusive-create candidate; component-by-component traversal, reparse rejection and same-user race behavior are unqualified.
+- FILE_RENAME_INFO.RootDirectory supports a relative destination directory handle. ReplaceIfExists is not a comparison against an expected target file ID; it is not conditional replacement proof.
+- AppContainer constrains the worker and descendants, not an unrelated same-user process. It is not a staging-integrity or publication guarantee.
+- No minimum Windows build or supported filesystem is approved. Windows 10 22H2 / Windows 11 24H2 on local NTFS may be used as proposed qualification targets only. ReFS, FAT/exFAT, removable and network filesystems remain unqualified and fail closed.
+- Linux Ubuntu LTS on a local filesystem may be used as a proposed qualification target only. No distribution, kernel/ABI or filesystem support declaration is approved. NFS/SMB/FUSE/overlay/bind-mount variants remain unqualified until separately tested.
+- These target choices are test planning, not product support commitments. VS Code 1.95 compatibility remains mandatory; no SQLite/backend decision is made by this security record.
+
+### 9.4 Operation-by-operation current disposition
+
+| Operation | Linux | Windows | Gate |
+|---|---|---|---|
+| Workspace identity capture / read-only snapshot | Candidate only; openat2 + retained descriptors and identity verification | Candidate only; component-wise NtCreateFile + retained handles and identity verification | Reject ambiguity, links/reparse points and unsupported filesystem cases. |
+| List/search/read | Read-only prototype only | Read-only prototype only | Requires component traversal, object type/identity and same-user adversarial qualification. |
+| Exclusive create in live workspace | Disabled | Disabled | #169 ancestry continuity and exact-object cleanup proof remain absent; Option B worker has no live-write authority regardless. |
+| Replace/write in live workspace | Disabled | Disabled | No target-name conditional commit or proven namespace exclusion; #169 blocker. |
+| Restore in live workspace | Disabled | Disabled | Backup and destination identity binding plus both #169 commit obligations unproven. |
+| Temporary staging writes | Untrusted staging only; no integrity/confidentiality claim against same-user process | Untrusted staging only; no integrity/confidentiality claim against same-user process | Independently verify exact bytes/digests; reject tampering. If staging boundary cannot be provisioned, disable execution. |
+| Cleanup | Best effort only against verified operation-owned staging object; on uncertainty preserve and report | Same | No reconstructed-path cleanup; exact-object identity required. |
+| User-mediated proposal publication | Outside Mqaphi mutation authority | Outside Mqaphi mutation authority | Fresh approval bound to snapshot + digest; whole-set drift/conflict rejection; no atomicity claim. |
+| Descendant execution / egress | Landlock runtime rights plus independent no-bypass network enforcement required | AppContainer effective token plus independent no-bypass network enforcement required | No direct DNS/arbitrary TCP/UDP/redirect/child bypass; not yet proven. |
+
+### 9.5 Required acceptance test mapping
+
+The common contract's XSEC-T01..T27 catalogue is normative: T01–T04 staging/proposal substitution; T05–T07 snapshot/approval/drift binding; T08 worker publication denial; T09–T11 IPC/credential/cache isolation; T12–T15 #169 native ancestry/target/restore/cleanup races; T16–T18 Linux ABI/descendant/unsupported-platform behavior; T19–T21 Windows token/reparse/filesystem/unsupported-platform behavior; T22–T24 egress bypass; T25–T27 crash recovery, INDETERMINATE state and audit/sentinel integrity. Each result must include exact source SHA, OS/build/kernel, filesystem, command/run, outcome and sentinel hashes. These are test specifications only; no execution evidence is claimed.
+
+### 9.6 Review and acceptance status
+
+Lead Engineer / Boardroom is the designated architecture and contract reviewer. This is a single-reviewer review; no independent Windows/Linux reviewer is appointed. The platform matrix is a candidate/qualification plan, not an approved support matrix. #189 remains OPEN / NOT ACCEPTED; #169 remains HIGH / RELEASE BLOCKER. #171/#172 remain research-only until #189 acceptance. No native mutation prototype, live-workspace mutation, merge, release or Arvelo execution is authorized.
+
+### 9.7 Current authoritative references checked
+
+- Linux kernel Landlock userspace API and ABI feature descriptions: https://www.kernel.org/doc/html/latest/userspace-api/landlock.html
+- Linux man-pages Landlock ABI/kernel mapping: https://www.kernel.org/pub/linux/docs/man-pages/book/man-pages-6.16.pdf
+- Microsoft FILE_RENAME_INFO and RootDirectory semantics: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
+- Microsoft NtCreateFile: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
