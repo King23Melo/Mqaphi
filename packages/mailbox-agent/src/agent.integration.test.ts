@@ -2182,3 +2182,59 @@ test("workspace.status reports credential-safe Git identity and filename-only se
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+test("mailbox blocks malformed and duplicate ranking labels without stalling independent assignments", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-invalid-ranking-labels-"));
+  const malformed = makeIssue(840, taskBody("malformed-ranking-task", "assignment.execute", {
+    assignmentId: "malformed-ranking-assignment",
+    objective: "Must remain blocked because its ranking label is malformed.",
+    guidelines: ["Do not execute this assignment."],
+    steps: [{ id: "must-not-run", instruction: "This step must not execute.", operation: "workspace.list", args: { directory: "." } }]
+  }));
+  malformed.labels.push({ name: "critical-path:101" });
+
+  const duplicate = makeIssue(841, taskBody("duplicate-ranking-task", "assignment.execute", {
+    assignmentId: "duplicate-ranking-assignment",
+    objective: "Must remain blocked because ranking labels conflict.",
+    guidelines: ["Do not execute this assignment."],
+    steps: [{ id: "must-not-run", instruction: "This step must not execute.", operation: "workspace.list", args: { directory: "." } }]
+  }));
+  duplicate.labels.push({ name: "risk:10" }, { name: "risk:90" });
+
+  const independent = makeIssue(842, taskBody("independent-ranking-task", "assignment.execute", {
+    assignmentId: "independent-ranking-assignment",
+    objective: "Prove invalid ranking metadata blocks only its own assignment.",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "inspect", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  }));
+  const harness = new AgentHarness([malformed, duplicate, independent]);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 3, 3);
+    await waitFor(
+      () => commentBodies(harness, 842).some(body => body.includes("<!-- bridge-result:independent-ranking-task -->")),
+      "independent assignment completes while malformed ranking assignments remain blocked",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const latestState = (number: number): Record<string, unknown> | undefined => {
+      const marker = "<!-- bridge-assignment-state:v1 -->";
+      const body = commentBodies(harness, number).filter(item => item.includes(marker)).at(-1);
+      if (!body) return undefined;
+      try { return JSON.parse(body.slice(body.indexOf(marker) + marker.length).trim()); }
+      catch { return undefined; }
+    };
+    for (const issue of [malformed, duplicate]) {
+      assert.equal(latestState(issue.number)?.state, "queued");
+      assert.equal(commentBodies(harness, issue.number).some(body => body.includes("<!-- bridge-result:")), false);
+      assert.ok(issue.labels.some(label => label.name === "bridge-blocked"));
+    }
+    assert.ok(commentBodies(harness, 842).some(body => body.includes("<!-- bridge-result:independent-ranking-task -->")));
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
