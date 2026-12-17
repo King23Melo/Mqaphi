@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -2108,8 +2110,17 @@ test("inherited GIT_DIR cannot redirect workspace status to an external reposito
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-git-env-workspace-"));
   const externalRepository = await mkdtemp(path.join(os.tmpdir(), "mqaphi-git-env-external-"));
   const previousGitDir = process.env.GIT_DIR;
+  const previousGitTrace = process.env.GIT_TRACE;
+  const previousGitSshCommand = process.env.GIT_SSH_COMMAND;
+  const previousSshAskpass = process.env.SSH_ASKPASS;
+  const previousSshAskpassRequire = process.env.SSH_ASKPASS_REQUIRE;
+  const tracePath = path.join(os.tmpdir(), `mqaphi-git-trace-${randomUUID()}.log`);
   execFileSync("git", ["init", externalRepository], { windowsHide: true, stdio: "ignore" });
   process.env.GIT_DIR = path.join(externalRepository, ".git");
+  process.env.GIT_TRACE = tracePath;
+  process.env.GIT_SSH_COMMAND = "this-must-not-be-inherited-as-a-command";
+  process.env.SSH_ASKPASS = "this-must-not-be-inherited-as-a-command";
+  process.env.SSH_ASKPASS_REQUIRE = "force";
   const issue = makeIssue(1110, taskBody("git-env-override", "workspace.status", {}));
   const harness = new AgentHarness([issue]);
   let child: ChildProcess | undefined;
@@ -2128,9 +2139,30 @@ test("inherited GIT_DIR cannot redirect workspace status to an external reposito
     assert.equal(result.result.gitAvailable, false,
       "workspace status must not report the external repository selected by GIT_DIR");
     assert.equal(result.result.reason, "not-a-repository");
+    const diagnostic = JSON.parse(harness.diagnostics(child));
+    assert.match(diagnostic.child.stderr, /stripped inherited Git\/SSH helper environment keys: .*GIT_DIR/);
+    assert.match(diagnostic.child.stderr, /GIT_TRACE/);
+    assert.match(diagnostic.child.stderr, /GIT_SSH_COMMAND/);
+    assert.match(diagnostic.child.stderr, /SSH_ASKPASS/);
+    assert.match(diagnostic.child.stderr, /SSH_ASKPASS_REQUIRE/);
+    assert.equal(diagnostic.child.stderr.includes(externalRepository), false,
+      "override diagnostics must never disclose the inherited repository path");
+    assert.equal(diagnostic.child.stderr.includes(tracePath), false,
+      "override diagnostics must never disclose the inherited trace path");
+    assert.equal(existsSync(tracePath), false,
+      "Git trace output must not be redirected outside the selected workspace");
   } finally {
     if (previousGitDir === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = previousGitDir;
+    if (previousGitTrace === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = previousGitTrace;
+    if (previousGitSshCommand === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = previousGitSshCommand;
+    if (previousSshAskpass === undefined) delete process.env.SSH_ASKPASS;
+    else process.env.SSH_ASKPASS = previousSshAskpass;
+    if (previousSshAskpassRequire === undefined) delete process.env.SSH_ASKPASS_REQUIRE;
+    else process.env.SSH_ASKPASS_REQUIRE = previousSshAskpassRequire;
+    await rm(tracePath, { force: true });
     if (child) await stopAgent(child);
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
