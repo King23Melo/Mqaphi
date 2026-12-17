@@ -403,6 +403,34 @@ These are upstream mainline orientation points, not distro support commitments; 
 | User-mediated proposal publication | Outside Mqaphi mutation authority | Outside Mqaphi mutation authority | Fresh approval bound to snapshot + digest; whole-set drift/conflict rejection; no atomicity claim. |
 | Descendant execution / egress | Landlock runtime rights plus independent no-bypass network enforcement required | AppContainer effective token plus independent no-bypass network enforcement required | No direct DNS/arbitrary TCP/UDP/redirect/child bypass; not yet proven. |
 
+
+
+### 9.4.1 Backup-store namespace and recovery qualification
+
+The backup store is a separate namespace from both the workspace root and the live restore destination. No API primitive listed in this record is currently accepted as proving backup-store ancestry, exact-object pair binding, generation consistency or crash-safe multi-object completion. These are independent qualification obligations, not automatic consequences of retaining a workspace directory FD/HANDLE.
+
+The implementation-neutral contract is:
+
+| Backup operation | Required evidence | Disposition until proven |
+|---|---|---|
+| Create data/metadata pair | Independently bound backup-root ancestry; exact data and metadata object identities; both tied to one store generation; durable COMPLETE classification only after full verification | Do not treat a partially created pair as a recovery point. |
+| Enumerate/inspect | Enumeration and subsequent opens remain bound to the same store namespace generation and exact objects; reject entry substitution and mismatched pair members | Unverified entries may be shown only as untrusted diagnostics; never as restorable backups. |
+| Crash/restart recovery | PREPARING/INCOMPLETE records are excluded from restore; ambiguous object/generation/commit state becomes INDETERMINATE and preserves evidence | No automatic promotion, restore or destructive cleanup. |
+| Cleanup | Exact operation-owned objects, verified store ancestry and generation remain bound through deletion | Preserve on uncertainty; no reconstructed-path or hash-only deletion. |
+| Restore/rollback | Verified source pair remains bound through consumption; destination satisfies the same ancestry-continuity and conditional-target-commit requirements as ordinary replace | Disabled until both backup-store and live-destination obligations pass. |
+
+Use the following logical record states: `PREPARING`, `COMPLETE`, `INCOMPLETE/UNAVAILABLE` and `INDETERMINATE`. Only a durably established COMPLETE pair whose exact objects and store generation are independently reverified may be considered for restore. A journal/status field or matching digest is not object-identity proof. The design must specify durable write ordering and restart reconciliation; it must not assume a multi-file atomic transaction without platform evidence.
+
+**Supplemental deterministic test hooks (BAK-T01..BAK-T06):**
+- BAK-T01: relocate/replace backup root and ancestors between validation and create/enumerate/inspect/cleanup/restore.
+- BAK-T02: substitute metadata and data entries independently between enumeration and open.
+- BAK-T03: crash/fail after data creation, after metadata creation and before durable COMPLETE; restart must exclude incomplete pairs.
+- BAK-T04: substitute either pair member or change store generation between verification steps; return INDETERMINATE and preserve sentinels.
+- BAK-T05: crash during cleanup and restore/rollback; preserve uncertain objects and prohibit pathname fallback.
+- BAK-T06: independently race source-backup substitution and destination target replacement at the native pre-commit boundary; reject the whole operation and preserve sentinels.
+
+BAK-T01..T06 supplement, and do not replace, XSEC-T12..T15 and XSEC-T25..T27 or #169's ancestry, conditional-target and exact-object-cleanup proof obligations. No result is passed until the exact source SHA, OS/build/kernel, filesystem, command/run, outcome and sentinel evidence are recorded.
+
 ### 9.5 Required acceptance test mapping
 
 The common contract's XSEC-T01..T27 catalogue is normative: T01–T04 staging/proposal substitution; T05–T07 snapshot/approval/drift binding; T08 worker publication denial; T09–T11 IPC/credential/cache isolation; T12–T15 #169 native ancestry/target/restore/cleanup races; T16–T18 Linux ABI/descendant/unsupported-platform behavior; T19–T21 Windows token/reparse/filesystem/unsupported-platform behavior; T22–T24 egress bypass; T25–T27 crash recovery, INDETERMINATE state and audit/sentinel integrity. Each result must include exact source SHA, OS/build/kernel, filesystem, command/run, outcome and sentinel hashes. These are test specifications only; no execution evidence is claimed.
