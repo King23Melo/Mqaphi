@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { dashboardUnavailableRow } from "./agent-output.js";
 
 export interface DashboardAssignment {
   assignmentId: string;
@@ -86,13 +87,9 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
     }
 
     const snapshot = this.snapshot;
-    if (snapshot.availability === "unavailable") {
-      return [new DashboardTreeItem({
-        label: "Mqaphi status unavailable",
-        description: snapshot.unavailableReason ?? "Durable assignment state could not be fully reconstructed.",
-        tooltip: `Snapshot recorded at ${snapshot.recordedAt}; capacity and assignment details are intentionally suppressed.`,
-        icon: "alert-triangle"
-      })];
+    const unavailableRow = dashboardUnavailableRow(snapshot);
+    if (unavailableRow) {
+      return [new DashboardTreeItem({ ...unavailableRow, icon: "alert-triangle" })];
     }
     const assignmentsById = new Map(snapshot.assignments.map(assignment => [assignment.assignmentId, assignment]));
     const assignments = snapshot.assignments.map(assignment => {
