@@ -603,7 +603,7 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
   const stdout = Buffer.isBuffer(cause?.stdout ?? failure.stdout)
     ? (cause?.stdout ?? failure.stdout as Buffer).toString("utf8")
     : String(cause?.stdout ?? failure.stdout ?? "");
-  const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
+  const message = [failure.message, stderr, stdout].filter(Boolean).join("\n");
   const code = cause?.code ?? failure.code;
   const effectiveGitEnvironment = sanitizedWorkspaceEnvironment();
   const hasEnvironmentOverride = hasGitRepositoryEnvironmentOverride(effectiveGitEnvironment);
@@ -1721,10 +1721,10 @@ async function poll() {
       type: "dashboard_snapshot", availability: "unavailable", unavailableReason,
       recordedAt, workspaceRoot: null, gitBranch: null, workspaceFilesChanged: [],
       maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
-    }) + "\\n");
+    }) + "\n");
     process.stdout.write(JSON.stringify({
       type: "assignment_admission_blocked", reason: unavailableReason
-    }) + "\\n");
+    }) + "\n");
     return;
   }
   validateAssignmentCollection(durableRecords);
