@@ -2737,20 +2737,21 @@ test("mailbox poll failure publishes an unavailable dashboard snapshot and recov
       10_000,
       () => harness.diagnostics(child!)
     );
-    const unavailable = snapshots().find(snapshot =>
+    const unavailableIndex = snapshots().findIndex(snapshot =>
       snapshot.availability === "unavailable" &&
       snapshot.unavailableReason === "mailbox-poll-failed"
     );
+    const unavailable = snapshots()[unavailableIndex];
     assert.ok(unavailable);
     assert.equal(unavailable.maxSlots, null);
     assert.equal(unavailable.occupiedSlots, null);
     assert.deepEqual(unavailable.assignments, []);
     await waitFor(
-      () => snapshots().some(snapshot =>
+      () => snapshots().slice(unavailableIndex + 1).some(snapshot =>
         snapshot.availability !== "unavailable" &&
         typeof snapshot.maxSlots === "number"
       ),
-      "available dashboard snapshot after mailbox poll recovery",
+      "new available dashboard snapshot after mailbox poll recovery",
       10_000,
       () => harness.diagnostics(child!)
     );
