@@ -9,6 +9,7 @@ import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
 import { MqaphiDashboardProvider } from "./dashboard.js";
+import { parseDashboardSnapshot } from "./dashboard-snapshot.js";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
