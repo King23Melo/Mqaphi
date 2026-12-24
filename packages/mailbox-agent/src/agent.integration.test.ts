@@ -40,6 +40,7 @@ class AgentHarness {
   readonly comments = new Map<number, MockComment[]>();
   readonly issues: MockIssue[];
   readonly requests: string[] = [];
+  readonly commentReadEvents: Array<{ issueNumber: number; status: 200 | 503 }> = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
   private readonly stateWriteSkips = new Map<number, number>();
@@ -159,9 +160,11 @@ class AgentHarness {
         const failures = this.failedCommentReads.get(number) ?? 0;
         if (failures > 0) {
           this.failedCommentReads.set(number, failures - 1);
+          this.commentReadEvents.push({ issueNumber: number, status: 503 });
           json(response, 503, { message: "simulated transient issue-comment read failure" });
           return;
         }
+        this.commentReadEvents.push({ issueNumber: number, status: 200 });
         json(response, 200, list); return;
       }
       if (request.method === "POST") {
@@ -350,6 +353,7 @@ test("fresh agent blocks queued admission on unreadable durable state and retain
       () => harness.diagnostics(child!)
     );
     assert.ok(harness.remainingCommentReadFailures > 0, "read failures must remain active while admission is blocked");
+    assert.ok(harness.commentReadEvents.some(event => event.issueNumber === 1291 && event.status === 503), "the running assignment durable-state comment read failure must be explicitly observed");
     assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")), false);
     assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")), false);
     harness.clearCommentReadFailures(1291);
