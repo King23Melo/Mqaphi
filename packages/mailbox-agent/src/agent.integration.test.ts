@@ -2526,7 +2526,7 @@ test("mailbox blocks malformed and duplicate ranking labels without stalling ind
 
 
 
-test("mailbox task admission enforces independent task caps at one and three", async () => {
+test("mailbox task admission enforces independent task caps at one, two and three", async () => {
   const runCapCase = async (cap: 1 | 2 | 3, firstIssueNumber: number) => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), `mqaphi-task-cap-${cap}-`));
     const tasks = Array.from({ length: cap + 1 }, (_, index) => {
