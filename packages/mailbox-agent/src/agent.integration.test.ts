@@ -370,6 +370,24 @@ test("fresh agent blocks queued admission on unreadable durable state and retain
       false,
       "queued assignment must remain unstarted while the orphaned assignment retains capacity"
     );
+    // Only an explicit Lead Engineer resolution may release the orphaned slot.
+    harness.addComment(1291, "/mqaphi resolve restart-running-assignment cancel -- confirmed interrupted worker will not resume");
+    await waitFor(
+      () => commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
+      "queued assignment admission after explicit cancellation resolution",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const queuedReports = commentBodies(harness, 1292).filter(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->"));
+    const queuedStepResults = commentBodies(harness, 1292).filter(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->"));
+    assert.equal(queuedReports.length, 1, "queued assignment must be admitted exactly once after explicit resolution");
+    assert.equal(queuedStepResults.length, 1, "queued assignment step must execute exactly once after explicit resolution");
+    const finalRunningState = commentBodies(harness, 1291)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("<!-- bridge-assignment-state:v1 -->") + "<!-- bridge-assignment-state:v1 -->".length).trim()))
+      .at(-1);
+    assert.equal(finalRunningState?.state, "cancelled");
+    assert.equal(finalRunningState?.slotHeld, undefined);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
