@@ -84,16 +84,24 @@ function handleAgentMessage(line: string): void {
       type?: string; approvalId?: string; issueNumber?: number; taskId?: string;
       action?: string; details?: string; requestId?: string; workspaceRoot?: string | null;
       backups?: unknown[]; truncated?: boolean; error?: string; recordedAt?: string;
-      gitBranch?: string | null; workspaceFilesChanged?: string[]; maxSlots?: number;
-      occupiedSlots?: number; pendingApprovals?: number; assignments?: unknown[]
+      gitBranch?: string | null; workspaceFilesChanged?: string[]; maxSlots?: number | null;
+      occupiedSlots?: number | null; pendingApprovals?: number | null; assignments?: unknown[];
+      availability?: "available" | "unavailable"; unavailableReason?: string
     };
     if (message.type === "dashboard_snapshot") {
-      if (typeof message.recordedAt === "string" &&
-          (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
-          (typeof message.gitBranch === "string" || message.gitBranch === null) &&
-          Array.isArray(message.workspaceFilesChanged) &&
-          Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
-          Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments)) {
+      const commonFieldsValid = typeof message.recordedAt === "string" &&
+        (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
+        (typeof message.gitBranch === "string" || message.gitBranch === null) &&
+        Array.isArray(message.workspaceFilesChanged);
+      const unavailableSnapshotValid = message.availability === "unavailable" &&
+        typeof message.unavailableReason === "string" &&
+        message.maxSlots === null && message.occupiedSlots === null &&
+        message.pendingApprovals === null && Array.isArray(message.assignments) &&
+        message.assignments.length === 0;
+      const availableSnapshotValid = (message.availability === undefined || message.availability === "available") &&
+        Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
+        Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments);
+      if (commonFieldsValid && (unavailableSnapshotValid || availableSnapshotValid)) {
         dashboardProvider?.update(message as unknown as DashboardSnapshot);
       } else {
         output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
