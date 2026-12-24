@@ -2798,8 +2798,11 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
       "malformed task JSON must not be classified as an established assignment with missing durable state");
     assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false,
       "malformed task envelope must never be admitted");
-    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:")), false,
-      "envelope rejection occurs before assignment lifecycle/result publication");
+    const rejection = commentBodies(harness, 1197).find(body => body.includes("<!-- bridge-result:1197 -->"));
+    assert.ok(rejection, "malformed task envelope must produce a controlled rejection result");
+    assert.match(rejection, /"outcome":"expected-rejection"/);
+    assert.match(rejection, /"phase":"envelope-validation"/);
+    assert.match(rejection, /"executionState":"expected-rejection"/);
     assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-state:v")), false,
       "malformed task envelope must not create durable assignment state");
   } finally {
