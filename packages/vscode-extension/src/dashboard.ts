@@ -22,12 +22,14 @@ export interface DashboardAssignment {
 export interface DashboardSnapshot {
   type: "dashboard_snapshot";
   recordedAt: string;
+  availability?: "available" | "unavailable";
+  unavailableReason?: string;
   workspaceRoot: string | null;
   gitBranch: string | null;
   workspaceFilesChanged: string[];
-  maxSlots: number;
-  occupiedSlots: number;
-  pendingApprovals: number;
+  maxSlots: number | null;
+  occupiedSlots: number | null;
+  pendingApprovals: number | null;
   assignments: DashboardAssignment[];
   isolation?: { state: string; enabled: boolean; executionAvailable: boolean; blockers: Array<{ gate: string; reason: string }> };
 }
@@ -84,6 +86,14 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
     }
 
     const snapshot = this.snapshot;
+    if (snapshot.availability === "unavailable") {
+      return [new DashboardTreeItem({
+        label: "Mqaphi status unavailable",
+        description: snapshot.unavailableReason ?? "Durable assignment state could not be fully reconstructed.",
+        tooltip: `Snapshot recorded at ${snapshot.recordedAt}; capacity and assignment details are intentionally suppressed.`,
+        icon: "alert-triangle"
+      })];
+    }
     const assignmentsById = new Map(snapshot.assignments.map(assignment => [assignment.assignmentId, assignment]));
     const assignments = snapshot.assignments.map(assignment => {
       const progress = `${assignment.checkpoint}/${assignment.totalSteps} steps`;
