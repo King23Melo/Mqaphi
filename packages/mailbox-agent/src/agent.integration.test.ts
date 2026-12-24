@@ -2720,7 +2720,7 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
   };
   const issue = makeIssue(1198, taskBody("dashboard-reconstruction-held-task", "assignment.execute", args));
   const harness = new AgentHarness([issue]);
-  harness.failNextCommentReads(1198, 1000);
+  harness.failNextCommentReads(1198, 3);
   let child: ChildProcess | undefined;
   let stdout = "";
   try {
@@ -2743,7 +2743,13 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
     assert.equal(unavailable?.occupiedSlots, null);
     assert.equal(unavailable?.pendingApprovals, null);
     assert.deepEqual(unavailable?.assignments, [], "stale assignment rows must be suppressed");
-    assert.equal(harness.remainingCommentReadFailures > 0, true, "durable reads must remain faulted during the fail-closed assertion");
+    const durableReadRequests = harness.requests.filter(request =>
+      request.startsWith(`GET /repos/${repo}/issues/1198/comments?`)
+    );
+    assert.equal(durableReadRequests.length, 3,
+      "one authoritative durable-state read must consume exactly the three bounded GET attempts");
+    assert.equal(harness.remainingCommentReadFailures, 0,
+      "the issue-scoped transient read budget must be fully consumed before unavailable state is published");
     assert.equal(commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-started:dashboard-reconstruction-held-task -->")), false,
       "assignment must not be admitted while its durable state is unreadable");
     assert.equal(commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-result:dashboard-reconstruction-held-task -->")), false,
