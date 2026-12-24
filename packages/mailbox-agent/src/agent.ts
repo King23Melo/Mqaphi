@@ -190,6 +190,7 @@ const stateCache = new Map<string, DurableAssignment>();
 const assignmentIssueCache = new Map<number, any>();
 let mailboxDiagnosticsSnapshot: Record<string, unknown> | undefined;
 let dashboardSnapshotQueue: Promise<void> = Promise.resolve();
+let mailboxPollReconstructionInProgress = false;
 const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
@@ -366,7 +367,7 @@ function refreshMailboxDiagnosticsSnapshot(record: DurableAssignment): void {
 function queueDashboardSnapshot(): void {
   // A worker event must not republish cached assignment state while the latest
   // authoritative poll has declared durable reconstruction incomplete.
-  if (mailboxDiagnosticsSnapshot?.available !== true) return;
+  if (mailboxPollReconstructionInProgress || mailboxDiagnosticsSnapshot?.available !== true) return;
   const records = [...stateCache.values()].filter(record => assignmentIssueCache.has(record.issueNumber));
   const issues = [...assignmentIssueCache.values()];
   dashboardSnapshotQueue = dashboardSnapshotQueue
@@ -1629,6 +1630,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
 }
 
 async function poll() {
+  mailboxPollReconstructionInProgress = true;
   const issues: any[] = [];
   for (let page = 1; page <= 100; page++) {
     const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {
@@ -1751,6 +1753,7 @@ async function poll() {
       dependsOn: record.dependsOn
     }))
   };
+  mailboxPollReconstructionInProgress = false;
   // Durable comments are authoritative. Reconcile convenience labels on every poll,
   // including after restart or a partially successful GitHub state write. A queued
   // assignment can still be governance-blocked by dependencies or invalid ranking
