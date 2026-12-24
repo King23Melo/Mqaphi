@@ -2716,7 +2716,7 @@ test("mailbox poll failure publishes an unavailable dashboard snapshot and recov
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    const snapshots = () => stdout.split(/\\r?\\n/).flatMap(line => {
+    const snapshots = () => stdout.split(/\r?\n/).flatMap(line => {
       if (!line.includes('"type":"dashboard_snapshot"')) return [];
       try { return [JSON.parse(line) as Record<string, unknown>]; }
       catch { return []; }
