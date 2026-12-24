@@ -603,7 +603,7 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
   const stdout = Buffer.isBuffer(cause?.stdout ?? failure.stdout)
     ? (cause?.stdout ?? failure.stdout as Buffer).toString("utf8")
     : String(cause?.stdout ?? failure.stdout ?? "");
-  const message = [failure.message, stderr, stdout].filter(Boolean).join("\n");
+  const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
   const code = cause?.code ?? failure.code;
   const effectiveGitEnvironment = sanitizedWorkspaceEnvironment();
   const hasEnvironmentOverride = hasGitRepositoryEnvironmentOverride(effectiveGitEnvironment);
