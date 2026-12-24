@@ -66,7 +66,7 @@ const API = (() => {
   }
   return endpoint.origin;
 })();
-const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/chatgpt-vscode-bridge";
+const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/Mqaphi";
 const allowedActor = (process.env.BRIDGE_MAILBOX_ACTOR || "King23Melo").toLowerCase();
 const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
 let activeWorkspaceRoot: string | undefined = workspace;
@@ -2001,6 +2001,7 @@ async function main() {
       }).catch(publishError => console.error(
         `Could not publish unavailable dashboard snapshot: ${publishError instanceof Error ? publishError.message : "unknown"}`
       ));
+      await dashboardSnapshotQueue;
       console.error(error instanceof Error ? error.message : "Mailbox poll error.");
     }
     if (!stopping) await waitForNextPoll();
