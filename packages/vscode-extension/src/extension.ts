@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -155,6 +156,17 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     vscode.window.showWarningMessage("Connect the GitHub mailbox first.");
     return;
   }
+  let maxConcurrentTasks: number;
+  let maxConcurrentAssignments: number;
+  try {
+    maxConcurrentTasks = parseConfiguredConcurrencyLimit(settings.maxConcurrentTasks, "theBridge.maxConcurrentTasks");
+    maxConcurrentAssignments = parseConfiguredConcurrencyLimit(settings.maxConcurrentAssignments, "theBridge.maxConcurrentAssignments");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid concurrency configuration.";
+    output.appendLine(`Mailbox agent startup blocked: ${message}`);
+    vscode.window.showErrorMessage(`Mqaphi cannot start: ${message}`);
+    return;
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GITHUB_TOKEN: token,
@@ -163,8 +175,8 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote,
-    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(3, Math.max(1, settings.maxConcurrentTasks))),
-    BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(Math.min(3, Math.max(1, settings.maxConcurrentAssignments))),
+    BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
+    BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(maxConcurrentAssignments),
     BRIDGE_MAX_TEXT_FILE_BYTES: String(Math.round(Math.min(50, Math.max(1, settings.maxTextFileSizeMb)) * 1024 * 1024))
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);

@@ -62,14 +62,14 @@
           "description": "Mailbox polling interval in seconds."
         },
         "theBridge.maxConcurrentTasks": {
-          "type": "number",
+          "type": "integer",
           "default": 3,
           "minimum": 1,
           "maximum": 3,
           "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
         },
         "theBridge.maxConcurrentAssignments": {
-          "type": "number",
+          "type": "integer",
           "default": 3,
           "minimum": 1,
           "maximum": 3,
@@ -105,7 +105,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json && npm run build --workspace=@the-bridge/mailbox-agent && node scripts/copy-agent.mjs",
-    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.11.3.vsix"
+    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.11.3.vsix",
+    "test:vsix": "node test/runVsixTest.mjs"
   },
   "devDependencies": {
     "@types/vscode": "1.95.0",
