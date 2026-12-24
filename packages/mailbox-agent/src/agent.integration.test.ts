@@ -262,8 +262,10 @@ class AgentHarness {
           record.envelopeRevision = envelope.args.assignmentRevision;
           comment.body = stateMarker + "\n" + JSON.stringify(record);
         }
-      } catch (error) {
-        throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
+      } catch {
+        // Preserve malformed mailbox envelopes for poll-level parser tests.
+        // They are intentionally not workspace-bound assignment fixtures.
+        continue;
       }
     }
     const child = spawn(process.execPath, entrypoint === agentEntry ? ["--import", "tsx", entrypoint] : [entrypoint], {
@@ -2772,7 +2774,7 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
 
 test("malformed task envelope is not misclassified as incomplete durable reconstruction", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
-  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->\\n{not-valid-json");
+  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->\n{not-valid-json");
   const harness = new AgentHarness([malformed]);
   let child: ChildProcess | undefined;
   let stdout = "";
