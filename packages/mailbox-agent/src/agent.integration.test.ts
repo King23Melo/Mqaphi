@@ -2737,6 +2737,16 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
     assert.equal(unavailable?.occupiedSlots, null);
     assert.equal(unavailable?.pendingApprovals, null);
     assert.deepEqual(unavailable?.assignments, [], "stale assignment rows must be suppressed");
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line => {
+        if (!line.includes('"type":"assignment_admission_blocked"')) return false;
+        try { return JSON.parse(line).reason === "incomplete-durable-state-reconstruction"; }
+        catch { return false; }
+      }),
+      "agent explicitly reports admission blocked while durable reconstruction is incomplete",
+      5_000,
+      () => harness.diagnostics(child!)
+    );
     assert.equal(harness.remainingCommentReadFailures > 0, true, "durable reads must remain faulted during the fail-closed assertion");
     assert.equal(commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-started:dashboard-reconstruction-held-task -->")), false,
       "assignment must not be admitted while its durable state is unreadable");
