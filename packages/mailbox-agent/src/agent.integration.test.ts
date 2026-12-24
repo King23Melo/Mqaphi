@@ -256,8 +256,10 @@ class AgentHarness {
           record.envelopeRevision = envelope.args.assignmentRevision;
           comment.body = stateMarker + "\n" + JSON.stringify(record);
         }
-      } catch (error) {
-        throw new Error("Invalid assignment fixture during workspace binding: " + (error instanceof Error ? error.message : "unknown"));
+      } catch {
+        // Preserve malformed mailbox envelopes for poll-level parser tests.
+        // They are intentionally not workspace-bound assignment fixtures.
+        continue;
       }
     }
     const child = spawn(process.execPath, entrypoint === agentEntry ? ["--import", "tsx", entrypoint] : [entrypoint], {
@@ -2766,7 +2768,7 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
 
 test("malformed task envelope is not misclassified as incomplete durable reconstruction", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
-  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->\\n{not-valid-json");
+  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->\n{not-valid-json");
   const harness = new AgentHarness([malformed]);
   let child: ChildProcess | undefined;
   let stdout = "";
@@ -2774,7 +2776,7 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+    const snapshots = () => stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
       try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string }]; }
       catch { return []; }
     });
@@ -2816,39 +2818,6 @@ test("dashboard becomes unavailable on mailbox poll failure and recovers with a 
     await waitFor(() => snapshots().some(snapshot => snapshot.availability === "available" && snapshot.recordedAt !== previousAvailable), "fresh available dashboard snapshot after recovery", 10_000, () => harness.diagnostics(child!));
     const finalSnapshot = snapshots().at(-1);
     assert.equal(finalSnapshot?.availability, "available");
-  } finally {
-    if (child) await stopAgent(child);
-    await harness.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
-
- 
-test("malformed task envelopes do not masquerade as incomplete durable assignment reconstruction", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
-  const issue = makeIssue(1199, "<!-- the-bridge-task:v1 -->\\n{ definitely-not-json");
-  const harness = new AgentHarness([issue]);
-  let child: ChildProcess | undefined;
-  let stdout = "";
-  try {
-    await harness.start();
-    child = harness.spawnAgent(workspace);
-    child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
-      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string }]; }
-      catch { return []; }
-    });
-    await waitFor(
-      () => snapshots().some(snapshot => snapshot.availability === "available"),
-      "available dashboard with only an unestablished malformed task envelope",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    assert.equal(
-      snapshots().some(snapshot => snapshot.unavailableReason === "incomplete-durable-state-reconstruction"),
-      false,
-      "malformed task JSON must not be treated as an established assignment with unreadable durable state"
-    );
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
