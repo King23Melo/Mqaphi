@@ -2704,6 +2704,66 @@ test("packaged VSIX mailbox-agent runtime rejects mutations even when every test
 });
 
 
+test("dashboard fails closed when durable assignment reconstruction is unreadable and resumes only after recovery", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-reconstruction-failure-"));
+  const args = {
+    assignmentId: "dashboard-reconstruction-held",
+    objective: "Remain unadmitted while durable assignment state cannot be reconstructed",
+    guidelines: ["Read-only workspace listing only."],
+    steps: [{ id: "list-root", instruction: "List the workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const issue = makeIssue(1198, taskBody("dashboard-reconstruction-held-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  harness.failNextCommentReads(1198, 1000);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace, undefined, 1, 1);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; maxSlots?: number | null; occupiedSlots?: number | null; pendingApprovals?: number | null; assignments?: unknown[] }]; }
+      catch { return []; }
+    });
+    await waitFor(
+      () => snapshots().some(snapshot => snapshot.availability === "unavailable" &&
+        snapshot.unavailableReason === "incomplete-durable-state-reconstruction"),
+      "unavailable dashboard after durable assignment reconstruction failure",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const unavailable = snapshots().filter(snapshot => snapshot.availability === "unavailable").at(-1);
+    assert.equal(unavailable?.maxSlots, null, "unknown occupancy must not be represented as free capacity");
+    assert.equal(unavailable?.occupiedSlots, null);
+    assert.equal(unavailable?.pendingApprovals, null);
+    assert.deepEqual(unavailable?.assignments, [], "stale assignment rows must be suppressed");
+    assert.equal(harness.remainingCommentReadFailures > 0, true, "durable reads must remain faulted during the fail-closed assertion");
+    assert.equal(commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-started:dashboard-reconstruction-held-task -->")), false,
+      "assignment must not be admitted while its durable state is unreadable");
+    assert.equal(commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-result:dashboard-reconstruction-held-task -->")), false,
+      "assignment must not execute while reconstruction is incomplete");
+
+    harness.clearCommentReadFailures(1198);
+    await waitFor(
+      () => snapshots().some(snapshot => snapshot.availability === "available" &&
+        snapshot.assignments?.some((assignment: any) => assignment.assignmentId === "dashboard-reconstruction-held")),
+      "fresh available dashboard after authoritative durable reconstruction",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    await waitFor(
+      () => commentBodies(harness, 1198).some(body => body.includes("<!-- bridge-result:dashboard-reconstruction-held-task -->")),
+      "assignment execution only after durable reconstruction recovers",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("dashboard becomes unavailable on mailbox poll failure and recovers with a fresh snapshot", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-poll-failure-"));
   const harness = new AgentHarness([]);
