@@ -179,12 +179,12 @@ export class MqaphiDashboardProvider implements vscode.TreeDataProvider<Dashboar
       }),
       new DashboardTreeItem({
         label: "Execution slots",
-        description: `${snapshot.occupiedSlots}/${snapshot.maxSlots} occupied`,
+        description: `${snapshot.occupiedSlots ?? "unavailable"}/${snapshot.maxSlots ?? "unavailable"} occupied`,
         icon: "layers"
       }),
       new DashboardTreeItem({
         label: "Pending approvals",
-        description: String(snapshot.pendingApprovals),
+        description: String(snapshot.pendingApprovals ?? "unavailable"),
         icon: "shield-check"
       }),
       new DashboardTreeItem({
