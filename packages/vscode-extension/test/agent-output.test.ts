@@ -49,6 +49,14 @@ test("accepts an unavailable dashboard snapshot only when capacity is unknown an
     ...dashboardBase, availability: "unavailable", unavailableReason: "durable-reconstruction-incomplete",
     maxSlots: 3, occupiedSlots: 0, pendingApprovals: 0, assignments: []
   }), false);
+  assert.equal(isDashboardSnapshotMessage({
+    ...dashboardBase, availability: "unavailable", unavailableReason: "",
+    maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
+  }), false);
+  assert.equal(isDashboardSnapshotMessage({
+    ...dashboardBase, type: "other_event", availability: "available",
+    maxSlots: 3, occupiedSlots: 0, pendingApprovals: 0, assignments: []
+  }), false);
 });
 
 test("accepts available dashboard snapshots and rejects malformed capacity fields", () => {
