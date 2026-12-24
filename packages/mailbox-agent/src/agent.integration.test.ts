@@ -2755,7 +2755,7 @@ async function assertDashboardUnavailableThenRecovers(boundary: "validateAssignm
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     const snapshots = () => stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
-      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string }]; }
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string; maxSlots?: number | null; occupiedSlots?: number | null; pendingApprovals?: number | null; assignments?: unknown[] }]; }
       catch { return []; }
     });
     await waitFor(
