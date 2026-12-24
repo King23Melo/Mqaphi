@@ -106,3 +106,21 @@ test("rejects invalid timestamps, capacity bounds, and unavailable reasons", () 
     maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
   }), undefined);
 });
+
+test("accepts populated to unavailable to recovered snapshot generations without retaining stale rows", () => {
+  const populated = parseDashboardSnapshot(available());
+  const unavailable = parseDashboardSnapshot({
+    ...common, availability: "unavailable", unavailableReason: "mailbox-poll-failed",
+    maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
+  });
+  const recovered = parseDashboardSnapshot(available({
+    recordedAt: "2026-12-24T18:01:00.000Z",
+    occupiedSlots: 0,
+    assignments: []
+  }));
+  assert.equal(populated?.assignments.length, 1);
+  assert.equal(unavailable?.assignments.length, 0);
+  assert.equal(unavailable?.availability, "unavailable");
+  assert.equal(recovered?.availability, "available");
+  assert.equal(recovered?.assignments.length, 0);
+});
