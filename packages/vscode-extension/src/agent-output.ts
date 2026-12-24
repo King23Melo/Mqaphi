@@ -28,3 +28,23 @@ export function isDashboardSnapshotMessage(message: Record<string, unknown>): bo
     Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments);
   return commonFieldsValid && (unavailableSnapshotValid || availableSnapshotValid);
 }
+
+export interface DashboardUnavailableRow {
+  label: string;
+  description: string;
+  tooltip: string;
+}
+
+/** Produce the only dashboard row permitted while authoritative state is unavailable. */
+export function dashboardUnavailableRow(snapshot: {
+  availability?: "available" | "unavailable";
+  unavailableReason?: string;
+  recordedAt: string;
+}): DashboardUnavailableRow | undefined {
+  if (snapshot.availability !== "unavailable") return undefined;
+  return {
+    label: "Mqaphi status unavailable",
+    description: snapshot.unavailableReason ?? "Durable assignment state could not be fully reconstructed.",
+    tooltip: `Snapshot recorded at ${snapshot.recordedAt}; capacity and assignment details are intentionally suppressed.`
+  };
+}
