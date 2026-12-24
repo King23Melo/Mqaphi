@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveWorkspaceRoot } from "./workspace-root.js";
-import { splitCompleteLines } from "./agent-output.js";
+import { isDashboardSnapshotMessage, splitCompleteLines } from "./agent-output.js";
 import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
@@ -89,19 +89,7 @@ function handleAgentMessage(line: string): void {
       availability?: "available" | "unavailable"; unavailableReason?: string
     };
     if (message.type === "dashboard_snapshot") {
-      const commonFieldsValid = typeof message.recordedAt === "string" &&
-        (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
-        (typeof message.gitBranch === "string" || message.gitBranch === null) &&
-        Array.isArray(message.workspaceFilesChanged);
-      const unavailableSnapshotValid = message.availability === "unavailable" &&
-        typeof message.unavailableReason === "string" &&
-        message.maxSlots === null && message.occupiedSlots === null &&
-        message.pendingApprovals === null && Array.isArray(message.assignments) &&
-        message.assignments.length === 0;
-      const availableSnapshotValid = (message.availability === undefined || message.availability === "available") &&
-        Number.isInteger(message.maxSlots) && Number.isInteger(message.occupiedSlots) &&
-        Number.isInteger(message.pendingApprovals) && Array.isArray(message.assignments);
-      if (commonFieldsValid && (unavailableSnapshotValid || availableSnapshotValid)) {
+      if (isDashboardSnapshotMessage(message as Record<string, unknown>)) {
         dashboardProvider?.update(message as unknown as DashboardSnapshot);
       } else {
         output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
