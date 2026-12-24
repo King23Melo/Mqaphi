@@ -99,8 +99,8 @@ test("canonical mailbox repository defaults stay aligned across agent, extension
     contributes: { configuration: { properties: Record<string, { default?: unknown }> } }
   };
 
-  const agentDefault = agentSource.match(/BRIDGE_MAILBOX_REPO\\s*\\|\\|\\s*"([^"]+)"/)?.[1];
-  const extensionDefault = extensionSource.match(/mailboxRepo:\\s*c\\.get<string>\\("mailboxRepo",\\s*"([^"]+)"\\)/)?.[1];
+  const agentDefault = agentSource.match(/BRIDGE_MAILBOX_REPO\s*\|\|\s*"([^"]+)"/)?.[1];
+  const extensionDefault = extensionSource.match(/mailboxRepo:\s*c\.get<string>\("mailboxRepo",\s*"([^"]+)"\)/)?.[1];
   const manifestDefault = manifest.contributes.configuration.properties["theBridge.mailboxRepo"]?.default;
 
   assert.equal(agentDefault, "King23Melo/Mqaphi");
