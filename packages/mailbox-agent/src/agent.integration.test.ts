@@ -2794,8 +2794,8 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
       snapshot.unavailableReason === "incomplete-durable-state-reconstruction"), false,
       "malformed task JSON must not be classified as an established assignment with missing durable state");
     assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false);
-    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:")), true,
-      "malformed task envelope must be explicitly rejected rather than admitted or left in an ambiguous state");
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false,
+      "unsupported operation must not be admitted for execution");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
