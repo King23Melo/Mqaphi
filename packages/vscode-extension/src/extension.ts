@@ -35,8 +35,8 @@ function config() {
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
-    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3),
-    maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 3),
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 1),
+    maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 1),
     maxTextFileSizeMb: c.get<number>("maxTextFileSizeMb", 5)
   };
 }
