@@ -89,6 +89,14 @@ class AgentHarness {
     this.failedCommentReads.set(issueNumber, count);
   }
 
+  clearCommentReadFailures(issueNumber: number): void {
+    this.failedCommentReads.delete(issueNumber);
+  }
+
+  get remainingCommentReadFailures(): number {
+    return [...this.failedCommentReads.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
     this.ambiguousStateWrites.set(issueNumber, count);
   }
@@ -332,16 +340,19 @@ test("fresh agent blocks queued admission when a running assignment durable stat
     await harness.start();
     // Simulate the first post-restart durable-state read failing. The following
     // poll must reconstruct the same record successfully before admission.
-    harness.failNextCommentReads(1291, 1);
+    harness.failNextCommentReads(1291, 100);
     child = harness.spawnAgent(workspace, undefined, 1, 1);
     await waitFor(
-      () => harness.diagnostics(child!).includes("assignment_admission_blocked"),
-      "admission block after incomplete durable reconstruction",
+      () => harness.diagnostics(child!).includes("assignment_admission_blocked") &&
+        harness.remainingCommentReadFailures < 100,
+      "admission block after injected durable reconstruction read failure",
       8_000,
       () => harness.diagnostics(child!)
     );
+    assert.ok(harness.remainingCommentReadFailures > 0, "read failures must remain active while admission is blocked");
     assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")), false);
     assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")), false);
+    harness.clearCommentReadFailures(1291);
     await waitFor(
       () => commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
       "queued assignment admission after authoritative reconstruction recovers",
