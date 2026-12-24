@@ -1618,6 +1618,7 @@ async function poll() {
   assignmentIssueCache.clear();
   for (const issue of assignmentIssues) assignmentIssueCache.set(issue.number, issue);
   const durableRecords: DurableAssignment[] = [];
+  let reconstructionComplete = true;
   for (const issue of assignmentIssues) {
     try {
       const parsed = parseTask(issue.body);
@@ -1673,7 +1674,18 @@ async function poll() {
         });
       }
       durableRecords.push(state);
-    } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
+    } catch (error) {
+      reconstructionComplete = false;
+      console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}; blocking assignment admission until durable state is fully reconstructed.`);
+    }
+  }
+  if (!reconstructionComplete) {
+    // An omitted durable record is unknown occupancy, never free capacity.
+    // Do not reconcile leases, publish a misleading capacity snapshot, or admit
+    // new work until every open assignment has been authoritatively reconstructed.
+    mailboxDiagnosticsSnapshot = { ...mailboxDiagnosticsSnapshot, available: false, capturedAt: new Date().toISOString() };
+    process.stdout.write(JSON.stringify({ type: "assignment_admission_blocked", reason: "incomplete-durable-state-reconstruction" }) + "\n");
+    return;
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
