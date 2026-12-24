@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isDashboardSnapshotMessage, splitCompleteLines } from "../src/agent-output.js";
+import { dashboardUnavailableRow, isDashboardSnapshotMessage, splitCompleteLines } from "../src/agent-output.js";
 
 test("splits CRLF and LF output into complete lines", () => {
   assert.deepEqual(splitCompleteLines('{"type":"one"}\r\n{"type":"two"}\n'), {
@@ -60,4 +60,21 @@ test("accepts available dashboard snapshots and rejects malformed capacity field
     ...dashboardBase, availability: "available", maxSlots: null, occupiedSlots: 0,
     pendingApprovals: 0, assignments: []
   }), false);
+});
+
+
+test("dashboard projection exposes one unavailable status row and no capacity or assignment rows", () => {
+  const unavailable = dashboardUnavailableRow({
+    availability: "unavailable",
+    unavailableReason: "mailbox-poll-failed",
+    recordedAt: "2026-12-24T18:00:00.000Z"
+  });
+  assert.deepEqual(unavailable, {
+    label: "Mqaphi status unavailable",
+    description: "mailbox-poll-failed",
+    tooltip: "Snapshot recorded at 2026-12-24T18:00:00.000Z; capacity and assignment details are intentionally suppressed."
+  });
+  assert.equal(dashboardUnavailableRow({
+    availability: "available", recordedAt: "2026-12-24T18:01:00.000Z"
+  }), undefined);
 });
