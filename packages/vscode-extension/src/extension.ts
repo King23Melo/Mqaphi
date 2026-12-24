@@ -8,7 +8,7 @@ import { splitCompleteLines } from "./agent-output.js";
 import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
-import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
+import { MqaphiDashboardProvider } from "./dashboard.js";
 import { parseDashboardSnapshot } from "./dashboard-snapshot.js";
 
 const execFileAsync = promisify(execFile);
