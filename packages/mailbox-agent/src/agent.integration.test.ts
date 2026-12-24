@@ -2772,7 +2772,7 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
 
 test("malformed task envelope is not misclassified as incomplete durable reconstruction", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
-  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->" + String.fromCharCode(10) + "{\"schemaVersion\":1}");
+  const malformed = makeIssue(1197, taskBody("malformed-envelope-control", "not-a-supported-operation", {}));
   const harness = new AgentHarness([malformed]);
   let child: ChildProcess | undefined;
   let stdout = "";
