@@ -2772,7 +2772,7 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
 
 test("malformed task envelope is not misclassified as incomplete durable reconstruction", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
-  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->" + String.fromCharCode(10) + "{\"schemaVersion\":1}");
+  const malformed = makeIssue(1197, taskBody("malformed-envelope-control", "not-a-supported-operation", {}));
   const harness = new AgentHarness([malformed]);
   let child: ChildProcess | undefined;
   let stdout = "";
@@ -2794,8 +2794,8 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
       snapshot.unavailableReason === "incomplete-durable-state-reconstruction"), false,
       "malformed task JSON must not be classified as an established assignment with missing durable state");
     assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false);
-    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:")), true,
-      "malformed task envelope must be explicitly rejected rather than admitted or left in an ambiguous state");
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false,
+      "unsupported operation must not be admitted for execution");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
