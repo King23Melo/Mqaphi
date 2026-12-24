@@ -193,6 +193,21 @@ let dashboardSnapshotQueue: Promise<void> = Promise.resolve();
 let mailboxPollReconstructionInProgress = false;
 let dashboardSnapshotGeneration = 0;
 const handledLeadCommands = new Set<number>();
+const consumedPollFailureHooks = new Set<string>();
+
+function injectTestPollFailure(issues: readonly any[], boundary: "validateAssignmentCollection" | "applyLeadEngineerCommands"): void {
+  if (!testOnlyMutationCapabilityEnabled()) return;
+  for (const issue of issues) {
+    let task: ReturnType<typeof parseTask>;
+    try { task = parseTask(issue.body); } catch { continue; }
+    if (task.operation !== "assignment.execute" || task.args.testPollFailureAt !== boundary) continue;
+    const key = `${issue.number}:${boundary}`;
+    if (consumedPollFailureHooks.has(key)) continue;
+    consumedPollFailureHooks.add(key);
+    process.stdout.write(JSON.stringify({ type: "test_poll_failure_injected", issueNumber: issue.number, boundary }) + String.fromCharCode(10));
+    throw new Error(`Test-only injected poll failure at ${boundary}.`);
+  }
+}
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
   const all: any[] = [];
@@ -1738,7 +1753,9 @@ async function poll() {
     }) + "\n");
     return;
   }
+  injectTestPollFailure(assignmentIssues, "validateAssignmentCollection");
   validateAssignmentCollection(durableRecords);
+  injectTestPollFailure(assignmentIssues, "applyLeadEngineerCommands");
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
   // A running worker may persist a newer lifecycle revision while this poll is
   // reconciling GitHub comments. Prefer the latest confirmed in-memory revision
