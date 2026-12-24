@@ -1618,10 +1618,17 @@ async function poll() {
   assignmentIssueCache.clear();
   for (const issue of assignmentIssues) assignmentIssueCache.set(issue.number, issue);
   const durableRecords: DurableAssignment[] = [];
+  let reconstructionComplete = true;
   for (const issue of assignmentIssues) {
+    // Invalid task envelopes have no trusted assignment identity or durable
+    // slot record to reconstruct. Leave them for processIssue() to reject and
+    // report; only failures after a valid assignment envelope is established
+    // make durable occupancy reconstruction incomplete.
+    let parsed: ReturnType<typeof parseTask>;
+    try { parsed = parseTask(issue.body); }
+    catch { continue; }
+    if (parsed.operation !== "assignment.execute") continue;
     try {
-      const parsed = parseTask(issue.body);
-      if (parsed.operation !== "assignment.execute") continue;
       let state = await ensureAssignmentState(issue, parsed);
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
@@ -1673,7 +1680,18 @@ async function poll() {
         });
       }
       durableRecords.push(state);
-    } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
+    } catch (error) {
+      reconstructionComplete = false;
+      console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}; blocking assignment admission until durable state is fully reconstructed.`);
+    }
+  }
+  if (!reconstructionComplete) {
+    // An omitted durable record is unknown occupancy, never free capacity.
+    // Do not reconcile leases, publish a misleading capacity snapshot, or admit
+    // new work until every open assignment has been authoritatively reconstructed.
+    mailboxDiagnosticsSnapshot = { ...mailboxDiagnosticsSnapshot, available: false, capturedAt: new Date().toISOString() };
+    process.stdout.write(JSON.stringify({ type: "assignment_admission_blocked", reason: "incomplete-durable-state-reconstruction" }) + "\n");
+    return;
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
@@ -1760,6 +1778,18 @@ async function poll() {
       console.error(`Could not report held assignment ${record.assignmentId}: ${error instanceof Error ? error.message : "unknown"}`);
     }
   }
+  // Reconcile in-memory slot leases only from successfully reconstructed,
+  // validated durable records. A worker finalizer that could not read its
+  // authoritative state deliberately leaves its lease held; this poll is the
+  // recovery path once GitHub state becomes readable again.
+  for (const record of currentRecords) {
+    if (activeTasks.has(record.issueNumber) || record.slotHeld === true) continue;
+    const release = assignmentReleases.get(record.issueNumber);
+    if (release) {
+      release();
+      assignmentReleases.delete(record.issueNumber);
+    }
+  }
   const occupied = countOccupiedSlots(currentRecords);
   const available = Math.max(0, maxConcurrentAssignments - occupied);
   const eligible = new Set<string>();
@@ -1818,12 +1848,24 @@ async function poll() {
     const taskPromise = processIssue(issue).finally(async () => {
       const parsed = (() => { try { return parseTask(issue.body); } catch { return undefined; } })();
       if (parsed?.operation === "assignment.execute") {
-        const state = await readAssignmentState(issue.number, parsed).catch(() => undefined);
-        if (state?.state === "failed-awaiting-resolution" || state?.state === "invalidated-dependency-review") {
+        let state: DurableAssignment | undefined;
+        try {
+          state = await readAssignmentState(issue.number, parsed);
+        } catch (error) {
+          // Unknown/corrupt durable state is not evidence that the assignment
+          // released its slot. Retain the lease for the next authoritative poll.
+          console.error(`Could not reconcile final assignment state for issue #${issue.number}; retaining execution slot: ${error instanceof Error ? error.message : "unknown error"}`);
+          state = undefined;
+        }
+        if (state?.slotHeld === true ||
+            state?.state === "failed-awaiting-resolution" ||
+            state?.state === "invalidated-dependency-review") {
           // Keep the logical slot occupied across polls and process restarts.
-          // Keep the release callback so an authorized Lead Engineer resolution can free this slot.
-        } else {
-          assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number);
+          // An authorized Lead Engineer resolution or a later authoritative
+          // poll may release it.
+        } else if (state) {
+          assignmentReleases.get(issue.number)?.();
+          assignmentReleases.delete(issue.number);
         }
       } else { assignmentReleases.get(issue.number)?.(); assignmentReleases.delete(issue.number); }
       // Keep the worker registered until terminal state reconciliation and slot

@@ -40,6 +40,7 @@ class AgentHarness {
   readonly comments = new Map<number, MockComment[]>();
   readonly issues: MockIssue[];
   readonly requests: string[] = [];
+  readonly commentReadEvents: Array<{ issueNumber: number; status: 200 | 503 }> = [];
   private readonly processOutput = new WeakMap<ChildProcess, { stdout: string; stderr: string; events: string[] }>();
   private readonly failedStateWrites = new Map<number, number>();
   private readonly stateWriteSkips = new Map<number, number>();
@@ -87,6 +88,14 @@ class AgentHarness {
 
   failNextCommentReads(issueNumber: number, count = 1): void {
     this.failedCommentReads.set(issueNumber, count);
+  }
+
+  clearCommentReadFailures(issueNumber: number): void {
+    this.failedCommentReads.delete(issueNumber);
+  }
+
+  get remainingCommentReadFailures(): number {
+    return [...this.failedCommentReads.values()].reduce((sum, count) => sum + count, 0);
   }
 
   failAfterNextDurableStateWrite(issueNumber: number, count = 1): void {
@@ -151,9 +160,11 @@ class AgentHarness {
         const failures = this.failedCommentReads.get(number) ?? 0;
         if (failures > 0) {
           this.failedCommentReads.set(number, failures - 1);
+          this.commentReadEvents.push({ issueNumber: number, status: 503 });
           json(response, 503, { message: "simulated transient issue-comment read failure" });
           return;
         }
+        this.commentReadEvents.push({ issueNumber: number, status: 200 });
         json(response, 200, list); return;
       }
       if (request.method === "POST") {
@@ -288,6 +299,105 @@ async function stopAgent(child: ChildProcess): Promise<void> {
     child.stdin?.end();
   });
 }
+
+test("fresh agent blocks queued admission on unreadable durable state and retains orphaned running capacity after recovery", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-restart-incomplete-reconstruction-"));
+  const runningArgs = {
+    assignmentId: "restart-running-assignment",
+    objective: "Represent an assignment whose durable state must retain capacity across restart.",
+    guidelines: ["Do not execute new work from this seeded running record."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "running-step", instruction: "Previously started step.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const queuedArgs = {
+    assignmentId: "restart-queued-assignment",
+    objective: "Must not start while the prior running assignment state is unreadable.",
+    guidelines: ["Read-only workspace listing."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "queued-step", instruction: "List workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const runningIssue = makeIssue(1291, taskBody("restart-running-task", "assignment.execute", runningArgs));
+  const queuedIssue = makeIssue(1292, taskBody("restart-queued-task", "assignment.execute", queuedArgs));
+  const base = makeDurableAssignment({
+    assignmentId: runningArgs.assignmentId,
+    issueNumber: 1291,
+    taskId: "restart-running-task",
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint({ taskId: "restart-running-task", operation: "assignment.execute", args: runningArgs }),
+    declaredStepIds: runningArgs.steps.map(step => step.id)
+  });
+  const running = persistedState(dispatchAssignment(base), "running", { slotHeld: true });
+  const marker = "<!-- bridge-assignment-state:v1 -->";
+  const seeded = new Map<number, MockComment[]>([[1291, [{
+    id: 1,
+    user: { login: "King23Melo" },
+    body: marker + "\n" + JSON.stringify(running)
+  }]]]);
+  const harness = new AgentHarness([runningIssue, queuedIssue], seeded);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    // Simulate the first post-restart durable-state read failing. The following
+    // poll must reconstruct the same record successfully before admission.
+    harness.failNextCommentReads(1291, 100);
+    child = harness.spawnAgent(workspace, undefined, 1, 1);
+    await waitFor(
+      () => harness.diagnostics(child!).includes("assignment_admission_blocked") &&
+        harness.remainingCommentReadFailures < 100,
+      "admission block after injected durable reconstruction read failure",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.ok(harness.remainingCommentReadFailures > 0, "read failures must remain active while admission is blocked");
+    assert.ok(harness.commentReadEvents.some(event => event.issueNumber === 1291 && event.status === 503), "the running assignment durable-state comment read failure must be explicitly observed");
+    assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")), false);
+    assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")), false);
+    harness.clearCommentReadFailures(1291);
+    await waitFor(
+      () => commentBodies(harness, 1291).some(body =>
+        body.includes("failed-awaiting-resolution") && body.includes('"slotHeld":true')),
+      "orphaned running assignment transitions to failed-awaiting-resolution while retaining its slot",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(
+      commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
+      false,
+      "successful reconstruction must not release an orphaned running assignment's slot"
+    );
+    assert.equal(
+      commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")),
+      false,
+      "queued assignment must remain unstarted while the orphaned assignment retains capacity"
+    );
+    // Only an explicit Lead Engineer resolution may release the orphaned slot.
+    harness.addComment(1291, "/mqaphi resolve restart-running-assignment cancel -- confirmed interrupted worker will not resume");
+    await waitFor(
+      () => commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
+      "queued assignment admission after explicit cancellation resolution",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const queuedReports = commentBodies(harness, 1292).filter(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->"));
+    const queuedStepResults = commentBodies(harness, 1292).filter(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->"));
+    assert.equal(queuedReports.length, 1, "queued assignment must be admitted exactly once after explicit resolution");
+    assert.equal(queuedStepResults.length, 1, "queued assignment step must execute exactly once after explicit resolution");
+    const finalRunningState = commentBodies(harness, 1291)
+      .filter(body => body.includes("<!-- bridge-assignment-state:v1 -->"))
+      .map(body => JSON.parse(body.slice(body.indexOf("<!-- bridge-assignment-state:v1 -->") + "<!-- bridge-assignment-state:v1 -->".length).trim()))
+      .at(-1);
+    assert.equal(finalRunningState?.state, "cancelled");
+    assert.equal(finalRunningState?.slotHeld, false, "explicit cancellation must persist released slot state");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-integration-"));
