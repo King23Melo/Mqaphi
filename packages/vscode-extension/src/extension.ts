@@ -4,11 +4,11 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveWorkspaceRoot } from "./workspace-root.js";
-import { isDashboardSnapshotMessage, splitCompleteLines } from "./agent-output.js";
+import { splitCompleteLines } from "./agent-output.js";
 import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
-import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
+import { MqaphiDashboardProvider } from "./dashboard.js";
 import { parseDashboardSnapshot } from "./dashboard-snapshot.js";
 
 const execFileAsync = promisify(execFile);
