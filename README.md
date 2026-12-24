@@ -1,6 +1,6 @@
 # Mqaphi
 
-Mqaphi is a private engineering project for a controlled ChatGPT ↔ Visual Studio Code development workflow. The repository contains the VS Code extension and mailbox-agent components used to coordinate bounded engineering assignments, expose assignment status, and support diagnostics.
+Mqaphi is an engineering project for a controlled ChatGPT ↔ Visual Studio Code development workflow. The repository contains the VS Code extension and mailbox-agent components used to coordinate bounded engineering assignments, expose assignment status, and support diagnostics.
 
 > **Project status:** Mqaphi 0.11.3 remains on RELEASE HOLD. Green CI or a packaged VSIX is candidate-level evidence, not production acceptance. Do not install or use a candidate against a production workspace.
 
