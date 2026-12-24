@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+.vscode-test/
+
+packages/vscode-extension/agent/

@@ -1,0 +1,115 @@
+{
+  "name": "the-bridge-vscode",
+  "displayName": "Mqaphi",
+  "description": "Autonomous local engineering agent for VS Code workspaces and software projects.",
+  "version": "0.11.3",
+  "publisher": "the-bridge-project",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "theBridge.connectMailbox",
+        "title": "Mqaphi: Connect GitHub Mailbox"
+      },
+      {
+        "command": "theBridge.startMailbox",
+        "title": "Mqaphi: Start Mailbox Agent"
+      },
+      {
+        "command": "theBridge.stopMailbox",
+        "title": "Mqaphi: Stop Mailbox Agent"
+      },
+      {
+        "command": "theBridge.showStatus",
+        "title": "Mqaphi: Show Status"
+      },
+      {
+        "command": "theBridge.showDashboard",
+        "title": "Mqaphi: Show Engineering Dashboard"
+      },
+      {
+        "command": "theBridge.refreshRecovery",
+        "title": "Mqaphi: Refresh Recovery Centre"
+      }
+    ],
+    "configuration": {
+      "title": "Mqaphi",
+      "properties": {
+        "theBridge.mailboxRepo": {
+          "type": "string",
+          "default": "King23Melo/chatgpt-vscode-bridge",
+          "description": "Private GitHub repository used as the Mqaphi task mailbox."
+        },
+        "theBridge.mailboxActor": {
+          "type": "string",
+          "default": "King23Melo",
+          "description": "Only accept task issues authored by this GitHub login."
+        },
+        "theBridge.pollIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 30,
+          "maximum": 300,
+          "description": "Mailbox polling interval in seconds."
+        },
+        "theBridge.maxConcurrentTasks": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
+        },
+        "theBridge.maxConcurrentAssignments": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Maximum number of guided parent assignments executing concurrently. Each assignment remains sequential; all mutations share one exclusive lock."
+        },
+        "theBridge.maxTextFileSizeMb": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Maximum UTF-8 text file size in MB for read, create, replace and restore operations. Defaults to 5 MB; hard maximum 50 MB. Binary files are not supported."
+        },
+        "theBridge.allowedGitRemote": {
+          "type": "string",
+          "default": "",
+          "description": "Exact origin URL permitted for approved git push operations. Empty disables pushes."
+        }
+      }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "mqaphi.recovery",
+          "name": "Mqaphi Recovery Centre"
+        },
+        {
+          "id": "mqaphi.dashboard",
+          "name": "Mqaphi Control"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build --workspace=@the-bridge/mailbox-agent && node scripts/copy-agent.mjs",
+    "package": "npm run build && vsce package --no-dependencies --out mqaphi-vscode-0.11.3.vsix"
+  },
+  "devDependencies": {
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "7.0.2"
+  }
+}

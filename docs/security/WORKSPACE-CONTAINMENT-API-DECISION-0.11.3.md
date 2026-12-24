@@ -1,0 +1,116 @@
+# Mqaphi 0.11.3 — Workspace Containment API Decision Record
+
+**Status:** Evidence-based design decision; implementation NOT approved  
+**Parent blocker:** #169  
+**Architecture workstream:** #189  
+**Branch:** `qualification/mqaphi-0.11.3-testing-toolchain`  
+**Release disposition:** HOLD
+
+## 1. Decision summary
+
+1. **Linux path resolution:** Use a retained workspace directory FD and `openat2(2)` for every untrusted relative path. Required resolution flags: `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`; consider `RESOLVE_NO_XDEV` only if rejecting mount/bind-mount traversal is an explicit product constraint. `openat2` first appeared in Linux 5.6. Missing syscall/flags must fail closed.
+2. **Linux process confinement:** A native single-threaded launcher must establish Landlock before executing Node. The sandbox is defense in depth, not the atomic mutation primitive. Query Landlock ABI at runtime; require all rights needed by the actual policy. Do not infer support from kernel version alone. Landlock restrictions are inherited by descendants. Network controls are port-based, not domain allowlists.
+3. **Windows path resolution:** `CreateFile3` plus `FILE_FLAG_DISALLOW_PATH_REDIRECTS` can reject reparse/symlink redirection in a path-based open, but it does not take a retained parent-directory handle as a root for relative create/open. It therefore does not by itself implement the required directory-handle-relative create boundary.
+4. **Windows rename:** `SetFileInformationByHandle(FileRenameInfo)` with `FILE_RENAME_INFO.RootDirectory` supports a relative destination name resolved against a directory handle. This is a useful part of the replace primitive, but does not prove the complete create/open/verify/replace transaction.
+5. **Windows create/open:** Microsoft documents the user-mode `NtCreateFile` API in `winternl.h`. Its `OBJECT_ATTRIBUTES.RootDirectory` member accepts a directory handle and makes `ObjectName` relative to that directory; `FILE_CREATE` provides create-only semantics and `FILE_OPEN_REPARSE_POINT` suppresses normal reparse processing for the opened component. This is the primary Windows prototype candidate. It is not accepted until component-by-component traversal, reparse rejection, share-mode locking, OS/filesystem compatibility and error semantics are independently tested.
+6. **Fail-closed rule:** Until a Windows primitive proves the full contract, disable workspace mutation on Windows. Do not substitute `realpath`/pathname rechecks, `CreateFile3` alone, or AppContainer alone.
+
+## 2. Linux decision details
+
+### 2.1 Secure path resolution
+
+`openat2(dirfd, relativePath, open_how)` resolves relative paths against `dirfd`. `RESOLVE_BENEATH` prevents resolution escaping the supplied directory; `RESOLVE_NO_SYMLINKS` rejects symlinks throughout the path and implies `RESOLVE_NO_MAGICLINKS`. Set flags explicitly rather than relying on the current implication of `RESOLVE_BENEATH`.
+
+- Minimum syscall availability: Linux 5.6.
+- Required operation pattern: retain the root directory FD; resolve each parent relative to that FD; retain the resulting parent FD; use basename-only descriptor-relative operations.
+- Exclusive create: `openat2(parentFd, basename, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, ...)` with the required resolution flags.
+- Read/replace preconditions: open target relative to retained parent FD with no-follow semantics; verify file type, device/inode identity, link count and expected content metadata through the opened FD.
+- Rename/unlink: use descriptor-relative operations against retained parent FDs; do not reconstruct absolute pathnames for mutation or cleanup.
+- `EAGAIN` from a resolution race may be retried only with a bounded retry policy that repeats the complete secure resolution. Exhaustion fails closed.
+
+### 2.2 Important unresolved target-name race
+
+A retained directory FD prevents a parent pathname replacement from redirecting operations to a different directory object. It does **not by itself** provide compare-and-swap semantics for replacing a target name if another process can concurrently replace that entry in the same directory after the target FD was checked.
+
+Therefore `openat2` plus `renameat2` must not be described as a complete conditional replace until a deterministic target-swap test proves the actual design. Evaluate whether the supported threat model requires exclusive namespace ownership, an isolated staging/workspace model, or another kernel-enforced serialization boundary. Advisory locks are insufficient against non-cooperating processes. If no enforceable mechanism exists for the stated threat model, the operation must fail closed or the threat model must be explicitly narrowed and approved.
+
+### 2.3 Landlock is separate
+
+- Detect support using `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`; handle `ENOSYS` and `EOPNOTSUPP` as unsupported.
+- Build `handled_access_fs` from the actual rights required by the implementation. Relevant ABI additions include `REFER` (ABI 2), `TRUNCATE` (ABI 3), TCP network restrictions (ABI 4), and thread-synchronized enforcement (ABI 8).
+- A launcher that enforces Landlock before creating any threads can avoid the pre-existing-sibling-thread problem; this must be proven in the launcher architecture. Descendant threads/processes inherit the enforced domain.
+- Landlock network controls constrain ports, not destination domains. A GitHub-only domain policy requires a separate enforceable egress control or proxy; port 443 alone is not GitHub-only.
+- Open file descriptors acquired before sandboxing are not constrained by path rules. The launcher must avoid inheriting ambient handles that would bypass the intended boundary.
+
+## 3. Windows decision details
+
+### 3.1 Create/open
+
+Microsoft documents the user-mode `NtCreateFile` API in `winternl.h`. Its `OBJECT_ATTRIBUTES.RootDirectory` accepts a directory handle obtained from a preceding `NtCreateFile`; when non-NULL, `ObjectName` is resolved relative to that directory. `FILE_CREATE` fails if the name already exists, while `FILE_OPEN_REPARSE_POINT` bypasses normal reparse processing for the component being opened. This gives Windows a documented handle-relative create/open candidate rather than requiring an unsupported path-only fallback.
+
+The prototype must walk one path component at a time using retained directory handles, reject reparse points at every component, and verify object type/volume/file identity after each open. Test exclusive create and open-existing semantics on supported file systems. Evaluate whether opening the parent and target handles with carefully selected share modes can prevent concurrent rename/delete during the transaction; if an incompatible pre-existing handle exists, fail closed rather than retrying with weaker sharing.
+
+`CreateFile3` separately rejects path redirection when `FILE_FLAG_DISALLOW_PATH_REDIRECTS` is set, but it still receives an `lpFileName` path and has no parent-handle `RootDirectory` parameter. Its current Microsoft Requirements table lists Windows 11 24H2 / Windows Server 2025, while its remarks mention Windows 8 / Server 2012 support for some technologies and `_WIN32_WINNT >= 0x0602`; treat this documentation discrepancy as unresolved and do not make CreateFile3 the baseline dependency.
+
+`FILE_OPEN_REPARSE_POINT` applies to the component being opened, not a blanket proof for an unchecked multi-component path. Component-by-component handle verification remains mandatory.
+
+### 3.2 Rename
+
+Microsoft documents `FILE_RENAME_INFO.RootDirectory` as a directory handle used when `FileName` is relative. `SetFileInformationByHandle` can therefore anchor the rename destination to a retained directory object. The prototype must still test target replacement, destination reparse points, cross-volume behaviour, sharing violations, file-system differences and exact replace semantics.
+
+### 3.3 Process containment
+
+AppContainer is a process security boundary and must be qualified separately from the file operation primitive. Verify the effective token, package SID ACLs, capabilities, network restrictions, inherited child-process context and cleanup/rollback. AppContainer does not automatically prove that a pathname-based mutation is atomic relative to a concurrently modified directory namespace.
+
+### 3.4 Current decision
+
+Windows has a documented handle-relative create/open candidate (`NtCreateFile`) and a documented handle-relative rename destination (`FILE_RENAME_INFO.RootDirectory`). The complete operation set is still not accepted: component traversal, reparse behavior, share-mode exclusion, target identity and file-system differences require a native prototype. If the create/open path cannot meet the common boundary, Windows workspace mutation remains disabled.
+
+## 4. Cross-platform operation matrix
+
+| Operation | Linux candidate | Windows candidate | Acceptance evidence |
+|---|---|---|---|
+| Root binding | retained root FD + `fstat` | retained directory HANDLE + file ID/volume identity | rename/replace root during operation |
+| List/search | FD-relative traversal + `openat2` | handle-based component walk | no reparse/symlink traversal |
+| Read | `openat2` + opened-FD verification | `CreateFile3` no-redirection + handle verification; relative-open gap unresolved | target swap and parent swap tests |
+| Exclusive create | `openat2` + `O_EXCL` under parent FD | native relative create candidate unresolved | deterministic parent replacement + competing create |
+| Replace | retained parent FD + temp + rename; conditional target swap still unresolved | `SetFileInformationByHandle` relative rename; create/open gap unresolved | target swap immediately before replace |
+| Restore | same replace primitive plus verified backup handle | same Windows replace primitive plus verified backup handle | backup and destination substitution |
+| Cleanup | descriptor-relative unlink | handle-relative disposition/delete | cleanup cannot escape or delete attacker replacement |
+| Descendants | Landlock established before Node exec | AppContainer established before Node exec | child/grandchild escape tests |
+
+## 5. Required prototypes and tests
+
+### Linux
+- Native launcher opens and retains the selected root FD.
+- Verify `openat2` flags and runtime support; reject older kernels or unsupported filesystems as configured.
+- Implement create, read, replace, restore and cleanup using retained directory FDs.
+- Add a deterministic hook after target verification and before replacement; race a competing target swap at that exact boundary.
+- Test parent rename/replacement, symlink and magic-link traversal, bind mount policy, hardlink aliases, target swap, child process and restart/rebind.
+- Test Landlock ABI detection and descendant inheritance before any Node thread is created.
+
+### Windows
+- Native launcher opens the selected directory and records volume/file identity.
+- Prototype relative create/open separately from relative rename. Do not treat `CreateFile3` reparse rejection as proof of handle-relative create.
+- Verify `FILE_RENAME_INFO.RootDirectory` semantics on supported local filesystems and reject unsupported cases.
+- Test parent replacement, junction/reparse substitution at every component, target swap, hardlinks, alternate data streams, case/normalization aliases, sharing violations, restore and cleanup.
+- Verify AppContainer effective token, exact ACL grants, network policy, child/grandchild inheritance and teardown.
+
+### Both
+- Outside-workspace sentinels must remain byte-for-byte unchanged.
+- No mutation may be reported successful if the object identity or namespace binding is uncertain.
+- Run deterministic cases and repeated stress on Windows and Ubuntu.
+- Build and test the exact VSIX, then verify the installed runtime enforces the same boundary.
+
+## 6. Explicit non-claims
+
+This record does not close #169, approve #171/#172, establish a native implementation, or enable workspace mutation. Linux and Windows candidates remain subject to prototype evidence. The target-name compare-and-swap problem is an explicit unresolved design question, not an assumed property of directory handles.
+
+## 7. Primary references
+
+- Linux `openat2(2)`: https://man7.org/linux/man-pages/man2/openat2.2.html
+- Linux Landlock userspace API: https://docs.kernel.org/userspace-api/landlock.html
+- Microsoft user-mode `NtCreateFile`: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
+- Microsoft `CreateFile3`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfile3
+- Microsoft `FILE_RENAME_INFO`: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
+- Microsoft `SetFileInformationByHandle`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle

@@ -1,0 +1,46 @@
+name: CI
+# Qualification branches must exercise the same cross-platform dependency audit and test gate.
+on:
+  push:
+    branches: [main, 'foundation/**', 'architecture/**', 'security/**', 'upgrade/mqaphi-complete-suite-0.11.0', 'qualification/mqaphi-0.11.3-testing-toolchain']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: mqaphi-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Verify qualification toolchain
+        run: |
+          npm exec -- vitest --version
+          npm exec -- vite --version
+          npm exec -- playwright --version
+          npm exec -- stryker --version
+          node --input-type=module -e "const packages = ['vitest', 'vite', '@playwright/test', '@vscode/test-electron', 'fast-check', 'nock', '@stryker-mutator/core']; for (const packageName of packages) { await import(packageName); console.log(packageName + ': import ok'); }"
+      - name: Run Vitest scheduler qualification suite
+        run: npm exec -- vitest run packages/mailbox-agent/vitest/assignment-scheduler.spec.ts
+      - name: Run bounded Stryker mutation qualification
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run test:mutation
+      - name: Run VS Code extension-host qualification (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: xvfb-run -a npm run test:extension-host
+      - name: Run VS Code extension-host qualification (Windows)
+        if: matrix.os == 'windows-latest'
+        run: npm run test:extension-host
+      - name: Enforce dependency security audit
+        run: npm audit --audit-level=low
+      - run: npm run validate

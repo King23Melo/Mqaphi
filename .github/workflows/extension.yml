@@ -1,0 +1,28 @@
+name: VS Code Extension
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-extension:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - run: npm run validate
+      - run: npm run build --workspace=the-bridge-vscode
+      - run: npm run package --workspace=the-bridge-vscode
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: the-bridge-vscode-windows
+          path: packages/vscode-extension/*.vsix
+          if-no-files-found: error
+          retention-days: 7
