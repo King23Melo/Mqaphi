@@ -1648,7 +1648,7 @@ async function poll() {
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
-      if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
+      if (state.state === "running" && testOnlyMutationCapabilityEnabled() &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
         // Tell the integration harness that this poll has captured a running snapshot.
         // The harness can then release a deliberately paused worker and prove that
@@ -1685,7 +1685,7 @@ async function poll() {
             ? cached
             : await readAssignmentState(issue.number, parsed);
           if (!latest) throw new Error(`Durable state disappeared while reconciling running assignment #${issue.number}.`);
-          if (process.env.BRIDGE_TEST_MODE === "1" && testPollDelay > 0 && latest.state !== "running") {
+          if (testOnlyMutationCapabilityEnabled() && testPollDelay > 0 && latest.state !== "running") {
             process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_reconciled", issueNumber: issue.number, state: latest.state }) + "\n");
           }
           state = latest;
