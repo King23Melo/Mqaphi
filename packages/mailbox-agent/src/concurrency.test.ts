@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, runSequentially, runCheckpointedSequentially, ApprovalRegistry, PendingInvalidations, parseConcurrencyLimit } from "./concurrency.js";
 
 const deferred = <T = void>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -207,4 +207,13 @@ test("orderly shutdown denies every pending approval and clears the registry", a
   assert.equal(await second, false);
   assert.equal(approvals.size, 0);
   assert.equal(approvals.resolve("shutdown-A", true), false);
+});
+
+
+test("agent concurrency environment limits default safely and accept only integers 1 through 3", () => {
+  for (const value of [undefined, "", "   "]) assert.equal(parseConcurrencyLimit(value, "BRIDGE_MAX_CONCURRENT_TASKS"), 1);
+  for (const value of ["1", "2", "3", " 2 "]) assert.ok([1, 2, 3].includes(parseConcurrencyLimit(value, "BRIDGE_MAX_CONCURRENT_TASKS")));
+  for (const value of ["0", "-1", "4", "2.5", "abc", "Infinity", "NaN", "1e2", "2x"]) {
+    assert.throws(() => parseConcurrencyLimit(value, "BRIDGE_MAX_CONCURRENT_TASKS"), /BRIDGE_MAX_CONCURRENT_TASKS.*integer from 1 to 3/);
+  }
 });
