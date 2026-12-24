@@ -2776,26 +2776,41 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
   const harness = new AgentHarness([malformed]);
   let child: ChildProcess | undefined;
   let stdout = "";
+  let stderr = "";
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    child.stderr?.on("data", chunk => { stderr += String(chunk); });
     const snapshots = () => stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
       try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string }]; }
       catch { return []; }
     });
     await waitFor(
-      () => snapshots().some(snapshot => snapshot.availability === "available"),
-      "available dashboard despite an unestablished malformed task envelope",
+      () => snapshots().some(snapshot => snapshot.availability === "available") &&
+        stderr.includes("Could not reconstruct assignment #1197: Invalid or unsupported task envelope."),
+      "available dashboard and issue-specific malformed-envelope rejection diagnostic",
       10_000,
       () => harness.diagnostics(child!)
     );
     assert.equal(snapshots().some(snapshot =>
       snapshot.unavailableReason === "incomplete-durable-state-reconstruction"), false,
       "malformed task JSON must not be classified as an established assignment with missing durable state");
-    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false);
-    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:")), true,
-      "malformed task envelope must be explicitly rejected rather than admitted or left in an ambiguous state");
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false,
+      "malformed task envelope must never be admitted");
+    await waitFor(
+      () => commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:1197 -->")),
+      "controlled malformed-envelope rejection result comment",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const rejection = commentBodies(harness, 1197).find(body => body.includes("<!-- bridge-result:1197 -->")) ?? "";
+    assert.ok(rejection, "malformed task envelope must produce a controlled rejection result");
+    assert.match(rejection, /"outcome":"expected-rejection"/);
+    assert.match(rejection, /"phase":"envelope-validation"/);
+    assert.match(rejection, /"executionState":"expected-rejection"/);
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-state:v")), false,
+      "malformed task envelope must not create durable assignment state");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
