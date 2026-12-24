@@ -1997,7 +1997,7 @@ async function main() {
           type: "dashboard_snapshot", availability: "unavailable", unavailableReason,
           recordedAt, workspaceRoot: null, gitBranch: null, workspaceFilesChanged: [],
           maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
-        }) + "\\n");
+        }) + "\n");
       }).catch(publishError => console.error(
         `Could not publish unavailable dashboard snapshot: ${publishError instanceof Error ? publishError.message : "unknown"}`
       ));
