@@ -14,12 +14,13 @@ export function splitCompleteLines(buffer: string): CompleteLines {
 
 /** Validate dashboard events before replacing the last known-good tree snapshot. */
 export function isDashboardSnapshotMessage(message: Record<string, unknown>): boolean {
-  const commonFieldsValid = typeof message.recordedAt === "string" &&
+  const commonFieldsValid = message.type === "dashboard_snapshot" &&
+    typeof message.recordedAt === "string" &&
     (typeof message.workspaceRoot === "string" || message.workspaceRoot === null) &&
     (typeof message.gitBranch === "string" || message.gitBranch === null) &&
     Array.isArray(message.workspaceFilesChanged);
   const unavailableSnapshotValid = message.availability === "unavailable" &&
-    typeof message.unavailableReason === "string" &&
+    typeof message.unavailableReason === "string" && message.unavailableReason.length > 0 &&
     message.maxSlots === null && message.occupiedSlots === null &&
     message.pendingApprovals === null && Array.isArray(message.assignments) &&
     message.assignments.length === 0;
