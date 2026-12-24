@@ -48,6 +48,7 @@ class AgentHarness {
   private readonly stateWriteSkips = new Map<number, number>();
   private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
+  private failedIssueListReads = 0;
   private readonly failedLabelWrites = new Map<number, number>();
   private readonly pauseRules = new Map<number, { marker: string; wait: Promise<void>; release: () => void }>();
   private readonly reachedPauses = new Set<number>();
@@ -88,6 +89,8 @@ class AgentHarness {
     this.stateWriteSkips.set(issueNumber, successfulWritesBeforeFailure);
     this.failedStateWrites.set(issueNumber, 1);
   }
+
+  failNextIssueListReads(count = 1): void { this.failedIssueListReads = count; }
 
   failNextCommentReads(issueNumber: number, count = 1): void {
     this.failedCommentReads.set(issueNumber, count);
@@ -140,6 +143,11 @@ class AgentHarness {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
+      if (this.failedIssueListReads > 0) {
+        this.failedIssueListReads--;
+        json(response, 503, { message: "simulated transient mailbox issue-list failure" });
+        return;
+      }
       const page = Math.max(1, Number(url.searchParams.get("page") ?? "1"));
       const start = (page - 1) * 100;
       json(response, 200, this.issues.slice(start, start + 100)); return;
@@ -2692,5 +2700,33 @@ test("packaged VSIX mailbox-agent runtime rejects mutations even when every test
     await harness.close();
     await rm(workspace, { recursive: true, force: true });
     await rm(localAppData, { recursive: true, force: true });
+  }
+});
+
+
+test("dashboard becomes unavailable on mailbox poll failure and recovers with a fresh snapshot", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-poll-failure-"));
+  const harness = new AgentHarness([]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string }]; }
+      catch { return []; }
+    });
+    await waitFor(() => snapshots().some(snapshot => snapshot.availability === "available"), "initial available dashboard snapshot", 10_000, () => harness.diagnostics(child!));
+    const previousAvailable = snapshots().filter(snapshot => snapshot.availability === "available").at(-1)?.recordedAt;
+    harness.failNextIssueListReads(1);
+    await waitFor(() => snapshots().some(snapshot => snapshot.availability === "unavailable" && snapshot.unavailableReason === "mailbox-poll-failed"), "unavailable dashboard snapshot after poll failure", 10_000, () => harness.diagnostics(child!));
+    await waitFor(() => snapshots().some(snapshot => snapshot.availability === "available" && snapshot.recordedAt !== previousAvailable), "fresh available dashboard snapshot after recovery", 10_000, () => harness.diagnostics(child!));
+    const finalSnapshot = snapshots().at(-1);
+    assert.equal(finalSnapshot?.availability, "available");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
   }
 });
