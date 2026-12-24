@@ -191,6 +191,7 @@ const assignmentIssueCache = new Map<number, any>();
 let mailboxDiagnosticsSnapshot: Record<string, unknown> | undefined;
 let dashboardSnapshotQueue: Promise<void> = Promise.resolve();
 let mailboxPollReconstructionInProgress = false;
+let dashboardSnapshotGeneration = 0;
 const handledLeadCommands = new Set<number>();
 
 async function fetchAllIssueComments(issueNumber: number): Promise<any[]> {
@@ -368,10 +369,11 @@ function queueDashboardSnapshot(): void {
   // A worker event must not republish cached assignment state while the latest
   // authoritative poll has declared durable reconstruction incomplete.
   if (mailboxPollReconstructionInProgress || mailboxDiagnosticsSnapshot?.available !== true) return;
+  const generation = dashboardSnapshotGeneration;
   const records = [...stateCache.values()].filter(record => assignmentIssueCache.has(record.issueNumber));
   const issues = [...assignmentIssueCache.values()];
   dashboardSnapshotQueue = dashboardSnapshotQueue
-    .then(() => publishDashboardSnapshot(records, issues))
+    .then(() => publishDashboardSnapshot(records, issues, generation))
     .catch(error => {
       console.error(`Could not publish lifecycle dashboard update: ${error instanceof Error ? error.message : "unknown"}`);
     });
@@ -1561,7 +1563,7 @@ async function reportTerminalAssignmentState(issue: any, task: ReturnType<typeof
   });
 }
 
-async function publishDashboardSnapshot(records: readonly DurableAssignment[], issues: readonly any[]): Promise<void> {
+async function publishDashboardSnapshot(records: readonly DurableAssignment[], issues: readonly any[], generation = dashboardSnapshotGeneration): Promise<void> {
   const assignments = records.map(record => {
     const issue = issues.find(item => item.number === record.issueNumber);
     let steps: Array<{ id: string; operation: string }> = [];
@@ -1614,6 +1616,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
       .slice(0, 100)
       .sort();
   } catch { /* A non-Git workspace still receives assignment status. */ }
+  if (generation !== dashboardSnapshotGeneration) return;
   process.stdout.write(JSON.stringify({
     type: "dashboard_snapshot",
     availability: "available",
@@ -1631,6 +1634,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
 
 async function poll() {
   mailboxPollReconstructionInProgress = true;
+  const generation = ++dashboardSnapshotGeneration;
   const issues: any[] = [];
   for (let page = 1; page <= 100; page++) {
     const response = await fetch(`${API}/repos/${repo}/issues?state=open&labels=bridge-task&per_page=100&page=${page}`, {
@@ -1719,11 +1723,16 @@ async function poll() {
       mailboxIssueCount: issues.length, totalAssignments: null, stateCounts: null,
       maxSlots: null, occupiedSlots: null, availableSlots: null, assignments: []
     };
-    process.stdout.write(JSON.stringify({
+    dashboardSnapshotQueue = dashboardSnapshotQueue.then(() => {
+      if (generation !== dashboardSnapshotGeneration) return;
+      process.stdout.write(JSON.stringify({
       type: "dashboard_snapshot", availability: "unavailable", unavailableReason,
       recordedAt, workspaceRoot: null, gitBranch: null, workspaceFilesChanged: [],
       maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
-    }) + "\n");
+      }) + "\n");
+    }).catch(error => console.error(`Could not publish unavailable dashboard snapshot: ${error instanceof Error ? error.message : "unknown"}`));
+    await dashboardSnapshotQueue;
+    mailboxPollReconstructionInProgress = false;
     process.stdout.write(JSON.stringify({
       type: "assignment_admission_blocked", reason: unavailableReason
     }) + "\n");
