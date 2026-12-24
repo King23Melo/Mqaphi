@@ -1,4 +1,7 @@
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { dashboardUnavailableRow, isDashboardSnapshotMessage, splitCompleteLines } from "../src/agent-output.js";
 
@@ -85,4 +88,22 @@ test("dashboard projection exposes one unavailable status row and no capacity or
   assert.equal(dashboardUnavailableRow({
     availability: "available", recordedAt: "2026-12-24T18:01:00.000Z"
   }), undefined);
+});
+
+
+test("canonical mailbox repository defaults stay aligned across agent, extension and manifest", () => {
+  const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const agentSource = readFileSync(resolve(repositoryRoot, "packages/mailbox-agent/src/agent.ts"), "utf8");
+  const extensionSource = readFileSync(resolve(repositoryRoot, "packages/vscode-extension/src/extension.ts"), "utf8");
+  const manifest = JSON.parse(readFileSync(resolve(repositoryRoot, "packages/vscode-extension/package.json"), "utf8")) as {
+    contributes: { configuration: { properties: Record<string, { default?: unknown }> } }
+  };
+
+  const agentDefault = agentSource.match(/BRIDGE_MAILBOX_REPO\\s*\\|\\|\\s*"([^"]+)"/)?.[1];
+  const extensionDefault = extensionSource.match(/mailboxRepo:\\s*c\\.get<string>\\("mailboxRepo",\\s*"([^"]+)"\\)/)?.[1];
+  const manifestDefault = manifest.contributes.configuration.properties["theBridge.mailboxRepo"]?.default;
+
+  assert.equal(agentDefault, "King23Melo/Mqaphi");
+  assert.equal(extensionDefault, agentDefault);
+  assert.equal(manifestDefault, agentDefault);
 });
