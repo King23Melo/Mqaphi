@@ -1612,7 +1612,7 @@ test("mailbox dispatch preserves scheduler rank order when issue retrieval order
   let child: ChildProcess | undefined;
   try {
     await harness.start();
-    child = harness.spawnAgent(workspace, undefined, 4, 2);
+    child = harness.spawnAgent(workspace, undefined, 3, 2);
     await waitFor(
       () => harness.isPauseReachedFor(853) && harness.isPauseReachedFor(852),
       "the two highest-ranked assignments to reach the actual start boundary",
