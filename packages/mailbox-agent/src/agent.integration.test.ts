@@ -324,7 +324,7 @@ test("fresh agent blocks queued admission when a running assignment durable stat
   const seeded = new Map<number, MockComment[]>([[1291, [{
     id: 1,
     user: { login: "King23Melo" },
-    body: marker + "\\n" + JSON.stringify(running)
+    body: marker + "\n" + JSON.stringify(running)
   }]]]);
   const harness = new AgentHarness([runningIssue, queuedIssue], seeded);
   let child: ChildProcess | undefined;
