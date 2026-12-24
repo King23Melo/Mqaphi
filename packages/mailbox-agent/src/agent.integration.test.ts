@@ -2730,3 +2730,55 @@ test("dashboard becomes unavailable on mailbox poll failure and recovers with a 
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+
+
+async function assertDashboardUnavailableThenRecovers(boundary: "validateAssignmentCollection" | "applyLeadEngineerCommands", issueNumber: number): Promise<void> {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), `mqaphi-dashboard-${boundary}-`));
+  const args = {
+    assignmentId: `dashboard-${boundary}-assignment`,
+    objective: "Verify fail-closed dashboard recovery at a poll validation boundary",
+    guidelines: ["Read-only workspace listing only."],
+    testPollFailureAt: boundary,
+    steps: [{
+      id: "list-root",
+      instruction: "List the workspace root without modifying files.",
+      operation: "workspace.list",
+      args: { directory: "." }
+    }]
+  };
+  const harness = new AgentHarness([makeIssue(issueNumber, taskBody(`dashboard-${boundary}`, "assignment.execute", args))]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string }]; }
+      catch { return []; }
+    });
+    await waitFor(
+      () => snapshots().some(snapshot => snapshot.availability === "unavailable" && snapshot.unavailableReason === "mailbox-poll-failed"),
+      `${boundary} failure publishes unavailable dashboard snapshot`, 12_000, () => harness.diagnostics(child!)
+    );
+    const unavailableAt = snapshots().filter(snapshot => snapshot.availability === "unavailable").at(-1)?.recordedAt;
+    await waitFor(
+      () => snapshots().some(snapshot => snapshot.availability === "available" && snapshot.recordedAt !== unavailableAt),
+      `${boundary} failure recovers only after a fresh authoritative poll`, 12_000, () => harness.diagnostics(child!)
+    );
+    assert.equal(snapshots().at(-1)?.availability, "available");
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+test("dashboard fails closed and recovers after validateAssignmentCollection throws", async () => {
+  await assertDashboardUnavailableThenRecovers("validateAssignmentCollection", 1210);
+});
+
+test("dashboard fails closed and recovers after applyLeadEngineerCommands throws", async () => {
+  await assertDashboardUnavailableThenRecovers("applyLeadEngineerCommands", 1211);
+});
