@@ -4,11 +4,12 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveWorkspaceRoot } from "./workspace-root.js";
-import { isDashboardSnapshotMessage, splitCompleteLines } from "./agent-output.js";
+import { splitCompleteLines } from "./agent-output.js";
 import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
-import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
+import { MqaphiDashboardProvider } from "./dashboard.js";
+import { parseDashboardSnapshot } from "./dashboard-snapshot.js";
 
 const execFileAsync = promisify(execFile);
 const TOKEN_KEY = "theBridge.githubMailboxToken";
@@ -89,11 +90,9 @@ function handleAgentMessage(line: string): void {
       availability?: "available" | "unavailable"; unavailableReason?: string
     };
     if (message.type === "dashboard_snapshot") {
-      if (isDashboardSnapshotMessage(message as Record<string, unknown>)) {
-        dashboardProvider?.update(message as unknown as DashboardSnapshot);
-      } else {
-        output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
-      }
+      const snapshot = parseDashboardSnapshot(message);
+      if (snapshot) dashboardProvider?.update(snapshot);
+      else output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
       return;
     }
     if (message.type === "workspace_backups_response") {
