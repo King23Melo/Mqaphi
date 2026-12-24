@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assignmentPlanFingerprint, makeDurableAssignment, transitionAssignment, dispatchAssignment, applyLeadEngineerCommand, startAssignmentStep, checkpointAssignmentStep, failAssignmentStep, validateDurableAssignment } from "./assignment-lifecycle.js";
 
-const repo = "King23Melo/chatgpt-vscode-bridge";
+const repo = "King23Melo/Mqaphi";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const agentEntry = path.join(root, "packages/mailbox-agent/src/agent.ts");
 const packagedAgentEntry = path.join(root, "packages/vscode-extension/agent/agent.js");
