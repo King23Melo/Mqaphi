@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveWorkspaceRoot } from "./workspace-root.js";
 import { splitCompleteLines } from "./agent-output.js";
+import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
 import { MqaphiDashboardProvider, type DashboardSnapshot } from "./dashboard.js";
@@ -34,8 +35,8 @@ function config() {
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
-    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 3),
-    maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 3),
+    maxConcurrentTasks: c.get<number>("maxConcurrentTasks", 1),
+    maxConcurrentAssignments: c.get<number>("maxConcurrentAssignments", 1),
     maxTextFileSizeMb: c.get<number>("maxTextFileSizeMb", 5)
   };
 }
@@ -139,6 +140,17 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
   const workspace = workspaceRoot();
   const settings = config();
   const token = await context.secrets.get(TOKEN_KEY);
+  let maxConcurrentTasks: number;
+  let maxConcurrentAssignments: number;
+  try {
+    maxConcurrentTasks = parseConfiguredConcurrencyLimit(settings.maxConcurrentTasks, "maxConcurrentTasks");
+    maxConcurrentAssignments = parseConfiguredConcurrencyLimit(settings.maxConcurrentAssignments, "maxConcurrentAssignments");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid Mqaphi concurrency configuration.";
+    vscode.window.showErrorMessage(message);
+    output.appendLine(`Mailbox startup blocked by invalid concurrency configuration: ${message}`);
+    return;
+  }
   if (!workspace) {
     const folderCount = vscode.workspace.workspaceFolders?.length ?? 0;
     vscode.window.showWarningMessage(folderCount > 1
@@ -163,8 +175,8 @@ async function startMailboxInternal(context: vscode.ExtensionContext): Promise<v
     BRIDGE_MAILBOX_ACTOR: settings.mailboxActor,
     BRIDGE_POLL_INTERVAL_MS: String(Math.max(30, settings.pollInterval) * 1000),
     BRIDGE_ALLOWED_GIT_REMOTE: settings.allowedGitRemote,
-    BRIDGE_MAX_CONCURRENT_TASKS: String(Math.min(3, Math.max(1, settings.maxConcurrentTasks))),
-    BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(Math.min(3, Math.max(1, settings.maxConcurrentAssignments))),
+    BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
+    BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(maxConcurrentAssignments),
     BRIDGE_MAX_TEXT_FILE_BYTES: String(Math.round(Math.min(50, Math.max(1, settings.maxTextFileSizeMb)) * 1024 * 1024))
   };
   output.appendLine(`Starting mailbox agent for ${settings.mailboxRepo}; workspace=${workspace}; poll=${settings.pollInterval}s.`);

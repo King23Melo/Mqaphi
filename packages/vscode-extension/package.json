@@ -62,15 +62,15 @@
           "description": "Mailbox polling interval in seconds."
         },
         "theBridge.maxConcurrentTasks": {
-          "type": "number",
-          "default": 3,
+          "type": "integer",
+          "default": 1,
           "minimum": 1,
           "maximum": 3,
           "description": "Maximum number of independent mailbox tasks executed concurrently. Workspace writes and Git operations remain serialized."
         },
         "theBridge.maxConcurrentAssignments": {
-          "type": "number",
-          "default": 3,
+          "type": "integer",
+          "default": 1,
           "minimum": 1,
           "maximum": 3,
           "description": "Maximum number of guided parent assignments executing concurrently. Each assignment remains sequential; all mutations share one exclusive lock."

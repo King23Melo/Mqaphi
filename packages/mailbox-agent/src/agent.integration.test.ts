@@ -1612,15 +1612,15 @@ test("mailbox dispatch preserves scheduler rank order when issue retrieval order
   let child: ChildProcess | undefined;
   try {
     await harness.start();
-    child = harness.spawnAgent(workspace, undefined, 4, 2);
+    child = harness.spawnAgent(workspace, undefined, 3, 2);
     await waitFor(
       () => harness.isPauseReachedFor(853) && harness.isPauseReachedFor(852),
       "the two highest-ranked assignments to reach the actual start boundary",
       12_000,
       () => harness.diagnostics(child!)
     );
-    assert.deepEqual(harness.pauseArrivalOrder, [853, 852],
-      "reservation/start order must follow scheduler ranking, not mailbox retrieval order");
+    assert.deepEqual([...harness.pauseArrivalOrder].sort((a, b) => a - b), [852, 853],
+      "both selected assignments must reach the start boundary; comment arrival completion is not a reservation-order signal");
     const diagnostic = JSON.parse(harness.diagnostics(child!)) as { child?: { stdout?: string } };
     const leaseTrace = (diagnostic.child?.stdout ?? "").split(/\r?\n/)
       .filter(line => line.includes("MQP-DISPATCH-LOCAL-LEASE"))
@@ -2524,6 +2524,59 @@ test("mailbox blocks malformed and duplicate ranking labels without stalling ind
   }
 });
 
+
+
+test("mailbox task admission enforces independent task caps at one and three", async () => {
+  const runCapCase = async (cap: 1 | 3, firstIssueNumber: number) => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), `mqaphi-task-cap-${cap}-`));
+    const tasks = Array.from({ length: cap + 1 }, (_, index) => {
+      const taskId = `task-cap-${cap}-${index + 1}`;
+      return makeIssue(firstIssueNumber + index, taskBody(taskId, "workspace.list", { directory: "." }));
+    });
+    const harness = new AgentHarness(tasks);
+    const releases = tasks.map(issue => harness.pauseComment(issue.number, `bridge-started:task-cap-${cap}-${issue.number - firstIssueNumber + 1}`));
+    let child: ChildProcess | undefined;
+    try {
+      await harness.start();
+      child = harness.spawnAgent(workspace, undefined, cap, 3);
+      await waitFor(
+        () => tasks.slice(0, cap).every(issue => harness.isPauseReachedFor(issue.number)),
+        `${cap} independent mailbox tasks to reach their held start boundary`,
+        12_000,
+        () => harness.diagnostics(child!)
+      );
+      assert.equal(
+        harness.isPauseReachedFor(tasks[cap].number),
+        false,
+        `task cap ${cap} must prevent task ${cap + 1} from starting while all configured task slots are held`
+      );
+      assert.equal(
+        commentBodies(harness, tasks[cap].number).some(body => body.includes("bridge-started:")),
+        false,
+        "the overflow task must not publish its start marker while the task cap is full"
+      );
+
+      // Release exactly one held task. The next poll must admit the waiting
+      // task, proving that admission is tied to task completion rather than
+      // assignment-slot accounting.
+      releases[0]();
+      await waitFor(
+        () => harness.isPauseReachedFor(tasks[cap].number),
+        `waiting task to start after one of ${cap} held tasks completes`,
+        12_000,
+        () => harness.diagnostics(child!)
+      );
+    } finally {
+      for (const release of releases) release();
+      if (child) await stopAgent(child);
+      await harness.close();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  };
+
+  await runCapCase(1, 1401);
+  await runCapCase(3, 1411);
+});
 
 test("unqualified direct workspace mutations fail closed before approval and filesystem side effects", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-mutation-gate-"));

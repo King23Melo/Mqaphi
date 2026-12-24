@@ -6,7 +6,7 @@ import { lstat, readdir, realpath, stat, statfs } from "node:fs/promises";
 import path from "node:path";
 import { readWorkspaceFile, createWorkspaceFile, replaceWorkspaceFile, restoreWorkspaceBackup, inspectWorkspaceBackup, listWorkspaceBackups, preflightAssignmentWorkspace, assertSafeRelativePath, resolveWorkspaceFile, type BackupMetadata } from "./policy.js";
 import { parseTask, isAuthorizedActor, isMutatingOperation as isMutating } from "./protocol.js";
-import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially } from "./concurrency.js";
+import { AssignmentSlots, MutationLock, ApprovalRegistry, PendingInvalidations, runCheckpointedSequentially, parseConcurrencyLimit } from "./concurrency.js";
 import { parseGitNameOnlyResult, gitPushRefspec, gitAddArguments, gitDiffArguments, validateGitPushRemote, classifyGitFailure } from "./git-output.js";
 import { makeDurableAssignment, dispatchAssignment, startAssignmentStep, pauseAssignmentAtCheckpoint, failAssignmentStep, failAssignment, markAssignmentSucceeded, transitionAssignment, recoverInterruptedAssignment, assignmentPlanFingerprint, bindAssignmentPlan, migrateLegacyDurableAssignment, markAssignmentIntegrityFailure, checkpointAssignmentStep, applyLeadEngineerCommand, invalidateDurableDependents, countOccupiedSlots, parseLeadEngineerCommand, validateDurableAssignment, validateAssignmentCollection, assertAssignmentCanInitialize, assertAssignmentEnvelopeIdentity, hasAssignmentProgressMarker, type DurableAssignment } from "./assignment-lifecycle.js";
 import { assertWorkspaceIdentity, redactGitRemote, findSensitiveFilenameCandidates } from "./workspace-identity.js";
@@ -1309,8 +1309,8 @@ async function runAssignment(issue: any, task: ReturnType<typeof parseTask>, dur
   });
 }
 
-const maxConcurrentTasks = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_TASKS || 3)));
-const maxConcurrentAssignments = Math.min(3, Math.max(1, Number(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS || 3)));
+const maxConcurrentTasks = parseConcurrencyLimit(process.env.BRIDGE_MAX_CONCURRENT_TASKS, "BRIDGE_MAX_CONCURRENT_TASKS");
+const maxConcurrentAssignments = parseConcurrencyLimit(process.env.BRIDGE_MAX_CONCURRENT_ASSIGNMENTS, "BRIDGE_MAX_CONCURRENT_ASSIGNMENTS");
 const activeTasks = new Map<number, Promise<void>>();
 const assignmentSlots = new AssignmentSlots(maxConcurrentAssignments);
 const assignmentReleases = new Map<number, () => void>();
@@ -1648,7 +1648,7 @@ async function poll() {
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
       const testPollDelay = Number(parsed.args.testPollDelayAfterStateReadMs);
-      if (state.state === "running" && process.env.BRIDGE_TEST_MODE === "1" &&
+      if (state.state === "running" && testOnlyMutationCapabilityEnabled() &&
           Number.isSafeInteger(testPollDelay) && testPollDelay > 0) {
         // Tell the integration harness that this poll has captured a running snapshot.
         // The harness can then release a deliberately paused worker and prove that
@@ -1685,7 +1685,7 @@ async function poll() {
             ? cached
             : await readAssignmentState(issue.number, parsed);
           if (!latest) throw new Error(`Durable state disappeared while reconciling running assignment #${issue.number}.`);
-          if (process.env.BRIDGE_TEST_MODE === "1" && testPollDelay > 0 && latest.state !== "running") {
+          if (testOnlyMutationCapabilityEnabled() && testPollDelay > 0 && latest.state !== "running") {
             process.stdout.write(JSON.stringify({ type: "test_stale_running_snapshot_reconciled", issueNumber: issue.number, state: latest.state }) + "\n");
           }
           state = latest;
