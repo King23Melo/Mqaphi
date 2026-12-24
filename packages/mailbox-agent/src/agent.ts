@@ -364,6 +364,9 @@ function refreshMailboxDiagnosticsSnapshot(record: DurableAssignment): void {
 }
 
 function queueDashboardSnapshot(): void {
+  // A worker event must not republish cached assignment state while the latest
+  // authoritative poll has declared durable reconstruction incomplete.
+  if (mailboxDiagnosticsSnapshot?.available !== true) return;
   const records = [...stateCache.values()].filter(record => assignmentIssueCache.has(record.issueNumber));
   const issues = [...assignmentIssueCache.values()];
   dashboardSnapshotQueue = dashboardSnapshotQueue
@@ -1612,6 +1615,7 @@ async function publishDashboardSnapshot(records: readonly DurableAssignment[], i
   } catch { /* A non-Git workspace still receives assignment status. */ }
   process.stdout.write(JSON.stringify({
     type: "dashboard_snapshot",
+    availability: "available",
     recordedAt: new Date().toISOString(),
     workspaceRoot: workspaceRoot ?? null,
     gitBranch: gitBranch ?? null,
@@ -1640,10 +1644,13 @@ async function poll() {
   assignmentIssueCache.clear();
   for (const issue of assignmentIssues) assignmentIssueCache.set(issue.number, issue);
   const durableRecords: DurableAssignment[] = [];
+  let reconstructionComplete = true;
   for (const issue of assignmentIssues) {
+    let assignmentEnvelopeEstablished = false;
     try {
       const parsed = parseTask(issue.body);
       if (parsed.operation !== "assignment.execute") continue;
+      assignmentEnvelopeEstablished = true;
       let state = await ensureAssignmentState(issue, parsed);
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
@@ -1695,7 +1702,30 @@ async function poll() {
         });
       }
       durableRecords.push(state);
-    } catch (error) { console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`); }
+    } catch (error) {
+      if (assignmentEnvelopeEstablished) reconstructionComplete = false;
+      console.error(`Could not reconstruct assignment #${issue.number}: ${error instanceof Error ? error.message : "invalid"}`);
+    }
+  }
+  if (!reconstructionComplete) {
+    const recordedAt = new Date().toISOString();
+    const unavailableReason = "incomplete-durable-state-reconstruction";
+    // Unknown occupancy is not free capacity. Suppress old counts and assignment
+    // rows and publish an explicit unavailable projection to the VS Code consumer.
+    mailboxDiagnosticsSnapshot = {
+      available: false, unavailableReason, capturedAt: recordedAt, repository: repo,
+      mailboxIssueCount: issues.length, totalAssignments: null, stateCounts: null,
+      maxSlots: null, occupiedSlots: null, availableSlots: null, assignments: []
+    };
+    process.stdout.write(JSON.stringify({
+      type: "dashboard_snapshot", availability: "unavailable", unavailableReason,
+      recordedAt, workspaceRoot: null, gitBranch: null, workspaceFilesChanged: [],
+      maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
+    }) + "\\n");
+    process.stdout.write(JSON.stringify({
+      type: "assignment_admission_blocked", reason: unavailableReason
+    }) + "\\n");
+    return;
   }
   validateAssignmentCollection(durableRecords);
   let currentRecords = await applyLeadEngineerCommands(assignmentIssues, durableRecords);
