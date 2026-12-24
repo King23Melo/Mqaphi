@@ -2764,6 +2764,38 @@ test("dashboard fails closed when durable assignment reconstruction is unreadabl
   }
 });
 
+test("malformed task envelope is not misclassified as incomplete durable reconstruction", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-malformed-envelope-"));
+  const malformed = makeIssue(1197, "<!-- the-bridge-task:v1 -->\\n{not-valid-json");
+  const harness = new AgentHarness([malformed]);
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string }]; }
+      catch { return []; }
+    });
+    await waitFor(
+      () => snapshots().some(snapshot => snapshot.availability === "available"),
+      "available dashboard despite an unestablished malformed task envelope",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(snapshots().some(snapshot =>
+      snapshot.unavailableReason === "incomplete-durable-state-reconstruction"), false,
+      "malformed task JSON must not be classified as an established assignment with missing durable state");
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-started:")), false);
+    assert.equal(commentBodies(harness, 1197).some(body => body.includes("<!-- bridge-result:")), false);
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("dashboard becomes unavailable on mailbox poll failure and recovers with a fresh snapshot", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-dashboard-poll-failure-"));
   const harness = new AgentHarness([]);
