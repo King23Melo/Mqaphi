@@ -31,7 +31,7 @@ function workspaceRoot(): string | undefined {
 function config() {
   const c = vscode.workspace.getConfiguration("theBridge");
   return {
-    mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/chatgpt-vscode-bridge"),
+    mailboxRepo: c.get<string>("mailboxRepo", "King23Melo/Mqaphi"),
     mailboxActor: c.get<string>("mailboxActor", "King23Melo"),
     pollInterval: c.get<number>("pollIntervalSeconds", 30),
     allowedGitRemote: c.get<string>("allowedGitRemote", ""),
