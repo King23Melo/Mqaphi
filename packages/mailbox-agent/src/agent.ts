@@ -66,7 +66,7 @@ const API = (() => {
   }
   return endpoint.origin;
 })();
-const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/chatgpt-vscode-bridge";
+const repo = process.env.BRIDGE_MAILBOX_REPO || "King23Melo/Mqaphi";
 const allowedActor = (process.env.BRIDGE_MAILBOX_ACTOR || "King23Melo").toLowerCase();
 const workspace = process.env.BRIDGE_WORKSPACE_ROOT;
 let activeWorkspaceRoot: string | undefined = workspace;
