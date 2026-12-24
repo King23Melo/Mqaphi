@@ -2714,7 +2714,7 @@ test("dashboard becomes unavailable on mailbox poll failure and recovers with a 
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     const snapshots = () => stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
-      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string }]; }
+      try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string; recordedAt?: string; maxSlots?: number | null; occupiedSlots?: number | null; pendingApprovals?: number | null; assignments?: unknown[] }]; }
       catch { return []; }
     });
     await waitFor(() => snapshots().some(snapshot => snapshot.availability === "available"), "initial available dashboard snapshot", 10_000, () => harness.diagnostics(child!));
@@ -2759,15 +2759,29 @@ async function assertDashboardUnavailableThenRecovers(boundary: "validateAssignm
       catch { return []; }
     });
     await waitFor(
+      () => stdout.split(/\r?\n/).some(line => line.includes('"type":"test_poll_failure_injected"') && line.includes(`"boundary":"${boundary}"`)),
+      `${boundary} one-shot failure hook is consumed`, 10_000, () => harness.diagnostics(child!)
+    );
+    await waitFor(
       () => snapshots().some(snapshot => snapshot.availability === "unavailable" && snapshot.unavailableReason === "mailbox-poll-failed"),
       `${boundary} failure publishes unavailable dashboard snapshot`, 12_000, () => harness.diagnostics(child!)
     );
-    const unavailableAt = snapshots().filter(snapshot => snapshot.availability === "unavailable").at(-1)?.recordedAt;
+    const unavailable = snapshots().filter(snapshot => snapshot.availability === "unavailable").at(-1)!;
+    assert.equal(unavailable.maxSlots, null);
+    assert.equal(unavailable.occupiedSlots, null);
+    assert.equal(unavailable.pendingApprovals, null);
+    assert.deepEqual(unavailable.assignments, []);
+    const unavailableAt = unavailable.recordedAt;
     await waitFor(
-      () => snapshots().some(snapshot => snapshot.availability === "available" && snapshot.recordedAt !== unavailableAt),
+      () => snapshots().some(snapshot => snapshot.availability === "available" && snapshot.recordedAt > unavailableAt),
       `${boundary} failure recovers only after a fresh authoritative poll`, 12_000, () => harness.diagnostics(child!)
     );
-    assert.equal(snapshots().at(-1)?.availability, "available");
+    const recovered = snapshots().at(-1)!;
+    assert.equal(recovered.availability, "available");
+    assert.ok(typeof recovered.maxSlots === "number" && recovered.maxSlots > 0);
+    assert.ok(typeof recovered.occupiedSlots === "number" && recovered.occupiedSlots >= 0);
+    assert.ok(typeof recovered.pendingApprovals === "number" && recovered.pendingApprovals >= 0);
+    assert.equal(stdout.split(/\r?\n/).filter(line => line.includes('"type":"test_poll_failure_injected"') && line.includes(`"boundary":"${boundary}"`)).length, 1);
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
