@@ -1620,9 +1620,15 @@ async function poll() {
   const durableRecords: DurableAssignment[] = [];
   let reconstructionComplete = true;
   for (const issue of assignmentIssues) {
+    // Invalid task envelopes have no trusted assignment identity or durable
+    // slot record to reconstruct. Leave them for processIssue() to reject and
+    // report; only failures after a valid assignment envelope is established
+    // make durable occupancy reconstruction incomplete.
+    let parsed: ReturnType<typeof parseTask>;
+    try { parsed = parseTask(issue.body); }
+    catch { continue; }
+    if (parsed.operation !== "assignment.execute") continue;
     try {
-      const parsed = parseTask(issue.body);
-      if (parsed.operation !== "assignment.execute") continue;
       let state = await ensureAssignmentState(issue, parsed);
       // Test-only scheduling barrier: exercise the stale-snapshot window between
       // reading a running record and deciding whether it is an orphan.
