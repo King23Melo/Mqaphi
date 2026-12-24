@@ -297,7 +297,7 @@ async function stopAgent(child: ChildProcess): Promise<void> {
   });
 }
 
-test("fresh agent blocks queued admission when a running assignment durable state is unreadable, then resumes after recovery", async () => {
+test("fresh agent blocks queued admission on unreadable durable state and retains orphaned running capacity after recovery", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-restart-incomplete-reconstruction-"));
   const runningArgs = {
     assignmentId: "restart-running-assignment",
@@ -354,10 +354,21 @@ test("fresh agent blocks queued admission when a running assignment durable stat
     assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")), false);
     harness.clearCommentReadFailures(1291);
     await waitFor(
-      () => commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
-      "queued assignment admission after authoritative reconstruction recovers",
+      () => commentBodies(harness, 1291).some(body =>
+        body.includes("failed-awaiting-resolution") && body.includes('"slotHeld":true')),
+      "orphaned running assignment transitions to failed-awaiting-resolution while retaining its slot",
       12_000,
       () => harness.diagnostics(child!)
+    );
+    assert.equal(
+      commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
+      false,
+      "successful reconstruction must not release an orphaned running assignment's slot"
+    );
+    assert.equal(
+      commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")),
+      false,
+      "queued assignment must remain unstarted while the orphaned assignment retains capacity"
     );
   } finally {
     if (child) await stopAgent(child);
