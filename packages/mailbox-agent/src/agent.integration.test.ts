@@ -387,7 +387,7 @@ test("fresh agent blocks queued admission on unreadable durable state and retain
       .map(body => JSON.parse(body.slice(body.indexOf("<!-- bridge-assignment-state:v1 -->") + "<!-- bridge-assignment-state:v1 -->".length).trim()))
       .at(-1);
     assert.equal(finalRunningState?.state, "cancelled");
-    assert.equal(finalRunningState?.slotHeld, undefined);
+    assert.equal(finalRunningState?.slotHeld, false, "explicit cancellation must persist released slot state");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
