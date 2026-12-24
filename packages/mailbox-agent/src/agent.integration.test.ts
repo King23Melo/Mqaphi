@@ -289,6 +289,72 @@ async function stopAgent(child: ChildProcess): Promise<void> {
   });
 }
 
+test("fresh agent blocks queued admission when a running assignment durable state is unreadable, then resumes after recovery", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-restart-incomplete-reconstruction-"));
+  const runningArgs = {
+    assignmentId: "restart-running-assignment",
+    objective: "Represent an assignment whose durable state must retain capacity across restart.",
+    guidelines: ["Do not execute new work from this seeded running record."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "running-step", instruction: "Previously started step.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const queuedArgs = {
+    assignmentId: "restart-queued-assignment",
+    objective: "Must not start while the prior running assignment state is unreadable.",
+    guidelines: ["Read-only workspace listing."],
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    dependsOn: [],
+    steps: [{ id: "queued-step", instruction: "List workspace root.", operation: "workspace.list", args: { directory: "." } }]
+  };
+  const runningIssue = makeIssue(1291, taskBody("restart-running-task", "assignment.execute", runningArgs));
+  const queuedIssue = makeIssue(1292, taskBody("restart-queued-task", "assignment.execute", queuedArgs));
+  const base = makeDurableAssignment({
+    assignmentId: runningArgs.assignmentId,
+    issueNumber: 1291,
+    taskId: "restart-running-task",
+    dependsOn: [],
+    planSha256: assignmentPlanFingerprint({ taskId: "restart-running-task", operation: "assignment.execute", args: runningArgs }),
+    declaredStepIds: runningArgs.steps.map(step => step.id)
+  });
+  const running = persistedState(dispatchAssignment(base), "running", { slotHeld: true });
+  const marker = "<!-- bridge-assignment-state:v1 -->";
+  const seeded = new Map<number, MockComment[]>([[1291, [{
+    id: 1,
+    user: { login: "King23Melo" },
+    body: marker + "\\n" + JSON.stringify(running)
+  }]]]);
+  const harness = new AgentHarness([runningIssue, queuedIssue], seeded);
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    // Simulate the first post-restart durable-state read failing. The following
+    // poll must reconstruct the same record successfully before admission.
+    harness.failNextCommentReads(1291, 1);
+    child = harness.spawnAgent(workspace, undefined, 1, 1);
+    await waitFor(
+      () => harness.diagnostics(child!).includes("assignment_admission_blocked"),
+      "admission block after incomplete durable reconstruction",
+      8_000,
+      () => harness.diagnostics(child!)
+    );
+    assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")), false);
+    assert.equal(commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-step-result:restart-queued-task:queued-step -->")), false);
+    await waitFor(
+      () => commentBodies(harness, 1292).some(body => body.includes("<!-- bridge-assignment-report:restart-queued-task -->")),
+      "queued assignment admission after authoritative reconstruction recovers",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+  } finally {
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("actual mailbox-agent process polls a local API and completes a read-only task", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "bridge-agent-integration-"));
   const issue = makeIssue(701, taskBody("integration-list", "workspace.list", { directory: "." }));
