@@ -2774,7 +2774,7 @@ test("malformed task envelope is not misclassified as incomplete durable reconst
     await harness.start();
     child = harness.spawnAgent(workspace);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
-    const snapshots = () => stdout.split(/\\r?\\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
+    const snapshots = () => stdout.split(/\r?\n/).filter(line => line.includes('"type":"dashboard_snapshot"')).flatMap(line => {
       try { return [JSON.parse(line) as { availability?: string; unavailableReason?: string }]; }
       catch { return []; }
     });
