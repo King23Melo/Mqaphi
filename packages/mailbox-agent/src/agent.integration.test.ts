@@ -1666,7 +1666,7 @@ test("mailbox scheduler holds exactly three concurrent assignment slots and leav
   let stdout = "";
   try {
     await harness.start();
-    child = harness.spawnAgent(workspace, undefined, 4, 3);
+    child = harness.spawnAgent(workspace, undefined, 3, 3);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     const readState = (number: number): Record<string, unknown> | undefined => {
       const marker = "<!-- bridge-assignment-state:v1 -->";
