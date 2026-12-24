@@ -1981,7 +1981,28 @@ async function main() {
   console.error(`Mqaphi mailbox agent started for ${repo}; workspace=${path.basename(workspace!)}; poll interval=${pollMs}ms.`);
   while (!stopping) {
     try { await poll(); }
-    catch (error) { console.error(error instanceof Error ? error.message : "Mailbox poll error."); }
+    catch (error) {
+      const recordedAt = new Date().toISOString();
+      const unavailableReason = "mailbox-poll-failed";
+      mailboxPollReconstructionInProgress = false;
+      const generation = ++dashboardSnapshotGeneration;
+      mailboxDiagnosticsSnapshot = {
+        available: false, unavailableReason, capturedAt: recordedAt, repository: repo,
+        totalAssignments: null, stateCounts: null, maxSlots: null,
+        occupiedSlots: null, availableSlots: null, assignments: []
+      };
+      dashboardSnapshotQueue = dashboardSnapshotQueue.then(() => {
+        if (generation !== dashboardSnapshotGeneration) return;
+        process.stdout.write(JSON.stringify({
+          type: "dashboard_snapshot", availability: "unavailable", unavailableReason,
+          recordedAt, workspaceRoot: null, gitBranch: null, workspaceFilesChanged: [],
+          maxSlots: null, occupiedSlots: null, pendingApprovals: null, assignments: []
+        }) + "\\n");
+      }).catch(publishError => console.error(
+        `Could not publish unavailable dashboard snapshot: ${publishError instanceof Error ? publishError.message : "unknown"}`
+      ));
+      console.error(error instanceof Error ? error.message : "Mailbox poll error.");
+    }
     if (!stopping) await waitForNextPoll();
   }
 }
