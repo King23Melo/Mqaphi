@@ -204,7 +204,7 @@ function injectTestPollFailure(issues: readonly any[], boundary: "validateAssign
     const key = `${issue.number}:${boundary}`;
     if (consumedPollFailureHooks.has(key)) continue;
     consumedPollFailureHooks.add(key);
-    process.stdout.write(JSON.stringify({ type: "test_poll_failure_injected", issueNumber: issue.number, boundary }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "test_poll_failure_injected", issueNumber: issue.number, boundary }) + String.fromCharCode(10));
     throw new Error(`Test-only injected poll failure at ${boundary}.`);
   }
 }
