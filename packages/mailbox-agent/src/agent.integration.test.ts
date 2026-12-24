@@ -238,9 +238,15 @@ class AgentHarness {
       const markerIndex = issue.body.indexOf(marker);
       if (markerIndex < 0) continue;
       try {
-        const envelope = JSON.parse(issue.body.slice(markerIndex + marker.length).trim()) as {
+        let envelope: {
           schemaVersion: number; taskId: string; operation: string; args: Record<string, unknown>;
         };
+        try {
+          envelope = JSON.parse(issue.body.slice(markerIndex + marker.length).trim()) as typeof envelope;
+        } catch {
+          // Malformed-envelope poll fixtures must reach the agent parser unchanged.
+          continue;
+        }
         if (envelope.operation !== "assignment.execute") continue;
         envelope.args.expectedWorkspaceRoot ??= workspace;
         envelope.args.assignmentRevision ??= 1;
