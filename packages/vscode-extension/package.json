@@ -46,7 +46,7 @@
       "properties": {
         "theBridge.mailboxRepo": {
           "type": "string",
-          "default": "King23Melo/chatgpt-vscode-bridge",
+          "default": "King23Melo/Mqaphi",
           "description": "Private GitHub repository used as the Mqaphi task mailbox."
         },
         "theBridge.mailboxActor": {
