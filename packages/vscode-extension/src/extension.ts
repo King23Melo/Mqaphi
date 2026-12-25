@@ -48,7 +48,7 @@ async function validateToken(token: string, repo: string): Promise<string> {
   if (!userResponse.ok) throw new Error("GitHub authentication failed. Check the token or VS Code sign-in.");
   const user = await userResponse.json() as { login?: string };
   const repoResponse = await fetch("https://api.github.com/repos/" + repo, { headers, signal: AbortSignal.timeout(15000) });
-  if (!repoResponse.ok) throw new Error("The connected GitHub account cannot access the private Mqaphi mailbox repository.");
+  if (!repoResponse.ok) throw new Error("The connected GitHub account cannot access the configured Mqaphi mailbox repository.");
   const issuesResponse = await fetch("https://api.github.com/repos/" + repo + "/issues?state=open&per_page=1", { headers, signal: AbortSignal.timeout(15000) });
   if (!issuesResponse.ok) throw new Error("The GitHub token cannot read mailbox issues. Grant Issues read/write access to this repository.");
   return user.login ?? "unknown";

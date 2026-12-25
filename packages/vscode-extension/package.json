@@ -47,7 +47,7 @@
         "theBridge.mailboxRepo": {
           "type": "string",
           "default": "King23Melo/Mqaphi",
-          "description": "Private GitHub repository used as the Mqaphi task mailbox."
+          "description": "GitHub repository used as the Mqaphi task mailbox."
         },
         "theBridge.mailboxActor": {
           "type": "string",
