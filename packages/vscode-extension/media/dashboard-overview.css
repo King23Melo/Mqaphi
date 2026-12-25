@@ -1,0 +1,49 @@
+:root {
+  color-scheme: dark;
+  font-family: var(--vscode-font-family);
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 18px; font-size: var(--vscode-font-size); }
+.topbar { display:flex; align-items:center; gap:12px; padding:8px 0 18px; border-bottom:1px solid var(--vscode-panel-border); }
+.brand-mark { display:grid; place-items:center; width:42px; height:42px; border-radius:12px; background:var(--vscode-button-background); color:var(--vscode-button-foreground); font-size:27px; font-weight:800; }
+.brand-copy { flex:1; }
+h1,h2,h3,h4,p { margin-top:0; }
+h1 { font-size:1.35rem; margin-bottom:2px; }
+.brand-copy p,.muted,.timestamp,.footer-note { color:var(--vscode-descriptionForeground); margin-bottom:0; }
+.snapshot-status { border:1px solid var(--vscode-panel-border); border-radius:18px; padding:6px 10px; font-size:.85rem; }
+.intro { padding:18px 0 12px; }
+.intro h2 { margin-bottom:5px; }
+.timestamp { margin-top:10px; font-size:.85rem; }
+.summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:10px; }
+.summary-card,.assignment-card,.workflow-column,.context-grid,.notice { border:1px solid var(--vscode-panel-border); border-radius:10px; background:var(--vscode-sideBar-background); }
+.summary-card { padding:12px; display:flex; flex-direction:column; gap:8px; }
+.card-label { color:var(--vscode-descriptionForeground); font-size:.88rem; }
+.card-value { font-size:1.55rem; }
+.context-section,.workflow-section,.blockers-section,.summary-section { margin-top:20px; }
+.context-grid { display:grid; grid-template-columns:minmax(110px, 1fr) 2fr; gap:9px 16px; padding:14px; margin:0; }
+.context-grid dt { color:var(--vscode-descriptionForeground); }
+.context-grid dd { margin:0; overflow-wrap:anywhere; }
+.workflow-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; align-items:start; }
+.workflow-column { padding:10px; min-width:0; }
+.workflow-column h3 { font-size:1rem; padding-bottom:9px; border-bottom:1px solid var(--vscode-panel-border); }
+.assignment-card { padding:10px; margin:9px 0; background:var(--vscode-editor-background); }
+.assignment-card h4 { overflow-wrap:anywhere; margin-bottom:6px; }
+.assignment-meta,.assignment-detail,.empty-state { font-size:.86rem; color:var(--vscode-descriptionForeground); margin:5px 0; overflow-wrap:anywhere; }
+.warning { color:var(--vscode-editorWarning-foreground); font-size:.86rem; overflow-wrap:anywhere; }
+.notice { padding:16px; border-left:3px solid var(--vscode-editorWarning-foreground); }
+.blocker-list { padding-left:22px; }
+.blocker-list li { margin:7px 0; overflow-wrap:anywhere; }
+.footer-note { border-top:1px solid var(--vscode-panel-border); padding-top:14px; margin-top:20px; font-size:.82rem; }
+:focus-visible { outline:2px solid var(--vscode-focusBorder); outline-offset:3px; }
+@media (max-width:520px) {
+  body { padding:12px; }
+  .topbar { align-items:flex-start; flex-wrap:wrap; }
+  .snapshot-status { margin-left:54px; }
+  .context-grid { grid-template-columns:1fr; gap:4px; }
+  .context-grid dd { margin-bottom:8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior:auto !important; animation:none !important; transition:none !important; }
+}
