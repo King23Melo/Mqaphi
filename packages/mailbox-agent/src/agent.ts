@@ -806,9 +806,20 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
         ? {
             ...mailboxDiagnosticsSnapshot,
             ageMs: mailboxAgeMs,
-            freshness: mailboxAgeMs === null ? "unknown" : mailboxAgeMs <= mailboxSnapshotMaxAgeMs ? "fresh" : "stale"
+            reconstructionInProgress: mailboxPollReconstructionInProgress,
+            capacityAuthoritative: !mailboxPollReconstructionInProgress &&
+              mailboxDiagnosticsSnapshot.available === true &&
+              mailboxAgeMs !== null && mailboxAgeMs <= mailboxSnapshotMaxAgeMs,
+            freshness: mailboxPollReconstructionInProgress
+              ? "reconstructing"
+              : mailboxAgeMs === null ? "unknown" : mailboxAgeMs <= mailboxSnapshotMaxAgeMs ? "fresh" : "stale"
           }
-        : { available: false, reason: "Mailbox lifecycle snapshot has not been collected yet." };
+        : {
+            available: false,
+            reconstructionInProgress: mailboxPollReconstructionInProgress,
+            capacityAuthoritative: false,
+            reason: "Mailbox lifecycle snapshot has not been collected yet."
+          };
       return {
         schemaVersion: 1,
         workspacePath,
