@@ -49,6 +49,7 @@ class AgentHarness {
   private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
   private failedIssueListReads = 0;
+  private issueListReadBarrier?: { wait: Promise<void>; release: () => void; reached: boolean };
   private readonly failedLabelWrites = new Map<number, number>();
   private readonly pauseRules = new Map<number, { marker: string; wait: Promise<void>; release: () => void }>();
   private readonly reachedPauses = new Set<number>();
@@ -91,6 +92,21 @@ class AgentHarness {
   }
 
   failNextIssueListReads(count = 1): void { this.failedIssueListReads = count; }
+
+  holdNextIssueListRead(): () => void {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const barrier = { wait, release, reached: false };
+    this.issueListReadBarrier = barrier;
+    return () => {
+      if (this.issueListReadBarrier === barrier) this.issueListReadBarrier = undefined;
+      release();
+    };
+  }
+
+  get isIssueListReadPaused(): boolean {
+    return this.issueListReadBarrier?.reached === true;
+  }
 
   failNextCommentReads(issueNumber: number, count = 1): void {
     this.failedCommentReads.set(issueNumber, count);
@@ -143,6 +159,12 @@ class AgentHarness {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
+      const barrier = this.issueListReadBarrier;
+      if (barrier) {
+        barrier.reached = true;
+        await barrier.wait;
+        if (this.issueListReadBarrier === barrier) this.issueListReadBarrier = undefined;
+      }
       if (this.failedIssueListReads > 0) {
         this.failedIssueListReads--;
         json(response, 503, { message: "simulated transient mailbox issue-list failure" });
@@ -230,7 +252,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2, allowWorkspaceMutationsInTests = true, entrypoint = agentEntry): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2, allowWorkspaceMutationsInTests = true, entrypoint = agentEntry, pollIntervalMs = 40): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -276,7 +298,7 @@ class AgentHarness {
         BRIDGE_MAILBOX_REPO: repo,
         BRIDGE_MAILBOX_ACTOR: "King23Melo",
         BRIDGE_WORKSPACE_ROOT: workspace,
-        BRIDGE_POLL_INTERVAL_MS: "40",
+        BRIDGE_POLL_INTERVAL_MS: String(pollIntervalMs),
         BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
         BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(maxConcurrentAssignments),
         ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
@@ -2915,4 +2937,241 @@ test("dashboard fails closed and recovers after validateAssignmentCollection thr
 
 test("dashboard fails closed and recovers after applyLeadEngineerCommands throws", async () => {
   await assertDashboardUnavailableThenRecovers("applyLeadEngineerCommands", 1211);
+});
+
+
+test("mailbox diagnostics retain the completed snapshot while an explicit issue-list barrier holds reconstruction", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-poll-barrier-"));
+  const args = {
+    assignmentId: "diagnostics-barrier-assignment",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Observe diagnostics before and during a subsequent authoritative mailbox reconstruction.",
+    guidelines: ["Use only the supplied read-only workspace operations."],
+    steps: [
+      {
+        id: "inspect",
+        instruction: "List the assigned workspace root.",
+        operation: "workspace.list",
+        args: { directory: "." }
+      },
+      {
+        id: "diag-baseline",
+        instruction: "Capture the last completed mailbox diagnostics snapshot while the next poll is held.",
+        operation: "workspace.diagnostics",
+        args: {}
+      },
+      {
+        id: "diag-poll",
+        instruction: "Inspect mailbox diagnostics again while the same poll remains held.",
+        operation: "workspace.diagnostics",
+        args: {}
+      }
+    ]
+  };
+  const assignmentIssue = makeIssue(1297, taskBody("diagnostics-barrier-task", "assignment.execute", args));
+  const harness = new AgentHarness([assignmentIssue]);
+  const releaseFirstStep = harness.pauseComment(1297, "bridge-step-started:diagnostics-barrier-task:inspect");
+  let releaseIssueList: (() => void) | undefined;
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => harness.isPauseReachedFor(1297),
+      "barrier assignment to pause before its diagnostics steps",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    releaseIssueList = harness.holdNextIssueListRead();
+    releaseFirstStep();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "subsequent mailbox poll to stop at the issue-list response barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    await waitFor(
+      () => commentBodies(harness, 1297).some(body => body.includes("<!-- bridge-result:diagnostics-barrier-task -->")),
+      "assignment diagnostics results while issue-list reconstruction is held",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1297).find(body =>
+      body.includes("<!-- bridge-result:diagnostics-barrier-task -->")
+    ) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const baselineStep = result.result.completed.find((step: any) => step.id === "diag-baseline");
+    const diagnosticsStep = result.result.completed.find((step: any) => step.id === "diag-poll");
+    assert.ok(baselineStep, "assignment must capture its baseline diagnostics after the barrier is held");
+    assert.ok(diagnosticsStep, "assignment must complete the in-flight diagnostics read while the poll is held");
+    const baselineMailbox = baselineStep.result.mailbox;
+    const mailbox = diagnosticsStep.result.mailbox;
+    assert.equal(baselineMailbox.available, true);
+    const baselineCapturedAt = baselineMailbox.capturedAt;
+    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
+    assert.equal(mailbox.reconstructionInProgress, true);
+    assert.equal(mailbox.freshness, "reconstructing");
+    assert.equal(mailbox.capacityAuthoritative, false);
+    assert.equal(mailbox.available, true, "the previous completed snapshot remains visible for audit");
+    assert.equal(mailbox.capturedAt, baselineCapturedAt, "the exact previous completed snapshot timestamp must be retained");
+
+    releaseIssueList();
+    releaseIssueList = undefined;
+
+    const recoveryIssue = makeIssue(1298, taskBody("diagnostics-recovery-task", "workspace.diagnostics", {}));
+    harness.issues.push(recoveryIssue);
+    await waitFor(
+      () => commentBodies(harness, 1298).some(body => body.includes("<!-- bridge-result:diagnostics-recovery-task -->")),
+      "a fresh diagnostics read after the held reconstruction completes",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const recoveryBody = commentBodies(harness, 1298).find(body =>
+      body.includes("<!-- bridge-result:diagnostics-recovery-task -->")
+    ) ?? "";
+    const recovery = JSON.parse(recoveryBody.slice(recoveryBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(recovery.ok, true);
+    const recoveredMailbox = recovery.result.mailbox;
+    assert.equal(recoveredMailbox.reconstructionInProgress, false);
+    assert.equal(recoveredMailbox.freshness, "fresh");
+    assert.equal(recoveredMailbox.capacityAuthoritative, true);
+    assert.equal(recoveredMailbox.available, true);
+    assert.ok(Date.parse(recoveredMailbox.capturedAt) > Date.parse(baselineCapturedAt),
+      "successful post-release reconstruction must publish a newer completed snapshot");
+  } finally {
+    releaseIssueList?.();
+    releaseFirstStep();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+
+test("workspace diagnostics report settled poll failure, in-flight recovery, and fresh recovery", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-poll-failure-"));
+  const settledIssue = makeIssue(1299, taskBody("diagnostics-settled-task", "workspace.diagnostics", {}));
+  const recoveringIssue = makeIssue(1301, taskBody("diagnostics-recovering-task", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([settledIssue, recoveringIssue]);
+  const releaseSettledDiagnostics = harness.pauseComment(1299, "bridge-started:diagnostics-settled-task");
+  const releaseRecoveringDiagnostics = harness.pauseComment(1301, "bridge-started:diagnostics-recovering-task");
+  let releaseFailedPoll: (() => void) | undefined;
+  let releaseRecoveryPoll: (() => void) | undefined;
+  let child: ChildProcess | undefined;
+  let stdout = "";
+  try {
+    await harness.start();
+    // The longer interval leaves an observable settled-failure window. Tests
+    // synchronize on the unavailable publication event rather than sleeping.
+    child = harness.spawnAgent(workspace, undefined, 2, 2, true, agentEntry, 1_000);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
+    await waitFor(
+      () => harness.isPauseReachedFor(1299) && harness.isPauseReachedFor(1301),
+      "both diagnostics tasks to pause before their reads",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    harness.failNextIssueListReads(1);
+    releaseFailedPoll = harness.holdNextIssueListRead();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "issue-list request for the injected failed poll to reach its barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseFailedPoll();
+    releaseFailedPoll = undefined;
+
+    await waitFor(
+      () => stdout.split(/\r?\n/).some(line =>
+        line.includes('"type":"dashboard_snapshot"') &&
+        line.includes('"availability":"unavailable"') &&
+        line.includes('"unavailableReason":"mailbox-poll-failed"')
+      ),
+      "settled failed-poll unavailable publication",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    releaseSettledDiagnostics();
+    await waitFor(
+      () => commentBodies(harness, 1299).some(body => body.includes("<!-- bridge-result:diagnostics-settled-task -->")),
+      "workspace.diagnostics result for the settled failed-poll state",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const settledBody = commentBodies(harness, 1299).find(body => body.includes("<!-- bridge-result:diagnostics-settled-task -->")) ?? "";
+    const settledResult = JSON.parse(settledBody.slice(settledBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(settledResult.ok, true);
+    const settledMailbox = settledResult.result.mailbox;
+    assert.equal(settledMailbox.available, false);
+    assert.equal(settledMailbox.unavailableReason, "mailbox-poll-failed");
+    assert.equal(settledMailbox.reconstructionInProgress, false);
+    assert.equal(settledMailbox.freshness, "unknown", "unavailable mailbox data is not usable freshness");
+    assert.equal(settledMailbox.capacityAuthoritative, false);
+    assert.equal(settledMailbox.maxSlots, null);
+    assert.equal(settledMailbox.occupiedSlots, null);
+    assert.deepEqual(settledMailbox.assignments, []);
+
+    releaseRecoveryPoll = harness.holdNextIssueListRead();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "subsequent recovery poll to reach its barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseRecoveringDiagnostics();
+    await waitFor(
+      () => commentBodies(harness, 1301).some(body => body.includes("<!-- bridge-result:diagnostics-recovering-task -->")),
+      "workspace.diagnostics result during in-flight recovery",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const recoveringBody = commentBodies(harness, 1301).find(body => body.includes("<!-- bridge-result:diagnostics-recovering-task -->")) ?? "";
+    const recoveringResult = JSON.parse(recoveringBody.slice(recoveringBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(recoveringResult.ok, true);
+    const recoveringMailbox = recoveringResult.result.mailbox;
+    assert.equal(recoveringMailbox.available, false);
+    assert.equal(recoveringMailbox.unavailableReason, "mailbox-poll-failed");
+    assert.equal(recoveringMailbox.reconstructionInProgress, true);
+    assert.equal(recoveringMailbox.freshness, "reconstructing");
+    assert.equal(recoveringMailbox.capacityAuthoritative, false);
+    assert.equal(recoveringMailbox.maxSlots, null);
+    assert.equal(recoveringMailbox.occupiedSlots, null);
+    assert.deepEqual(recoveringMailbox.assignments, []);
+
+    releaseRecoveryPoll();
+    releaseRecoveryPoll = undefined;
+    const recoveryIssue = makeIssue(1300, taskBody("diagnostics-failure-recovery-task", "workspace.diagnostics", {}));
+    harness.issues.push(recoveryIssue);
+    await waitFor(
+      () => commentBodies(harness, 1300).some(body => body.includes("<!-- bridge-result:diagnostics-failure-recovery-task -->")),
+      "workspace.diagnostics result after a successful authoritative recovery poll",
+      12_000,
+      () => harness.diagnostics(child!)
+    );
+    const recoveryBody = commentBodies(harness, 1300).find(body => body.includes("<!-- bridge-result:diagnostics-failure-recovery-task -->")) ?? "";
+    const recoveryResult = JSON.parse(recoveryBody.slice(recoveryBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(recoveryResult.ok, true);
+    const recoveredMailbox = recoveryResult.result.mailbox;
+    assert.equal(recoveredMailbox.available, true);
+    assert.equal(recoveredMailbox.unavailableReason, undefined);
+    assert.equal(recoveredMailbox.reconstructionInProgress, false);
+    assert.equal(recoveredMailbox.freshness, "fresh");
+    assert.equal(recoveredMailbox.capacityAuthoritative, true);
+    assert.ok(typeof recoveredMailbox.maxSlots === "number" && recoveredMailbox.maxSlots > 0);
+  } finally {
+    releaseFailedPoll?.();
+    releaseRecoveryPoll?.();
+    releaseSettledDiagnostics();
+    releaseRecoveringDiagnostics();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
