@@ -816,7 +816,9 @@ async function execute(issueNumber: number, task: ReturnType<typeof parseTask>, 
               mailboxAgeMs !== null && mailboxAgeMs <= mailboxSnapshotMaxAgeMs,
             freshness: mailboxPollReconstructionInProgress
               ? "reconstructing"
-              : mailboxAgeMs === null ? "unknown" : mailboxAgeMs <= mailboxSnapshotMaxAgeMs ? "fresh" : "stale"
+              : mailboxDiagnosticsSnapshot.available !== true || mailboxAgeMs === null
+                ? "unknown"
+                : mailboxAgeMs <= mailboxSnapshotMaxAgeMs ? "fresh" : "stale"
           }
         : {
             available: false,
