@@ -1550,6 +1550,12 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     guidelines: ["Perform only the supplied read-only workspace listing."],
     steps: [
       {
+        id: "diag-before",
+        instruction: "Capture the last completed mailbox diagnostics snapshot before the next poll begins.",
+        operation: "workspace.diagnostics",
+        args: {}
+      },
+      {
         id: "inspect",
         instruction: "List the assigned workspace root.",
         operation: "workspace.list",
@@ -2998,6 +3004,11 @@ test("mailbox diagnostics expose non-authoritative reconstruction through an exp
     ) ?? "";
     const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(result.ok, true);
+    const baselineStep = result.result.completed.find((step: any) => step.id === "diag-before");
+    assert.ok(baselineStep, "assignment must capture a completed snapshot before the held poll");
+    const baselineCapturedAt = baselineStep.result.mailbox.capturedAt;
+    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
+
     const diagnosticsStep = result.result.completed.find((step: any) => step.id === "diag-poll");
     assert.ok(diagnosticsStep, "assignment must complete its diagnostics operation while the next poll is held");
     const mailbox = diagnosticsStep.result.mailbox;
@@ -3005,16 +3016,31 @@ test("mailbox diagnostics expose non-authoritative reconstruction through an exp
     assert.equal(mailbox.freshness, "reconstructing");
     assert.equal(mailbox.capacityAuthoritative, false);
     assert.equal(mailbox.available, true, "the previous completed snapshot remains visible for audit");
-    assert.ok(Number.isFinite(Date.parse(mailbox.capturedAt)), "the previous completed snapshot timestamp must be retained");
+    assert.equal(mailbox.capturedAt, baselineCapturedAt, "the exact previous completed snapshot timestamp must be retained");
 
     releaseIssueList();
     releaseIssueList = undefined;
+
+    const recoveryIssue = makeIssue(1298, taskBody("diagnostics-recovery-task", "workspace.diagnostics", {}));
+    harness.issues.push(recoveryIssue);
     await waitFor(
-      () => harness.requests.filter(request => request.startsWith("GET ") && request.includes("/issues?")).length >= 3,
-      "held issue-list poll to resume and the next poll to begin",
-      10_000,
+      () => commentBodies(harness, 1298).some(body => body.includes("<!-- bridge-result:diagnostics-recovery-task -->")),
+      "a fresh diagnostics read after the held reconstruction completes",
+      12_000,
       () => harness.diagnostics(child!)
     );
+    const recoveryBody = commentBodies(harness, 1298).find(body =>
+      body.includes("<!-- bridge-result:diagnostics-recovery-task -->")
+    ) ?? "";
+    const recovery = JSON.parse(recoveryBody.slice(recoveryBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(recovery.ok, true);
+    const recoveredMailbox = recovery.result.mailbox;
+    assert.equal(recoveredMailbox.reconstructionInProgress, false);
+    assert.equal(recoveredMailbox.freshness, "fresh");
+    assert.equal(recoveredMailbox.capacityAuthoritative, true);
+    assert.equal(recoveredMailbox.available, true);
+    assert.ok(Date.parse(recoveredMailbox.capturedAt) > Date.parse(baselineCapturedAt),
+      "successful post-release reconstruction must publish a newer completed snapshot");
   } finally {
     releaseIssueList?.();
     releaseFirstStep();
