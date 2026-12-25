@@ -59,12 +59,8 @@ export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): Dashb
     };
   }
 
-  const counts: Record<OverviewColumn, number> = {
-    queued: 0, running: 0, blocked: 0, completed: 0, unclassified: 0
-  };
   const assignments = snapshot.assignments.map(item => {
     const column = STATE_COLUMNS[item.state] ?? "unclassified";
-    counts[column] = (counts[column] ?? 0) + 1;
     const blockedDependencies = item.dependsOn.filter(id =>
       snapshot.assignments.find(candidate => candidate.assignmentId === id)?.state !== "lead-engineer-accepted"
     );
