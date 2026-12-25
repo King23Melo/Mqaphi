@@ -971,6 +971,11 @@ test("user-authored assignment scope authorizes routine file creation without a 
       instruction: "Create the file explicitly named in this assignment",
       operation: "workspace.create",
       args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\\n" }
+    }, {
+      id: "inspect-diagnostics-during-reconstruction",
+      instruction: "Inspect mailbox diagnostics while the next poll is reconciling durable state",
+      operation: "workspace.diagnostics",
+      args: {}
     }]
   };
   const issue = makeIssue(707, taskBody("autonomy-task", "assignment.execute", args));
@@ -1013,6 +1018,14 @@ test("user-authored assignment scope authorizes routine file creation without a 
       .map(body => JSON.parse(body.slice(body.indexOf("-->") + 3).trim()));
     assert.equal(states.at(-1).state, "agent-succeeded-awaiting-review", JSON.stringify(states.at(-1)));
     assert.equal(states.at(-1).slotHeld, false);
+    const resultComment = commentBodies(harness, 707).find(body => body.includes("<!-- bridge-result:autonomy-task -->") ?? "");
+    const resultPayload = JSON.parse((resultComment?.split("Mqaphi result:")[1] ?? "{}").trim());
+    const diagnosticsStep = resultPayload.result.completed.find((step: any) => step.id === "inspect-diagnostics-during-reconstruction");
+    assert.ok(diagnosticsStep, "assignment must complete its diagnostics step during the in-flight poll");
+    assert.equal(diagnosticsStep.result.mailbox.reconstructionInProgress, true);
+    assert.equal(diagnosticsStep.result.mailbox.freshness, "reconstructing");
+    assert.equal(diagnosticsStep.result.mailbox.capacityAuthoritative, false,
+      "the previous completed snapshot must not be advertised as current capacity evidence during reconstruction");
   } finally {
     if (child) await stopAgent(child);
     await harness.close();
