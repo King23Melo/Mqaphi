@@ -38,19 +38,14 @@
     return;
   }
 
-  const summary = section("Assignment summary", "summary-section");
-  const cards = node("div", "summary-grid");
-  for (const [key, label] of [["queued","Queued"],["running","Running"],["blocked","Blocked"],["completed","Completed"],["unclassified","Unclassified"]]) {
-    const card = node("article", "summary-card");
-    card.append(node("span", "card-label", label), node("strong", "card-value", model.counts[key]));
-    cards.append(card);
-  }
-  summary.append(cards);
+  const summary = section("Assignment inventory", "summary-section");
+  summary.append(node("p", "notice", model.dataQuality ?? "Aggregate totals are withheld because snapshot completeness is not proven."));
+  summary.append(node("p", "muted", "State cards below show records present in the latest snapshot; they are not guaranteed to be a complete mailbox inventory."));
   root.append(summary);
 
   const context = section("Workspace context", "context-section");
   const details = node("dl", "context-grid");
-  for (const [label, value] of [["Workspace", model.workspace ?? "Not available"],["Branch", model.branch ?? "Not available"],["Execution slots", model.slots ?? "Capacity unavailable"],["Isolation", model.isolation ?? "Not reported"]]) {
+  for (const [label, value] of [["Workspace", model.workspace ?? "Not available"],["Branch", model.branch ?? "Not available"],["Execution slots", "Withheld — inventory completeness unproven"],["Isolation", model.isolation ?? "Not reported"]]) {
     details.append(node("dt", "", label), node("dd", "", value));
   }
   context.append(details);
@@ -60,7 +55,7 @@
   const columns = node("div", "workflow-grid");
   for (const [key, label] of [["queued","Queued"],["running","Running"],["blocked","Blocked"],["completed","Completed"],["unclassified","Unclassified"]]) {
     const column = node("section", "workflow-column");
-    column.append(node("h3", "", label + " (" + model.counts[key] + ")"));
+    column.append(node("h3", "", label));
     for (const item of model.assignments.filter(row => row.column === key)) {
       const card = node("article", "assignment-card");
       card.append(node("h4", "", item.assignmentId), node("p", "assignment-meta", "Issue #" + item.issueNumber + " · " + item.state));
@@ -69,9 +64,10 @@
       if (item.dependencies.length) card.append(node("p", "assignment-detail", "Dependencies: " + item.dependencies.join(", ")));
       if (item.failedStepId) card.append(node("p", "warning", "Failed step: " + item.failedStepId));
       if (item.blocker) card.append(node("p", "warning", "Blocker: " + item.blocker));
+      if (item.classificationNote) card.append(node("p", "warning", item.classificationNote));
       column.append(card);
     }
-    if (!model.assignments.some(row => row.column === key)) column.append(node("p", "empty-state", "No assignments in this state."));
+    if (!model.assignments.some(row => row.column === key)) column.append(node("p", "empty-state", "No reported records in this state."));
     columns.append(column);
   }
   workflow.append(columns);
