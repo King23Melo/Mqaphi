@@ -1556,6 +1556,12 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
         args: { directory: "." }
       },
       {
+        id: "diag-before",
+        instruction: "Capture the last completed mailbox diagnostics snapshot before the next poll begins.",
+        operation: "workspace.diagnostics",
+        args: {}
+      },
+      {
         id: "inspect-again",
         instruction: "Repeat the read-only workspace listing after the first durable checkpoint.",
         operation: "workspace.list",
@@ -2949,12 +2955,6 @@ test("mailbox diagnostics expose non-authoritative reconstruction through an exp
     objective: "Observe diagnostics while a subsequent authoritative mailbox reconstruction is held.",
     guidelines: ["Use only the supplied read-only workspace operations."],
     steps: [
-      {
-        id: "diag-before",
-        instruction: "Capture the last completed mailbox diagnostics snapshot before the next poll begins.",
-        operation: "workspace.diagnostics",
-        args: {}
-      },
       {
         id: "inspect",
         instruction: "List the assigned workspace root.",
