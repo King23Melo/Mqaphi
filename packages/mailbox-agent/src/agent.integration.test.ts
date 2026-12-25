@@ -3067,7 +3067,6 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
     ]
   };
   const harness = new AgentHarness([makeIssue(1299, taskBody("diagnostics-failure-task", "assignment.execute", args))]);
-  const releaseSettledDiagnostics = harness.pauseComment(1299, "bridge-step-started:diagnostics-failure-task:diag-settled");
   const releaseRecoveringDiagnostics = harness.pauseComment(1299, "bridge-step-started:diagnostics-failure-task:diag-recovering");
   let releaseFailedPoll: (() => void) | undefined;
   let releaseRecoveryPoll: (() => void) | undefined;
@@ -3107,11 +3106,9 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
       10_000,
       () => harness.diagnostics(child!)
     );
-    releaseSettledDiagnostics();
-
     await waitFor(
       () => harness.isPauseReachedFor(1299),
-      "assignment to pause at the in-flight recovery diagnostics step",
+      "assignment to pause at the in-flight recovery diagnostics step after completing settled diagnostics",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -3179,7 +3176,6 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
   } finally {
     releaseFailedPoll?.();
     releaseRecoveryPoll?.();
-    releaseSettledDiagnostics();
     releaseRecoveringDiagnostics();
     if (child) await stopAgent(child);
     await harness.close();
