@@ -13,6 +13,7 @@ export interface OverviewAssignment {
   dependencies: string[];
   blocker?: string;
   failedStepId?: string;
+  classificationNote?: string;
 }
 export interface DashboardOverviewModel {
   availability: "waiting" | "unavailable" | "available";
@@ -35,8 +36,12 @@ const STATE_COLUMNS: Readonly<Record<string, OverviewColumn>> = Object.freeze({
   "agent-succeeded-awaiting-review": "blocked",
   "failed-awaiting-resolution": "blocked",
   "invalidated-dependency-review": "blocked",
-  "lead-engineer-accepted": "completed"
+  "lead-engineer-accepted": "completed",
+  cancelled: "blocked",
+  "reopened-ready-to-resume": "queued"
 });
+
+const BOARDROOM_ONLY_STATES = new Set(["planned", "failed", "awaiting-review", "rejected", "reopened", "accepted"]);
 
 /** Pure, conservative projection. Unknown lifecycle states are never coerced. */
 export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): DashboardOverviewModel {
@@ -74,12 +79,15 @@ export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): Dashb
       slotHeld: item.slotHeld,
       dependencies: item.dependsOn,
       ...(blocker ? { blocker } : {}),
-      ...(item.failedStepId ? { failedStepId: item.failedStepId } : {})
+      ...(item.failedStepId ? { failedStepId: item.failedStepId } : {}),
+      ...(BOARDROOM_ONLY_STATES.has(item.state) ? { classificationNote: "Boardroom lifecycle label; not a proven equivalent of a durable assignment state. Preserved as unclassified." } : {})
     };
   });
-  const validCapacity = Number.isSafeInteger(snapshot.maxSlots) && snapshot.maxSlots !== null && snapshot.maxSlots > 0 &&
-    Number.isSafeInteger(snapshot.occupiedSlots) && snapshot.occupiedSlots !== null &&
-    snapshot.occupiedSlots >= 0 && snapshot.occupiedSlots <= snapshot.maxSlots;
+  // The current producer can skip a bridge-task issue when parseTask throws
+  // before assignmentEnvelopeEstablished is set. The snapshot has no explicit
+  // completeness marker, so an available snapshot is not proof of a complete
+  // assignment inventory. Do not publish aggregate counts or capacity as totals.
+  const validCapacity = false;
   const blockers = [
     ...assignments.filter(item => item.blocker).map(item => `${item.assignmentId}: ${item.blocker}`),
     ...(snapshot.isolation?.blockers ?? []).map(item => `${item.gate}: ${item.reason}`)
@@ -89,6 +97,7 @@ export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): Dashb
     message: "Snapshot received. Values below reflect the last recorded snapshot, not live component health.",
     recordedAt: snapshot.recordedAt,
     counts,
+    dataQuality: "Reported assignment rows only; the current snapshot contract does not prove that malformed task envelopes were included in reconstruction. Aggregate totals and slot capacity are withheld.",
     ...(validCapacity ? { slots: `${snapshot.occupiedSlots}/${snapshot.maxSlots} occupied` } : {}),
     ...(snapshot.workspaceRoot !== null ? { workspace: snapshot.workspaceRoot } : {}),
     ...(snapshot.gitBranch !== null ? { branch: snapshot.gitBranch } : {}),
