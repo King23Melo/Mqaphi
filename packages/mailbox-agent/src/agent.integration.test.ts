@@ -49,6 +49,7 @@ class AgentHarness {
   private readonly ambiguousStateWrites = new Map<number, number>();
   private readonly failedCommentReads = new Map<number, number>();
   private failedIssueListReads = 0;
+  private issueListReadBarrier?: { wait: Promise<void>; release: () => void; reached: boolean };
   private readonly failedLabelWrites = new Map<number, number>();
   private readonly pauseRules = new Map<number, { marker: string; wait: Promise<void>; release: () => void }>();
   private readonly reachedPauses = new Set<number>();
@@ -91,6 +92,21 @@ class AgentHarness {
   }
 
   failNextIssueListReads(count = 1): void { this.failedIssueListReads = count; }
+
+  holdNextIssueListRead(): () => void {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const barrier = { wait, release, reached: false };
+    this.issueListReadBarrier = barrier;
+    return () => {
+      if (this.issueListReadBarrier === barrier) this.issueListReadBarrier = undefined;
+      release();
+    };
+  }
+
+  get isIssueListReadPaused(): boolean {
+    return this.issueListReadBarrier?.reached === true;
+  }
 
   failNextCommentReads(issueNumber: number, count = 1): void {
     this.failedCommentReads.set(issueNumber, count);
@@ -143,6 +159,12 @@ class AgentHarness {
       await readBody(request); json(response, 201, { name: "bridge-task" }); return;
     }
     if (request.method === "GET" && url.pathname === `/repos/${repo}/issues`) {
+      const barrier = this.issueListReadBarrier;
+      if (barrier) {
+        barrier.reached = true;
+        await barrier.wait;
+        if (this.issueListReadBarrier === barrier) this.issueListReadBarrier = undefined;
+      }
       if (this.failedIssueListReads > 0) {
         this.failedIssueListReads--;
         json(response, 503, { message: "simulated transient mailbox issue-list failure" });
@@ -2915,4 +2937,89 @@ test("dashboard fails closed and recovers after validateAssignmentCollection thr
 
 test("dashboard fails closed and recovers after applyLeadEngineerCommands throws", async () => {
   await assertDashboardUnavailableThenRecovers("applyLeadEngineerCommands", 1211);
+});
+
+
+test("mailbox diagnostics expose non-authoritative reconstruction through an explicit issue-list barrier", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-poll-barrier-"));
+  const args = {
+    assignmentId: "diagnostics-barrier-assignment",
+    expectedWorkspaceRoot: workspace,
+    assignmentRevision: 1,
+    objective: "Observe diagnostics while a subsequent authoritative mailbox reconstruction is held.",
+    guidelines: ["Use only the supplied read-only workspace operations."],
+    steps: [
+      {
+        id: "inspect",
+        instruction: "List the assigned workspace root.",
+        operation: "workspace.list",
+        args: { directory: "." }
+      },
+      {
+        id: "diag-poll",
+        instruction: "Inspect mailbox diagnostics while the next poll is held before issue-list reconstruction.",
+        operation: "workspace.diagnostics",
+        args: {}
+      }
+    ]
+  };
+  const issue = makeIssue(1297, taskBody("diagnostics-barrier-task", "assignment.execute", args));
+  const harness = new AgentHarness([issue]);
+  const releaseFirstStep = harness.pauseComment(1297, "bridge-step-started:diagnostics-barrier-task:inspect");
+  let releaseIssueList: (() => void) | undefined;
+  let child: ChildProcess | undefined;
+  try {
+    await harness.start();
+    child = harness.spawnAgent(workspace);
+    await waitFor(
+      () => harness.isPauseReachedFor(1297),
+      "first assignment step to start before arming the next-poll barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    releaseIssueList = harness.holdNextIssueListRead();
+    releaseFirstStep();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "subsequent mailbox poll to stop at the issue-list response barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+
+    await waitFor(
+      () => commentBodies(harness, 1297).some(body => body.includes("<!-- bridge-result:diagnostics-barrier-task -->")),
+      "diagnostics result while issue-list reconstruction is held",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const resultBody = commentBodies(harness, 1297).find(body =>
+      body.includes("<!-- bridge-result:diagnostics-barrier-task -->")
+    ) ?? "";
+    const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(result.ok, true);
+    const diagnosticsStep = result.result.completed.find((step: any) => step.id === "diag-poll");
+    assert.ok(diagnosticsStep, "assignment must complete its diagnostics operation while the next poll is held");
+    const mailbox = diagnosticsStep.result.mailbox;
+    assert.equal(mailbox.reconstructionInProgress, true);
+    assert.equal(mailbox.freshness, "reconstructing");
+    assert.equal(mailbox.capacityAuthoritative, false);
+    assert.equal(mailbox.available, true, "the previous completed snapshot remains visible for audit");
+    assert.ok(Number.isFinite(Date.parse(mailbox.capturedAt)), "the previous completed snapshot timestamp must be retained");
+
+    releaseIssueList();
+    releaseIssueList = undefined;
+    await waitFor(
+      () => harness.requests.filter(request => request.startsWith("GET ") && request.includes("/issues?")).length >= 3,
+      "held issue-list poll to resume and the next poll to begin",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+  } finally {
+    releaseIssueList?.();
+    releaseFirstStep();
+    if (child) await stopAgent(child);
+    await harness.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
