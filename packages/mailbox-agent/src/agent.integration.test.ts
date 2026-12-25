@@ -252,7 +252,7 @@ class AgentHarness {
     return JSON.stringify({ endpoint: this.endpoint, requests: this.requests, comments, child: output }, null, 2);
   }
 
-  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2, allowWorkspaceMutationsInTests = true, entrypoint = agentEntry): ChildProcess {
+  spawnAgent(workspace: string, localAppData?: string, maxConcurrentTasks = 2, maxConcurrentAssignments = 2, allowWorkspaceMutationsInTests = true, entrypoint = agentEntry, pollIntervalMs = 40): ChildProcess {
     // Bind each assignment fixture to the temporary workspace used by this
     // real child process, and keep seeded lifecycle records consistent.
     for (const issue of this.issues) {
@@ -298,7 +298,7 @@ class AgentHarness {
         BRIDGE_MAILBOX_REPO: repo,
         BRIDGE_MAILBOX_ACTOR: "King23Melo",
         BRIDGE_WORKSPACE_ROOT: workspace,
-        BRIDGE_POLL_INTERVAL_MS: "40",
+        BRIDGE_POLL_INTERVAL_MS: String(pollIntervalMs),
         BRIDGE_MAX_CONCURRENT_TASKS: String(maxConcurrentTasks),
         BRIDGE_MAX_CONCURRENT_ASSIGNMENTS: String(maxConcurrentAssignments),
         ...(localAppData ? { LOCALAPPDATA: localAppData } : {}),
@@ -3070,9 +3070,13 @@ test("workspace diagnostics report mailbox poll failure and recover after the ne
   let releaseFailedPoll: (() => void) | undefined;
   let releaseRecoveryPoll: (() => void) | undefined;
   let child: ChildProcess | undefined;
+  let stdout = "";
   try {
     await harness.start();
-    child = harness.spawnAgent(workspace);
+    // A longer poll interval creates an observable settled-failure window. The
+    // test waits for the unavailable publication event; it does not sleep.
+    child = harness.spawnAgent(workspace, undefined, 2, 2, true, agentEntry, 1_000);
+    child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(
       () => harness.isPauseReachedFor(1299),
       "failure-path diagnostics step to pause after assignment startup",
@@ -3091,12 +3095,15 @@ test("workspace diagnostics report mailbox poll failure and recover after the ne
     releaseFailedPoll();
     releaseFailedPoll = undefined;
 
-    // Arm the next poll before its 40ms interval elapses. It will hold recovery
-    // after the failed poll has published the unavailable mailbox snapshot.
-    releaseRecoveryPoll = harness.holdNextIssueListRead();
+    // Observe the failed poll's unavailable publication after the catch has
+    // cleared reconstructionInProgress, before the next poll can begin.
     await waitFor(
-      () => harness.isIssueListReadPaused,
-      "subsequent recovery poll to reach its barrier",
+      () => stdout.split(/\\r?\\n/).some(line =>
+        line.includes('"type":"dashboard_snapshot"') &&
+        line.includes('"availability":"unavailable"') &&
+        line.includes('"unavailableReason":"mailbox-poll-failed"')
+      ),
+      "settled failed-poll unavailable publication",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -3104,7 +3111,7 @@ test("workspace diagnostics report mailbox poll failure and recover after the ne
 
     await waitFor(
       () => commentBodies(harness, 1299).some(body => body.includes("<!-- bridge-result:diagnostics-failure-task -->")),
-      "workspace.diagnostics result during the failed-poll recovery window",
+      "workspace.diagnostics result during the settled failed-poll window",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -3115,7 +3122,22 @@ test("workspace diagnostics report mailbox poll failure and recover after the ne
     assert.ok(failedMailbox, "failure-path diagnostics result must include the mailbox projection");
     assert.equal(failedMailbox.available, false);
     assert.equal(failedMailbox.unavailableReason, "mailbox-poll-failed");
-    assert.equal(failedMailbox.reconstructionInProgress, true);
+    assert.equal(failedMailbox.reconstructionInProgress, false,
+      "diagnostics must expose the settled failure after catch clears the reconstruction flag");
+    assert.equal(failedMailbox.freshness, "unknown");
+    assert.equal(failedMailbox.capacityAuthoritative, false);
+    assert.equal(failedMailbox.maxSlots, null);
+    assert.equal(failedMailbox.occupiedSlots, null);
+    assert.deepEqual(failedMailbox.assignments, []);
+
+    releaseRecoveryPoll = harness.holdNextIssueListRead();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "subsequent recovery poll to reach its barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseDiagnostics = () => {};
     assert.equal(failedMailbox.freshness, "reconstructing");
     assert.equal(failedMailbox.capacityAuthoritative, false);
     assert.equal(failedMailbox.maxSlots, null);
