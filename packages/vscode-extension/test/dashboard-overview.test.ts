@@ -48,7 +48,7 @@ test("unavailable snapshot withholds counts and capacity", () => {
   assert.equal(model.assignments.length, 0);
 });
 
-test("valid empty snapshot displays real zero counts and valid capacity", () => {
+test("available snapshot does not imply complete inventory or valid aggregate totals", () => {
   const model = buildDashboardOverviewModel(base);
   assert.equal(model.availability, "available");
   assert.equal(model.counts, undefined);
