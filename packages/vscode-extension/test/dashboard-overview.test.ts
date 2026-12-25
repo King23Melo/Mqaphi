@@ -80,7 +80,7 @@ test("dependency blockers and held failures remain visible", () => {
   assert.match(model.assignments[1]?.blocker ?? "", /Waiting for prerequisite/);
 });
 
-test("invalid capacity pair is withheld and null workspace/branch remain absent", () => {
+test("capacity and aggregate totals remain withheld; null workspace and branch remain absent", () => {
   const model = buildDashboardOverviewModel({ ...base, occupiedSlots: 4, maxSlots: 3, workspaceRoot: null, gitBranch: null });
   assert.equal(model.slots, undefined);
   assert.equal(model.counts, undefined);
@@ -94,7 +94,7 @@ test("isolation blockers are shown without inventing component health", () => {
   assert.equal(model.isolation, "blocked · execution unavailable");
 });
 
-test("webview source preserves keyboard focus, reduced motion, and responsive reflow", async () => {
+test("webview source includes a focus-indicator stylesheet rule, reduced motion, and responsive reflow", async () => {
   const cssPath = fileURLToPath(new URL("../media/dashboard-overview.css", import.meta.url));
   const jsPath = fileURLToPath(new URL("../media/dashboard-overview.js", import.meta.url));
   const [css, js] = await Promise.all([readFile(cssPath, "utf8"), readFile(jsPath, "utf8")]);
