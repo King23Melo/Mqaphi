@@ -98,6 +98,11 @@
         {
           "id": "mqaphi.dashboard",
           "name": "Mqaphi Control"
+        },
+        {
+          "id": "mqaphi.overview",
+          "name": "Mqaphi Overview",
+          "type": "webview"
         }
       ]
     }
