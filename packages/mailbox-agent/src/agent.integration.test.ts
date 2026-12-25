@@ -3054,33 +3054,24 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
 
 test("workspace diagnostics report settled poll failure, in-flight recovery, and fresh recovery", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-poll-failure-"));
-  const args = {
-    assignmentId: "diagnostics-failure-assignment",
-    expectedWorkspaceRoot: workspace,
-    assignmentRevision: 1,
-    objective: "Observe mailbox diagnostics after poll failure, during recovery, and after recovery.",
-    guidelines: ["Use only the supplied read-only workspace operations."],
-    steps: [
-      { id: "inspect", instruction: "List the assigned workspace root.", operation: "workspace.list", args: { directory: "." } },
-      { id: "diag-settled", instruction: "Inspect diagnostics after the failed poll has settled.", operation: "workspace.diagnostics", args: {} },
-      { id: "diag-recovering", instruction: "Inspect diagnostics while the next authoritative poll is held.", operation: "workspace.diagnostics", args: {} }
-    ]
-  };
-  const harness = new AgentHarness([makeIssue(1299, taskBody("diagnostics-failure-task", "assignment.execute", args))]);
-  const releaseRecoveringDiagnostics = harness.pauseComment(1299, "bridge-step-started:diagnostics-failure-task:diag-recovering");
+  const settledIssue = makeIssue(1299, taskBody("diagnostics-settled-task", "workspace.diagnostics", {}));
+  const recoveringIssue = makeIssue(1301, taskBody("diagnostics-recovering-task", "workspace.diagnostics", {}));
+  const harness = new AgentHarness([settledIssue, recoveringIssue]);
+  const releaseSettledDiagnostics = harness.pauseComment(1299, "bridge-started:diagnostics-settled-task");
+  const releaseRecoveringDiagnostics = harness.pauseComment(1301, "bridge-started:diagnostics-recovering-task");
   let releaseFailedPoll: (() => void) | undefined;
   let releaseRecoveryPoll: (() => void) | undefined;
   let child: ChildProcess | undefined;
   let stdout = "";
   try {
     await harness.start();
-    // The longer interval leaves a deterministic observation window after the
-    // catch publishes unavailable state. Synchronization uses emitted events.
+    // The longer interval leaves an observable settled-failure window. Tests
+    // synchronize on the unavailable publication event rather than sleeping.
     child = harness.spawnAgent(workspace, undefined, 2, 2, true, agentEntry, 1_000);
     child.stdout?.on("data", chunk => { stdout += String(chunk); });
     await waitFor(
-      () => harness.isPauseReachedFor(1299),
-      "settled-failure diagnostics step to pause after assignment startup",
+      () => harness.isPauseReachedFor(1299) && harness.isPauseReachedFor(1301),
+      "both diagnostics tasks to pause before their reads",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -3106,34 +3097,18 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
       10_000,
       () => harness.diagnostics(child!)
     );
-    await waitFor(
-      () => harness.isPauseReachedFor(1299),
-      "assignment to pause at the in-flight recovery diagnostics step after completing settled diagnostics",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    releaseRecoveryPoll = harness.holdNextIssueListRead();
-    await waitFor(
-      () => harness.isIssueListReadPaused,
-      "subsequent recovery poll to reach its barrier",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    releaseRecoveringDiagnostics();
 
+    releaseSettledDiagnostics();
     await waitFor(
-      () => commentBodies(harness, 1299).some(body => body.includes("<!-- bridge-result:diagnostics-failure-task -->")),
-      "settled and in-flight failure diagnostics results",
+      () => commentBodies(harness, 1299).some(body => body.includes("<!-- bridge-result:diagnostics-settled-task -->")),
+      "workspace.diagnostics result for the settled failed-poll state",
       10_000,
       () => harness.diagnostics(child!)
     );
-    const failedBody = commentBodies(harness, 1299).find(body => body.includes("<!-- bridge-result:diagnostics-failure-task -->")) ?? "";
-    const failedResult = JSON.parse(failedBody.slice(failedBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(failedResult.ok, true);
-    const completed = failedResult.result.completed;
-    const settledMailbox = completed.find((step: any) => step.id === "diag-settled")?.result.mailbox;
-    const recoveringMailbox = completed.find((step: any) => step.id === "diag-recovering")?.result.mailbox;
-    assert.ok(settledMailbox, "diagnostics must expose the settled failed-poll projection");
+    const settledBody = commentBodies(harness, 1299).find(body => body.includes("<!-- bridge-result:diagnostics-settled-task -->")) ?? "";
+    const settledResult = JSON.parse(settledBody.slice(settledBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(settledResult.ok, true);
+    const settledMailbox = settledResult.result.mailbox;
     assert.equal(settledMailbox.available, false);
     assert.equal(settledMailbox.unavailableReason, "mailbox-poll-failed");
     assert.equal(settledMailbox.reconstructionInProgress, false);
@@ -3143,7 +3118,24 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
     assert.equal(settledMailbox.occupiedSlots, null);
     assert.deepEqual(settledMailbox.assignments, []);
 
-    assert.ok(recoveringMailbox, "diagnostics must expose the subsequent in-flight recovery projection");
+    releaseRecoveryPoll = harness.holdNextIssueListRead();
+    await waitFor(
+      () => harness.isIssueListReadPaused,
+      "subsequent recovery poll to reach its barrier",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    releaseRecoveringDiagnostics();
+    await waitFor(
+      () => commentBodies(harness, 1301).some(body => body.includes("<!-- bridge-result:diagnostics-recovering-task -->")),
+      "workspace.diagnostics result during in-flight recovery",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const recoveringBody = commentBodies(harness, 1301).find(body => body.includes("<!-- bridge-result:diagnostics-recovering-task -->")) ?? "";
+    const recoveringResult = JSON.parse(recoveringBody.slice(recoveringBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(recoveringResult.ok, true);
+    const recoveringMailbox = recoveringResult.result.mailbox;
     assert.equal(recoveringMailbox.available, false);
     assert.equal(recoveringMailbox.unavailableReason, "mailbox-poll-failed");
     assert.equal(recoveringMailbox.reconstructionInProgress, true);
@@ -3176,6 +3168,7 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
   } finally {
     releaseFailedPoll?.();
     releaseRecoveryPoll?.();
+    releaseSettledDiagnostics();
     releaseRecoveringDiagnostics();
     if (child) await stopAgent(child);
     await harness.close();
