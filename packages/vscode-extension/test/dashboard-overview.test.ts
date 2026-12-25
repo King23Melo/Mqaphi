@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { buildDashboardOverviewModel } from "../src/dashboard-overview.js";
 import type { DashboardSnapshot } from "../src/dashboard.js";
 
@@ -88,4 +90,17 @@ test("isolation blockers are shown without inventing component health", () => {
   const model = buildDashboardOverviewModel({ ...base, isolation: { state: "blocked", enabled: false, executionAvailable: false, blockers: [{ gate: "filesystem", reason: "not qualified" }] } });
   assert.deepEqual(model.blockers, ["filesystem: not qualified"]);
   assert.equal(model.isolation, "blocked · execution unavailable");
+});
+
+test("webview source preserves keyboard focus, reduced motion, and responsive reflow", async () => {
+  const cssPath = fileURLToPath(new URL("../media/dashboard-overview.css", import.meta.url));
+  const jsPath = fileURLToPath(new URL("../media/dashboard-overview.js", import.meta.url));
+  const [css, js] = await Promise.all([readFile(cssPath, "utf8"), readFile(jsPath, "utf8")]);
+  assert.match(css, /:focus-visible/);
+  assert.match(css, /prefers-reduced-motion:\\s*reduce/);
+  assert.match(css, /@media \\(max-width:\\s*520px\\)/);
+  assert.match(js, /createElement/);
+  assert.match(js, /textContent/);
+  assert.match(js, /aria-live/);
+  assert.doesNotMatch(js, /innerHTML/);
 });
