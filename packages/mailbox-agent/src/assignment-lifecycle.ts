@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { invalidateDependents, validateDependencyGraph, type AssignmentState } from "./assignment-scheduler.js";
 
 export interface DurableAssignment {
-  schemaVersion: 1;
+  schemaVersion: 2;
+  /** Immutable ordered step IDs captured from the validated task envelope. */
+  readonly declaredStepIds: readonly string[];
+  /** Integrity digest for the ordered declared step IDs, independent of the task envelope hash. */
+  declaredStepIdsSha256: string;
   assignmentId: string;
   issueNumber: number;
   taskId: string;
@@ -13,7 +17,7 @@ export interface DurableAssignment {
   startedAt?: string;
   /** Last time the scheduler durably dispatched this assignment. */
   lastDispatchedAt?: string;
-  completedStepIds: string[];
+  readonly completedStepIds: readonly string[];
   nextStepIndex: number;
   slotHeld?: boolean;
   /** Durable test-only pause position; never inferred from an ordinary failure. */
@@ -27,6 +31,8 @@ export interface DurableAssignment {
   envelopeRevision?: number;
   error?: string;
   leadEngineer?: { decision: "accepted" | "rejected" | "resumed" | "cancelled"; actor: string; reason?: string; at: string };
+  /** Evidence retained when a progressed schema-v1 record cannot prove its original plan. Never used for resume. */
+  legacyUnverifiedCheckpoint?: { completedStepIds: string[]; nextStepIndex: number; activeStepId?: string; failedStepId?: string };
 }
 export type LeadEngineerCommand =
   | { action: "accept"; assignmentId: string }
@@ -59,7 +65,13 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       typeof record.leadEngineer.actor === "string" && /^[A-Za-z0-9-]{1,39}$/.test(record.leadEngineer.actor) &&
       validTimestamp(record.leadEngineer.at) &&
       (record.leadEngineer.reason === undefined || typeof record.leadEngineer.reason === "string"));
-  if (record.schemaVersion !== 1 || !validId(record.assignmentId) ||
+  if (record.schemaVersion !== 2 || !Array.isArray(record.declaredStepIds) ||
+      record.declaredStepIds.length < 1 || record.declaredStepIds.length > 20 ||
+      !record.declaredStepIds.every(id => typeof id === "string" && /^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      new Set(record.declaredStepIds).size !== record.declaredStepIds.length ||
+      !/^[a-f0-9]{64}$/.test(record.declaredStepIdsSha256) ||
+      record.declaredStepIdsSha256 !== declaredStepIdsFingerprint(record.declaredStepIds) ||
+      !validId(record.assignmentId) ||
       !Number.isInteger(record.issueNumber) || record.issueNumber < 1 ||
       !validId(record.taskId) || !Array.isArray(record.dependsOn) || !record.dependsOn.every(validId) ||
       new Set(record.dependsOn).size !== record.dependsOn.length ||
@@ -72,15 +84,50 @@ export function validateDurableAssignment(value: unknown): DurableAssignment {
       (record.startedAt !== undefined && !validTimestamp(record.startedAt)) ||
       (record.lastDispatchedAt !== undefined && !validTimestamp(record.lastDispatchedAt)) ||
       (record.error !== undefined && typeof record.error !== "string") ||
+      (record.legacyUnverifiedCheckpoint !== undefined &&
+        (!record.legacyUnverifiedCheckpoint || typeof record.legacyUnverifiedCheckpoint !== "object" ||
+          !Array.isArray(record.legacyUnverifiedCheckpoint.completedStepIds) ||
+          !record.legacyUnverifiedCheckpoint.completedStepIds.every(validId) ||
+          new Set(record.legacyUnverifiedCheckpoint.completedStepIds).size !== record.legacyUnverifiedCheckpoint.completedStepIds.length ||
+          !Number.isSafeInteger(record.legacyUnverifiedCheckpoint.nextStepIndex) ||
+          record.legacyUnverifiedCheckpoint.nextStepIndex < 0 ||
+          (record.legacyUnverifiedCheckpoint.activeStepId !== undefined && !validId(record.legacyUnverifiedCheckpoint.activeStepId)) ||
+          (record.legacyUnverifiedCheckpoint.failedStepId !== undefined && !validId(record.legacyUnverifiedCheckpoint.failedStepId)))) ||
       !validLeadEngineer ||
       (record.planSha256 !== undefined && !/^[a-f0-9]{64}$/.test(record.planSha256)) ||
       (record.expectedWorkspaceRoot !== undefined && (typeof record.expectedWorkspaceRoot !== "string" || !record.expectedWorkspaceRoot.trim())) ||
       (record.envelopeRevision !== undefined && (!Number.isSafeInteger(record.envelopeRevision) || record.envelopeRevision < 1)) ||
       !Number.isInteger(record.nextStepIndex) || record.nextStepIndex < 0 ||
+      record.nextStepIndex > record.declaredStepIds.length ||
+      JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds.slice(0, record.nextStepIndex)) ||
+      ((record.state === "agent-succeeded-awaiting-review" || record.state === "lead-engineer-accepted") &&
+        (record.nextStepIndex !== record.declaredStepIds.length ||
+         JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) ||
+      (record.state === "paused-at-checkpoint" &&
+        (record.pausedAtCheckpoint === undefined || record.pausedAtCheckpoint !== record.nextStepIndex ||
+         record.activeStepId !== undefined || record.failedStepId !== undefined || record.slotHeld !== true)) ||
+      // Slot ownership is durable lifecycle state, not a best-effort scheduler hint.
+      // Reject tampered records that could leak or over-allocate one of the three slots.
+      ((record.state === "running" || record.state === "failed-awaiting-resolution") && record.slotHeld !== true) ||
+      ((record.state === "queued" || record.state === "blocked" || record.state === "agent-succeeded-awaiting-review" ||
+        record.state === "lead-engineer-accepted" || record.state === "reopened-ready-to-resume" || record.state === "cancelled") &&
+        record.slotHeld === true) ||
+      (record.state === "invalidated-dependency-review" &&
+        (record.activeStepId !== undefined || record.failedStepId !== undefined) && record.slotHeld !== true) ||
+      (record.state === "lead-engineer-accepted" && record.leadEngineer?.decision !== "accepted") ||
+      (record.state === "reopened-ready-to-resume" && record.leadEngineer?.decision !== "resumed") ||
+      (record.state === "cancelled" && record.leadEngineer?.decision !== "cancelled") ||
+      (record.activeStepId !== undefined && record.activeStepId !== record.declaredStepIds[record.nextStepIndex]) ||
+      (record.failedStepId !== undefined && record.failedStepId !== record.declaredStepIds[record.nextStepIndex]) ||
+      (record.activeStepId !== undefined && record.failedStepId !== undefined) ||
       !Number.isInteger(record.revision) || record.revision < 1 ||
       !["queued","blocked","running","paused-at-checkpoint","agent-succeeded-awaiting-review","lead-engineer-accepted","failed-awaiting-resolution","reopened-ready-to-resume","invalidated-dependency-review","cancelled"].includes(record.state) ||
       !validTimestamp(record.updatedAt)) throw new Error("Durable assignment record failed schema validation.");
-  return record;
+  return {
+    ...record,
+    declaredStepIds: Object.freeze([...record.declaredStepIds]),
+    completedStepIds: Object.freeze([...record.completedStepIds])
+  };
 }
 
 function canonicalizePlanValue(value: unknown): unknown {
@@ -90,6 +137,10 @@ function canonicalizePlanValue(value: unknown): unknown {
     return Object.fromEntries(Object.keys(object).sort().map(key => [key, canonicalizePlanValue(object[key])]));
   }
   return value;
+}
+
+function declaredStepIdsFingerprint(ids: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
 
 export function assignmentPlanFingerprint(task: { taskId: string; operation: string; args: Record<string, unknown> }): string {
@@ -112,8 +163,72 @@ export function assertAssignmentEnvelopeIdentity(
   }
 }
 
-export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
-  return { schemaVersion: 1, ...input, state: "queued", revision: 1, updatedAt: new Date().toISOString(), completedStepIds: [], nextStepIndex: 0 };
+/** Migrate schema-v1 state only when its checkpoint can be proven pristine.
+ * Progressed legacy state is preserved as evidence but made non-executable. */
+export function migrateLegacyDurableAssignment(value: unknown, declaredStepIds: readonly string[]): DurableAssignment {
+  if (!value || typeof value !== "object" || (value as { schemaVersion?: unknown }).schemaVersion !== 1) {
+    throw new Error("Only schema-v1 durable assignments can be migrated.");
+  }
+  const legacy = value as Record<string, any>;
+  if (!Array.isArray(declaredStepIds) || declaredStepIds.length < 1 || declaredStepIds.length > 20 ||
+      !declaredStepIds.every(id => typeof id === "string" && /^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      new Set(declaredStepIds).size !== declaredStepIds.length) {
+    throw new Error("Cannot migrate legacy assignment without a validated immutable step plan.");
+  }
+  const validLegacyId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(id);
+  if (!Array.isArray(legacy.completedStepIds) || !legacy.completedStepIds.every(validLegacyId) ||
+      new Set(legacy.completedStepIds).size !== legacy.completedStepIds.length ||
+      !Number.isSafeInteger(legacy.nextStepIndex) || legacy.nextStepIndex < 0 ||
+      (legacy.activeStepId !== undefined && !validLegacyId(legacy.activeStepId)) ||
+      (legacy.failedStepId !== undefined && !validLegacyId(legacy.failedStepId)) ||
+      (legacy.slotHeld !== undefined && typeof legacy.slotHeld !== "boolean")) {
+    throw new Error("Legacy schema-v1 assignment contains invalid checkpoint or lifecycle evidence; refusing migration.");
+  }
+  const completed = [...legacy.completedStepIds] as string[];
+  const nextIndex = legacy.nextStepIndex as number;
+  const pristine = legacy.state === "queued" && nextIndex === 0 && completed.length === 0 &&
+    legacy.activeStepId === undefined && legacy.failedStepId === undefined && legacy.pausedAtCheckpoint === undefined &&
+    legacy.startedAt === undefined && legacy.lastDispatchedAt === undefined && legacy.slotHeld !== true;
+  const common = {
+    ...legacy, schemaVersion: 2, declaredStepIds: [...declaredStepIds],
+    declaredStepIdsSha256: declaredStepIdsFingerprint(declaredStepIds),
+    revision: Number.isSafeInteger(legacy.revision) && legacy.revision > 0 ? legacy.revision + 1 : 1,
+    updatedAt: new Date().toISOString()
+  };
+  if (pristine) return validateDurableAssignment({ ...common, completedStepIds: [], nextStepIndex: 0 });
+  const wasCompleted = legacy.state === "agent-succeeded-awaiting-review" || legacy.state === "lead-engineer-accepted";
+  const wasCancelled = legacy.state === "cancelled";
+  return validateDurableAssignment({
+    ...common,
+    state: wasCompleted ? "invalidated-dependency-review" : wasCancelled ? "cancelled" : "failed-awaiting-resolution",
+    slotHeld: !wasCompleted && !wasCancelled,
+    completedStepIds: [],
+    nextStepIndex: 0,
+    activeStepId: undefined,
+    failedStepId: undefined,
+    pausedAtCheckpoint: undefined,
+    error: "Legacy schema-v1 assignment had progress but no immutable declared step plan. Automatic resume and acceptance are prohibited; inspect the preserved checkpoint evidence and create a new assignment if work must continue.",
+    legacyUnverifiedCheckpoint: {
+      completedStepIds: completed,
+      nextStepIndex: nextIndex,
+      ...(typeof legacy.activeStepId === "string" ? { activeStepId: legacy.activeStepId } : {}),
+      ...(typeof legacy.failedStepId === "string" ? { failedStepId: legacy.failedStepId } : {})
+    }
+  });
+}
+
+export function makeDurableAssignment(input: { assignmentId: string; issueNumber: number; taskId: string; dependsOn: string[]; planSha256: string; declaredStepIds: readonly string[]; expectedWorkspaceRoot?: string; envelopeRevision?: number }): DurableAssignment {
+  if (!Array.isArray(input.declaredStepIds) || input.declaredStepIds.length < 1 ||
+      input.declaredStepIds.length > 20 || input.declaredStepIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(id)) ||
+      new Set(input.declaredStepIds).size !== input.declaredStepIds.length) {
+    throw new Error("Durable assignment requires the validated immutable ordered step IDs.");
+  }
+  return validateDurableAssignment({
+    schemaVersion: 2, ...input, declaredStepIds: [...input.declaredStepIds],
+    declaredStepIdsSha256: declaredStepIdsFingerprint(input.declaredStepIds),
+    state: "queued", revision: 1, updatedAt: new Date().toISOString(),
+    completedStepIds: [], nextStepIndex: 0
+  });
 }
 
 /** Bind an old, untouched queued record to its first observed immutable plan. */
@@ -126,7 +241,7 @@ export function bindAssignmentPlan(record: DurableAssignment, planSha256: string
   if (record.state !== "queued" || record.nextStepIndex !== 0 || record.completedStepIds.length !== 0 || record.activeStepId !== undefined) {
     throw new Error("Legacy assignment has no plan fingerprint and has progressed; refusing to resume it because its original plan cannot be verified. Create a new assignment.");
   }
-  return transitionAssignment(record, { planSha256 });
+  return applyAssignmentTransition(record, { planSha256 });
 }
 
 /**
@@ -150,37 +265,144 @@ export function isAllowedAssignmentTransition(from: DurableAssignment["state"], 
   return ASSIGNMENT_TRANSITIONS[from].has(to);
 }
 
-export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+function applyAssignmentTransition(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
   const nextState = patch.state ?? record.state;
   if (!isAllowedAssignmentTransition(record.state, nextState)) {
     throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${nextState}.`);
   }
-  const next = validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
-  return next;
+  if ((nextState === "agent-succeeded-awaiting-review" || nextState === "lead-engineer-accepted") &&
+      (record.nextStepIndex !== record.declaredStepIds.length ||
+       JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds))) {
+    throw new Error("Assignment success requires every declared step to be durably checkpointed.");
+  }
+  return validateDurableAssignment({ ...record, ...patch, revision: record.revision + 1, updatedAt: new Date().toISOString() });
 }
 
-/** Persist a completed in-flight step without undoing a concurrent Lead Engineer invalidation. */
-export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
-  if (!/^[A-Za-z0-9._-]{1,80}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
-      nextStepIndex !== record.nextStepIndex + 1) {
-    throw new Error("Assignment step checkpoint must advance exactly one position.");
+export function transitionAssignment(record: DurableAssignment, patch: Partial<DurableAssignment>): DurableAssignment {
+  // Generic transitions may change lifecycle metadata only. Immutable assignment
+  // identity, task-plan binding and checkpoint fields are excluded by default;
+  // dedicated helpers below are the only mutation boundary for those fields.
+  const mutableFields = new Set(["state", "startedAt", "lastDispatchedAt", "error"]);
+  if (Object.keys(patch).some(field => !mutableFields.has(field))) {
+    throw new Error("Only lifecycle metadata may be changed by generic transitions; assignment identity, plan and checkpoint fields require dedicated operations.");
   }
+  if (patch.state !== undefined && !isAllowedAssignmentTransition(record.state, patch.state)) {
+    throw new Error(`Illegal assignment lifecycle transition: ${record.state} -> ${patch.state}.`);
+  }
+  if (patch.state !== undefined && patch.state !== record.state) {
+    throw new Error(`Lifecycle state changes require a dedicated operation: ${record.state} -> ${patch.state}.`);
+  }
+  return applyAssignmentTransition(record, patch);
+}
+
+/** Dispatch queued or Lead-Engineer-reopened work into the running state. */
+export function dispatchAssignment(record: DurableAssignment, dispatchedAt = new Date().toISOString()): DurableAssignment {
+  if (record.state !== "queued" && record.state !== "reopened-ready-to-resume") {
+    throw new Error("Only queued or explicitly reopened assignments may be dispatched.");
+  }
+  if (!Number.isFinite(Date.parse(dispatchedAt))) throw new Error("Dispatch timestamp must be valid.");
+  return applyAssignmentTransition(record, {
+    state: "running", slotHeld: true,
+    startedAt: record.startedAt ?? dispatchedAt,
+    lastDispatchedAt: dispatchedAt
+  });
+}
+
+/** Record worker completion only after the entire immutable plan is checkpointed. */
+export function markAssignmentSucceeded(record: DurableAssignment): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined || record.failedStepId !== undefined ||
+      record.nextStepIndex !== record.declaredStepIds.length ||
+      JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds)) {
+    throw new Error("Worker success requires a running assignment with every declared step durably checkpointed and no step in flight.");
+  }
+  return applyAssignmentTransition(record, { state: "agent-succeeded-awaiting-review", slotHeld: false });
+}
+
+/** Invalidate through the dedicated integrity/dependency review boundary, never the generic transition API. */
+export function invalidateAssignmentForReview(record: DurableAssignment, reason: string, leadEngineer?: DurableAssignment["leadEngineer"]): DurableAssignment {
+  if (record.state === "cancelled" || record.state === "invalidated-dependency-review") return record;
+  return applyAssignmentTransition(record, {
+    state: "invalidated-dependency-review",
+    slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
+    // Preserve the in-flight step boundary when invalidation races with a worker.
+    // The worker may still need to durably checkpoint a side effect that completed
+    // before it observed the invalidation. The checkpoint helper preserves the
+    // invalidated state and slot ownership; it cannot restore execution authority.
+    activeStepId: record.state === "running" ? record.activeStepId : undefined,
+    pausedAtCheckpoint: undefined,
+    error: reason.slice(0, 3000),
+    ...(leadEngineer ? { leadEngineer } : {})
+  });
+}
+
+export function startAssignmentStep(record: DurableAssignment, stepId: string): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      (record.failedStepId !== undefined && record.failedStepId !== stepId) ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId) {
+    throw new Error("Active step must be the exact next declared step of a running assignment with no other step in flight.");
+  }
+  return applyAssignmentTransition(record, { slotHeld: true, activeStepId: stepId, failedStepId: undefined });
+}
+
+/** Pause only at the already-persisted completed-step prefix. */
+export function pauseAssignmentAtCheckpoint(record: DurableAssignment, checkpoint: number): DurableAssignment {
+  if (record.state !== "running" || record.activeStepId !== undefined ||
+      record.failedStepId !== undefined || checkpoint < 1 ||
+      checkpoint !== record.nextStepIndex ||
+      record.completedStepIds.length !== checkpoint) {
+    throw new Error("Assignment may pause only at its current durable checkpoint with no step in flight.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "paused-at-checkpoint", slotHeld: true, pausedAtCheckpoint: checkpoint
+  });
+}
+
+export function failAssignmentStep(record: DurableAssignment, stepId: string, error: string): DurableAssignment {
+  if (record.state !== "running" || record.declaredStepIds[record.nextStepIndex] !== stepId || record.activeStepId !== stepId) {
+    throw new Error("Failed step must be the exact active declared step of a running assignment.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "failed-awaiting-resolution", slotHeld: true,
+    activeStepId: undefined, failedStepId: stepId, error: error.slice(0, 3000)
+  });
+}
+
+export function failAssignment(record: DurableAssignment, error: string): DurableAssignment {
+  if (record.state !== "running" && record.state !== "reopened-ready-to-resume") {
+    throw new Error("Only running assignments can be failed by the worker.");
+  }
+  return applyAssignmentTransition(record, {
+    state: "failed-awaiting-resolution", slotHeld: true,
+    ...(record.activeStepId ? { failedStepId: record.activeStepId } : {}),
+    activeStepId: undefined, error: error.slice(0, 3000)
+  });
+}
+
+/** Persist only the exact next step from the immutable validated task plan. */
+export function checkpointAssignmentStep(record: DurableAssignment, stepId: string, nextStepIndex: number): DurableAssignment {
   if (record.state !== "running" && record.state !== "invalidated-dependency-review" &&
       record.state !== "failed-awaiting-resolution") {
     throw new Error(`Cannot checkpoint a step while assignment state is ${record.state}.`);
   }
-  const completedStepIds = record.completedStepIds.includes(stepId)
-    ? record.completedStepIds
-    : [...record.completedStepIds, stepId];
+  const matchingExecutionBoundary = record.activeStepId === stepId || record.failedStepId === stepId;
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(stepId) || !Number.isInteger(nextStepIndex) ||
+      nextStepIndex !== record.nextStepIndex + 1 ||
+      record.declaredStepIds[record.nextStepIndex] !== stepId || !matchingExecutionBoundary) {
+    throw new Error("Assignment checkpoint must match the exact next declared step and its durable execution boundary.");
+  }
+  const completedStepIds = [...record.completedStepIds, stepId];
   const stopped = record.state === "invalidated-dependency-review" ||
     record.state === "failed-awaiting-resolution";
-  return transitionAssignment(record, {
+  return validateDurableAssignment({
+    ...record,
     state: stopped ? record.state : "running",
     slotHeld: stopped ? record.slotHeld === true : true,
     activeStepId: undefined,
     failedStepId: undefined,
     nextStepIndex,
-    completedStepIds
+    completedStepIds,
+    revision: record.revision + 1,
+    updatedAt: new Date().toISOString()
   });
 }
 
@@ -191,7 +413,7 @@ export function markAssignmentIntegrityFailure(record: DurableAssignment, reason
   if (record.state === "queued" || record.state === "blocked" || record.state === "running" || record.state === "paused-at-checkpoint" || record.state === "reopened-ready-to-resume" ||
       record.state === "failed-awaiting-resolution" || completed) {
     if (record.state === "failed-awaiting-resolution" && record.error?.includes("integrity failure")) return record;
-    return transitionAssignment(record, {
+    return applyAssignmentTransition(record, {
       state: completed ? "invalidated-dependency-review" : "failed-awaiting-resolution",
       slotHeld: completed ? false : true,
       activeStepId: undefined,
@@ -206,7 +428,11 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
   if (record.assignmentId !== command.assignmentId) throw new Error("Command assignment ID does not match the record.");
   if (command.action === "accept") {
     if (record.state !== "agent-succeeded-awaiting-review") throw new Error("Only agent-succeeded assignments can be accepted.");
-    return transitionAssignment(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
+    if (record.nextStepIndex !== record.declaredStepIds.length ||
+        JSON.stringify(record.completedStepIds) !== JSON.stringify(record.declaredStepIds)) {
+      throw new Error("Lead Engineer acceptance requires every declared assignment step to be durably checkpointed.");
+    }
+    return applyAssignmentTransition(record, { state: "lead-engineer-accepted", leadEngineer: { decision: "accepted", actor, at: new Date().toISOString() } });
   }
   if (command.action === "reject") {
     if (record.state === "invalidated-dependency-review" &&
@@ -218,11 +444,14 @@ export function applyLeadEngineerCommand(record: DurableAssignment, command: Lea
     if (record.state !== "agent-succeeded-awaiting-review" && record.state !== "lead-engineer-accepted") {
       throw new Error("Only completed assignments can be rejected.");
     }
-    return transitionAssignment(record, { state: "invalidated-dependency-review", error: command.reason, leadEngineer: { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() } });
+    return invalidateAssignmentForReview(record, command.reason, { decision: "rejected", actor, reason: command.reason, at: new Date().toISOString() });
   }
   if (record.state !== "failed-awaiting-resolution" && record.state !== "invalidated-dependency-review" && record.state !== "paused-at-checkpoint") throw new Error("Resolve applies only to failed, paused, or invalidated assignments.");
-  if (command.resolution === "cancel") return transitionAssignment(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
-  return transitionAssignment(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (command.resolution === "cancel") return applyAssignmentTransition(record, { state: "cancelled", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "cancelled", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
+  if (record.legacyUnverifiedCheckpoint) {
+    throw new Error("Legacy assignment progress has no verifiable original step plan; resumption is prohibited. Cancel this record and create a new assignment.");
+  }
+  return applyAssignmentTransition(record, { state: "reopened-ready-to-resume", slotHeld: false, pausedAtCheckpoint: undefined, leadEngineer: { decision: "resumed", actor, ...(command.reason ? { reason: command.reason } : {}), at: new Date().toISOString() } });
 }
 
 export function invalidateDurableDependents(records: readonly DurableAssignment[], rejectedId: string, actor?: string, reason?: string): DurableAssignment[] {
@@ -230,14 +459,13 @@ export function invalidateDurableDependents(records: readonly DurableAssignment[
   const invalidated = new Set(invalidateDependents(graph, rejectedId).filter(r => r.state === "invalidated-dependency-review").map(r => r.id));
   return records.map(record => {
     if (!invalidated.has(record.assignmentId) || record.state === "invalidated-dependency-review" || record.state === "cancelled") return record;
-    return transitionAssignment(record, {
-      state: "invalidated-dependency-review",
-      slotHeld: record.state === "running" || record.state === "failed-awaiting-resolution" || record.slotHeld === true,
-      error: reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`,
-      ...(record.assignmentId === rejectedId && actor
-        ? { leadEngineer: { decision: "rejected" as const, actor, ...(reason ? { reason } : {}), at: new Date().toISOString() } }
-        : {})
-    });
+    return invalidateAssignmentForReview(
+      record,
+      reason ?? `Dependency ${rejectedId} was rejected; Lead Engineer review required.`,
+      record.assignmentId === rejectedId && actor
+        ? { decision: "rejected", actor, ...(reason ? { reason } : {}), at: new Date().toISOString() }
+        : undefined
+    );
   });
 }
 
@@ -269,7 +497,7 @@ export function validateAssignmentCollection(records: readonly DurableAssignment
 export function recoverInterruptedAssignment(record: DurableAssignment): DurableAssignment {
   if (record.state !== "running") return record;
   const interruptedStep = record.activeStepId;
-  return transitionAssignment(record, {
+  return applyAssignmentTransition(record, {
     state: "failed-awaiting-resolution",
     slotHeld: true,
     ...(interruptedStep ? { failedStepId: interruptedStep } : {}),
