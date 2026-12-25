@@ -3137,7 +3137,6 @@ test("workspace diagnostics report mailbox poll failure and recover after the ne
       10_000,
       () => harness.diagnostics(child!)
     );
-    releaseDiagnostics = () => {};
     assert.equal(failedMailbox.freshness, "reconstructing");
     assert.equal(failedMailbox.capacityAuthoritative, false);
     assert.equal(failedMailbox.maxSlots, null);
