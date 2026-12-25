@@ -3112,7 +3112,7 @@ test("workspace diagnostics report settled poll failure, in-flight recovery, and
     assert.equal(settledMailbox.available, false);
     assert.equal(settledMailbox.unavailableReason, "mailbox-poll-failed");
     assert.equal(settledMailbox.reconstructionInProgress, false);
-    assert.equal(settledMailbox.freshness, "unknown");
+    assert.equal(settledMailbox.freshness, "fresh", "freshness describes snapshot age independently of availability");
     assert.equal(settledMailbox.capacityAuthoritative, false);
     assert.equal(settledMailbox.maxSlots, null);
     assert.equal(settledMailbox.occupiedSlots, null);
