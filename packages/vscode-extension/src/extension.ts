@@ -319,7 +319,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: recoveryProvider,
     showCollapseAll: true
   });
-  context.subscriptions.push(output, recoveryProvider, recoveryView, dashboardProvider, dashboardView, dashboardOverviewProvider);
+  context.subscriptions.push(output, recoveryProvider, recoveryView, dashboardProvider, dashboardView);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(
     "mqaphi.overview", dashboardOverviewProvider,
     { webviewOptions: { retainContextWhenHidden: true } }
