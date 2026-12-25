@@ -341,6 +341,10 @@ async function persistAssignmentState(issue: any, record: DurableAssignment): Pr
 }
 
 function refreshMailboxDiagnosticsSnapshot(record: DurableAssignment): void {
+  // Worker transitions may update the cached record during a poll, but they
+  // must not advance the completed-snapshot timestamp or publish partial
+  // capacity while authoritative mailbox reconstruction is in progress.
+  if (mailboxPollReconstructionInProgress) return;
   if (!mailboxDiagnosticsSnapshot || mailboxDiagnosticsSnapshot.available !== true) return;
   const existing = Array.isArray(mailboxDiagnosticsSnapshot.assignments)
     ? mailboxDiagnosticsSnapshot.assignments as Array<Record<string, unknown>>
