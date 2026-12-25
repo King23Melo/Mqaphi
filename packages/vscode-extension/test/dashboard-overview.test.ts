@@ -51,16 +51,17 @@ test("unavailable snapshot withholds counts and capacity", () => {
 test("valid empty snapshot displays real zero counts and valid capacity", () => {
   const model = buildDashboardOverviewModel(base);
   assert.equal(model.availability, "available");
-  assert.equal(model.counts?.queued, 0);
-  assert.equal(model.counts?.unclassified, 0);
-  assert.equal(model.slots, "1/3 occupied");
+  assert.equal(model.counts, undefined);
+  assert.equal(model.slots, undefined);
+  assert.match(model.dataQuality ?? "", /Aggregate totals and slot capacity are withheld/);
 });
 
 test("allow-listed states map explicitly and unknown states remain unclassified", () => {
-  const states = ["queued", "running", "blocked", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "future-state"];
+  const states = ["queued", "running", "blocked", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "cancelled", "reopened-ready-to-resume", "planned", "failed", "awaiting-review", "rejected", "reopened", "accepted", "future-state"];
   const model = buildDashboardOverviewModel({ ...base, assignments: states.map(state => assignment(state)) });
-  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "blocked", "blocked", "blocked", "completed", "unclassified"]);
-  assert.equal(model.counts?.unclassified, 1);
+  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "blocked", "blocked", "blocked", "completed", "blocked", "queued", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified"]);
+  assert.equal(model.counts, undefined);
+  assert.match(model.assignments[10]?.classificationNote ?? "", /not a proven equivalent/);
 });
 
 test("steps are labelled as steps and no percentage is produced", () => {
@@ -82,6 +83,7 @@ test("dependency blockers and held failures remain visible", () => {
 test("invalid capacity pair is withheld and null workspace/branch remain absent", () => {
   const model = buildDashboardOverviewModel({ ...base, occupiedSlots: 4, maxSlots: 3, workspaceRoot: null, gitBranch: null });
   assert.equal(model.slots, undefined);
+  assert.equal(model.counts, undefined);
   assert.equal(model.workspace, undefined);
   assert.equal(model.branch, undefined);
 });
@@ -102,5 +104,10 @@ test("webview source preserves keyboard focus, reduced motion, and responsive re
   assert.match(js, /createElement/);
   assert.match(js, /textContent/);
   assert.match(js, /aria-live/);
+  assert.match(js, /<h1|node\("h1"/);
+  assert.match(js, /<h2|node\("h2"/);
+  assert.match(js, /Snapshot unavailable/);
+  assert.match(js, /classificationNote/);
+  assert.match(js, /role", "status"/);
   assert.doesNotMatch(js, /innerHTML/);
 });
