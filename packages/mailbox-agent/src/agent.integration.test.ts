@@ -2965,29 +2965,13 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
     ]
   };
   const assignmentIssue = makeIssue(1297, taskBody("diagnostics-barrier-task", "assignment.execute", args));
-  const harness = new AgentHarness([baselineIssue, assignmentIssue]);
+  const harness = new AgentHarness([assignmentIssue]);
   const releaseFirstStep = harness.pauseComment(1297, "bridge-step-started:diagnostics-barrier-task:inspect");
   let releaseIssueList: (() => void) | undefined;
   let child: ChildProcess | undefined;
   try {
     await harness.start();
     child = harness.spawnAgent(workspace);
-    await waitFor(
-      () => commentBodies(harness, 1296).some(body => body.includes("<!-- bridge-result:diagnostics-baseline-task -->")),
-      "independent baseline diagnostics task to complete",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    const baselineBody = commentBodies(harness, 1296).find(body =>
-      body.includes("<!-- bridge-result:diagnostics-baseline-task -->")
-    ) ?? "";
-    const baseline = JSON.parse(baselineBody.slice(baselineBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(baseline.ok, true);
-    const baselineMailbox = baseline.result.mailbox;
-    assert.equal(baselineMailbox.available, true);
-    const baselineCapturedAt = baselineMailbox.capturedAt;
-    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
-
     await waitFor(
       () => harness.isPauseReachedFor(1297),
       "barrier assignment to pause before its diagnostics step",
@@ -3003,6 +2987,25 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
       10_000,
       () => harness.diagnostics(child!)
     );
+
+    // Capture the baseline only after the barrier is held. Assignment startup
+    // may legitimately refresh the snapshot before this point.
+    harness.issues.push(baselineIssue);
+    await waitFor(
+      () => commentBodies(harness, 1296).some(body => body.includes("<!-- bridge-result:diagnostics-baseline-task -->")),
+      "independent baseline diagnostics task to complete",
+      10_000,
+      () => harness.diagnostics(child!)
+    );
+    const baselineBody = commentBodies(harness, 1296).find(body =>
+      body.includes("<!-- bridge-result:diagnostics-baseline-task -->")
+    ) ?? "";
+    const baseline = JSON.parse(baselineBody.slice(baselineBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
+    assert.equal(baseline.ok, true);
+    const baselineMailbox = baseline.result.mailbox;
+    assert.equal(baselineMailbox.available, true);
+    const baselineCapturedAt = baselineMailbox.capturedAt;
+    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
 
     await waitFor(
       () => commentBodies(harness, 1297).some(body => body.includes("<!-- bridge-result:diagnostics-barrier-task -->")),
