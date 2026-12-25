@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { randomUUID } from "node:crypto";
 import type { DashboardSnapshot } from "./dashboard.js";
 
 export type OverviewColumn = "queued" | "running" | "blocked" | "completed" | "unclassified";
@@ -54,7 +55,7 @@ export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): Dashb
   };
   const assignments = snapshot.assignments.map(item => {
     const column = STATE_COLUMNS[item.state] ?? "unclassified";
-    counts[column] += 1;
+    counts[column] = (counts[column] ?? 0) + 1;
     const blockedDependencies = item.dependsOn.filter(id =>
       snapshot.assignments.find(candidate => candidate.assignmentId === id)?.state !== "lead-engineer-accepted"
     );
@@ -119,7 +120,7 @@ export class MqaphiDashboardOverviewProvider implements vscode.WebviewViewProvid
     const webview = this.view.webview;
     const script = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "dashboard-overview.js"));
     const style = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "dashboard-overview.css"));
-    const nonce = [...Array(24)].map(() => Math.random().toString(36).slice(2)).join("").slice(0, 32);
+    const nonce = randomUUID().replace(/-/g, "");
     const model = buildDashboardOverviewModel(this.snapshot);
     const payload = JSON.stringify(model).replace(/</g, "\\u003c");
     webview.html = `<!DOCTYPE html>
