@@ -55,9 +55,9 @@ test("valid empty snapshot displays real zero counts and valid capacity", () => 
 });
 
 test("allow-listed states map explicitly and unknown states remain unclassified", () => {
-  const states = ["queued", "running", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "future-state"];
+  const states = ["queued", "running", "blocked", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "future-state"];
   const model = buildDashboardOverviewModel({ ...base, assignments: states.map(state => assignment(state)) });
-  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "completed", "unclassified"]);
+  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "blocked", "blocked", "blocked", "completed", "unclassified"]);
   assert.equal(model.counts?.unclassified, 1);
 });
 
