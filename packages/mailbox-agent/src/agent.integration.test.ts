@@ -2942,12 +2942,11 @@ test("dashboard fails closed and recovers after applyLeadEngineerCommands throws
 
 test("mailbox diagnostics retain the completed snapshot while an explicit issue-list barrier holds reconstruction", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "mqaphi-diagnostics-poll-barrier-"));
-  const baselineIssue = makeIssue(1296, taskBody("diagnostics-baseline-task", "workspace.diagnostics", {}));
   const args = {
     assignmentId: "diagnostics-barrier-assignment",
     expectedWorkspaceRoot: workspace,
     assignmentRevision: 1,
-    objective: "Observe diagnostics while a subsequent authoritative mailbox reconstruction is held.",
+    objective: "Observe diagnostics before and during a subsequent authoritative mailbox reconstruction.",
     guidelines: ["Use only the supplied read-only workspace operations."],
     steps: [
       {
@@ -2957,8 +2956,14 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
         args: { directory: "." }
       },
       {
+        id: "diag-baseline",
+        instruction: "Capture the last completed mailbox diagnostics snapshot while the next poll is held.",
+        operation: "workspace.diagnostics",
+        args: {}
+      },
+      {
         id: "diag-poll",
-        instruction: "Inspect mailbox diagnostics while the next poll is held before issue-list reconstruction.",
+        instruction: "Inspect mailbox diagnostics again while the same poll remains held.",
         operation: "workspace.diagnostics",
         args: {}
       }
@@ -2974,7 +2979,7 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
     child = harness.spawnAgent(workspace);
     await waitFor(
       () => harness.isPauseReachedFor(1297),
-      "barrier assignment to pause before its diagnostics step",
+      "barrier assignment to pause before its diagnostics steps",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -2988,28 +2993,9 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
       () => harness.diagnostics(child!)
     );
 
-    // Capture the baseline only after the barrier is held. Assignment startup
-    // may legitimately refresh the snapshot before this point.
-    harness.issues.push(baselineIssue);
-    await waitFor(
-      () => commentBodies(harness, 1296).some(body => body.includes("<!-- bridge-result:diagnostics-baseline-task -->")),
-      "independent baseline diagnostics task to complete",
-      10_000,
-      () => harness.diagnostics(child!)
-    );
-    const baselineBody = commentBodies(harness, 1296).find(body =>
-      body.includes("<!-- bridge-result:diagnostics-baseline-task -->")
-    ) ?? "";
-    const baseline = JSON.parse(baselineBody.slice(baselineBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
-    assert.equal(baseline.ok, true);
-    const baselineMailbox = baseline.result.mailbox;
-    assert.equal(baselineMailbox.available, true);
-    const baselineCapturedAt = baselineMailbox.capturedAt;
-    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
-
     await waitFor(
       () => commentBodies(harness, 1297).some(body => body.includes("<!-- bridge-result:diagnostics-barrier-task -->")),
-      "in-flight diagnostics result while issue-list reconstruction is held",
+      "assignment diagnostics results while issue-list reconstruction is held",
       10_000,
       () => harness.diagnostics(child!)
     );
@@ -3018,9 +3004,15 @@ test("mailbox diagnostics retain the completed snapshot while an explicit issue-
     ) ?? "";
     const result = JSON.parse(resultBody.slice(resultBody.indexOf("Mqaphi result:") + "Mqaphi result:".length).trim());
     assert.equal(result.ok, true);
+    const baselineStep = result.result.completed.find((step: any) => step.id === "diag-baseline");
     const diagnosticsStep = result.result.completed.find((step: any) => step.id === "diag-poll");
-    assert.ok(diagnosticsStep, "assignment must complete diagnostics while the next poll is held");
+    assert.ok(baselineStep, "assignment must capture its baseline diagnostics after the barrier is held");
+    assert.ok(diagnosticsStep, "assignment must complete the in-flight diagnostics read while the poll is held");
+    const baselineMailbox = baselineStep.result.mailbox;
     const mailbox = diagnosticsStep.result.mailbox;
+    assert.equal(baselineMailbox.available, true);
+    const baselineCapturedAt = baselineMailbox.capturedAt;
+    assert.ok(Number.isFinite(Date.parse(baselineCapturedAt)), "baseline snapshot timestamp must be valid");
     assert.equal(mailbox.reconstructionInProgress, true);
     assert.equal(mailbox.freshness, "reconstructing");
     assert.equal(mailbox.capacityAuthoritative, false);
