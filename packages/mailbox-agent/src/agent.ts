@@ -621,7 +621,7 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
   return classifyGitFailure({
     message,
     ...(code !== undefined ? { exitCode: code } : {}),
-    hasGitMetadata,
+    hasGitMetadata: hasMetadata,
     gitEnvironmentOverride: false
   });
 }
