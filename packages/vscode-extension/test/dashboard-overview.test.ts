@@ -99,8 +99,8 @@ test("webview source preserves keyboard focus, reduced motion, and responsive re
   const jsPath = fileURLToPath(new URL("../media/dashboard-overview.js", import.meta.url));
   const [css, js] = await Promise.all([readFile(cssPath, "utf8"), readFile(jsPath, "utf8")]);
   assert.match(css, /:focus-visible/);
-  assert.match(css, /prefers-reduced-motion:\\s*reduce/);
-  assert.match(css, /@media \\(max-width:\\s*520px\\)/);
+  assert.match(css, /prefers-reduced-motion:\s*reduce/);
+  assert.match(css, /@media \(max-width:\s*520px\)/);
   assert.match(js, /createElement/);
   assert.match(js, /textContent/);
   assert.match(js, /aria-live/);
