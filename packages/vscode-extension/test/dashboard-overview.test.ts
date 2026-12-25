@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildDashboardOverviewModel } from "../src/dashboard-overview.js";
+import type { DashboardSnapshot } from "../src/dashboard.js";
+
+const base: DashboardSnapshot = {
+  type: "dashboard_snapshot",
+  recordedAt: "2026-12-25T12:00:00.000Z",
+  availability: "available",
+  workspaceRoot: "C:/Mqaphi-Test-Workspace",
+  gitBranch: "qualification",
+  workspaceFilesChanged: [],
+  maxSlots: 3,
+  occupiedSlots: 1,
+  pendingApprovals: 0,
+  assignments: []
+};
+
+function assignment(state: string, overrides: Partial<DashboardSnapshot["assignments"][number]> = {}): DashboardSnapshot["assignments"][number] {
+  return {
+    assignmentId: "assignment-" + state,
+    issueNumber: 91,
+    state,
+    checkpoint: 1,
+    totalSteps: 2,
+    completedStepIds: [],
+    dependsOn: [],
+    slotHeld: false,
+    validationStepIds: [],
+    ...overrides
+  };
+}
+
+test("no snapshot is waiting, not green or zero", () => {
+  const model = buildDashboardOverviewModel();
+  assert.equal(model.availability, "waiting");
+  assert.equal(model.counts, undefined);
+  assert.equal(model.slots, undefined);
+});
+
+test("unavailable snapshot withholds counts and capacity", () => {
+  const model = buildDashboardOverviewModel({ ...base, availability: "unavailable", unavailableReason: "durable-state-unavailable", maxSlots: null, occupiedSlots: null, pendingApprovals: null });
+  assert.equal(model.availability, "unavailable");
+  assert.equal(model.counts, undefined);
+  assert.equal(model.slots, undefined);
+  assert.equal(model.assignments.length, 0);
+});
+
+test("valid empty snapshot displays real zero counts and valid capacity", () => {
+  const model = buildDashboardOverviewModel(base);
+  assert.equal(model.availability, "available");
+  assert.equal(model.counts?.queued, 0);
+  assert.equal(model.counts?.unclassified, 0);
+  assert.equal(model.slots, "1/3 occupied");
+});
+
+test("allow-listed states map explicitly and unknown states remain unclassified", () => {
+  const states = ["queued", "running", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "future-state"];
+  const model = buildDashboardOverviewModel({ ...base, assignments: states.map(state => assignment(state)) });
+  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "completed", "unclassified"]);
+  assert.equal(model.counts?.unclassified, 1);
+});
+
+test("steps are labelled as steps and no percentage is produced", () => {
+  const model = buildDashboardOverviewModel({ ...base, assignments: [assignment("running")] });
+  assert.equal(model.assignments[0]?.steps, "1/2 steps");
+  assert.equal("percentage" in (model.assignments[0] ?? {}), false);
+});
+
+test("dependency blockers and held failures remain visible", () => {
+  const model = buildDashboardOverviewModel({ ...base, assignments: [
+    assignment("failed-awaiting-resolution", { slotHeld: true, failedStepId: "deploy", error: "uncertain effect" }),
+    assignment("queued", { assignmentId: "dependent", dependsOn: ["assignment-failed-awaiting-resolution"] })
+  ] });
+  assert.equal(model.assignments[0]?.slotHeld, true);
+  assert.equal(model.assignments[0]?.failedStepId, "deploy");
+  assert.match(model.assignments[1]?.blocker ?? "", /Waiting for prerequisite/);
+});
+
+test("invalid capacity pair is withheld and null workspace/branch remain absent", () => {
+  const model = buildDashboardOverviewModel({ ...base, occupiedSlots: 4, maxSlots: 3, workspaceRoot: null, gitBranch: null });
+  assert.equal(model.slots, undefined);
+  assert.equal(model.workspace, undefined);
+  assert.equal(model.branch, undefined);
+});
+
+test("isolation blockers are shown without inventing component health", () => {
+  const model = buildDashboardOverviewModel({ ...base, isolation: { state: "blocked", enabled: false, executionAvailable: false, blockers: [{ gate: "filesystem", reason: "not qualified" }] } });
+  assert.deepEqual(model.blockers, ["filesystem: not qualified"]);
+  assert.equal(model.isolation, "blocked · execution unavailable");
+});
