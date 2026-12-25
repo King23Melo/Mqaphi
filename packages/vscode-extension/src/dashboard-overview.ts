@@ -20,6 +20,7 @@ export interface DashboardOverviewModel {
   message: string;
   recordedAt?: string;
   counts?: Record<OverviewColumn, number>;
+  dataQuality?: string;
   slots?: string;
   workspace?: string;
   branch?: string;
@@ -96,7 +97,6 @@ export function buildDashboardOverviewModel(snapshot?: DashboardSnapshot): Dashb
     availability: "available",
     message: "Snapshot received. Values below reflect the last recorded snapshot, not live component health.",
     recordedAt: snapshot.recordedAt,
-    counts,
     dataQuality: "Reported assignment rows only; the current snapshot contract does not prove that malformed task envelopes were included in reconstruction. Aggregate totals and slot capacity are withheld.",
     ...(validCapacity ? { slots: `${snapshot.occupiedSlots}/${snapshot.maxSlots} occupied` } : {}),
     ...(snapshot.workspaceRoot !== null ? { workspace: snapshot.workspaceRoot } : {}),
