@@ -16,40 +16,23 @@ import { classifyAssignmentFailure } from "./failure-classification.js";
 
 const execFileAsync = promisify(execFile);
 
-// A host-level Git environment must never be allowed to redirect Mqaphi's
-// workspace-scoped Git/npm subprocesses into another repository or index.
-// Preserve authentication variables such as GIT_SSH_COMMAND and SSH_AUTH_SOCK.
-const GIT_REPOSITORY_OVERRIDE_ENV = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_COMMON_DIR",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-  "GIT_NAMESPACE",
-  "GIT_QUARANTINE_PATH",
-  "GIT_PREFIX",
-  "GIT_SUPER_PREFIX"
-]);
-
+// An inherited Git environment can redirect repository/index access, inject
+// configuration, select executable helpers, or write trace output outside the
+// workspace. Strip every GIT_* variable from workspace subprocesses. SSH agent
+// socket variables are not GIT_* and remain available for ordinary SSH auth.
 function sanitizedWorkspaceEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    const normalizedKey = key.toUpperCase();
-    if (GIT_REPOSITORY_OVERRIDE_ENV.has(normalizedKey) || /^GIT_CONFIG(?:_|$)/.test(normalizedKey)) {
-      delete env[key];
-    }
+    if (/^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)) delete env[key];
   }
   return env;
 }
 
-function hasGitRepositoryEnvironmentOverride(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).some(key => {
-    const normalizedKey = key.toUpperCase();
-    return GIT_REPOSITORY_OVERRIDE_ENV.has(normalizedKey) || /^GIT_CONFIG(?:_|$)/.test(normalizedKey);
-  });
+function inheritedWorkspaceCommandEnvironmentKeys(env: NodeJS.ProcessEnv): string[] {
+  // Record key names only. Never retain or log the corresponding values.
+  return Object.keys(env).filter(key => /^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)).sort((left, right) =>
+    left.toUpperCase() < right.toUpperCase() ? -1 : left.toUpperCase() > right.toUpperCase() ? 1 : 0
+  );
 }
 
 const API = (() => {
@@ -627,14 +610,19 @@ async function classifyGitInspectionError(error: unknown): Promise<"not-a-reposi
     : String(cause?.stdout ?? failure.stdout ?? "");
   const message = [failure.message, stderr, stdout].filter(Boolean).join("\\n");
   const code = cause?.code ?? failure.code;
-  const effectiveGitEnvironment = sanitizedWorkspaceEnvironment();
-  const hasEnvironmentOverride = hasGitRepositoryEnvironmentOverride(effectiveGitEnvironment);
-  const hasMetadata = hasEnvironmentOverride ? undefined : await hasGitMetadataInAncestorChain();
+  const inheritedOverrideKeys = inheritedWorkspaceCommandEnvironmentKeys(process.env);
+  // Child Git/npm processes receive only the sanitized environment. Keep a
+  // separate value-free record so the override is observable without
+  // misclassifying an ordinary non-Git folder.
+  if (inheritedOverrideKeys.length > 0) {
+    console.warn(`Mqaphi stripped inherited Git/SSH helper environment keys: ${inheritedOverrideKeys.join(", ")}`);
+  }
+  const hasMetadata = await hasGitMetadataInAncestorChain();
   return classifyGitFailure({
     message,
     ...(code !== undefined ? { exitCode: code } : {}),
-    ...(hasMetadata !== undefined ? { hasGitMetadata: hasMetadata } : {}),
-    gitEnvironmentOverride: hasEnvironmentOverride
+    hasGitMetadata: hasMetadata,
+    gitEnvironmentOverride: false
   });
 }
 
