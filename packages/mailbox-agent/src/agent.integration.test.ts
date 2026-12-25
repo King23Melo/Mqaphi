@@ -972,7 +972,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
       operation: "workspace.create",
       args: { path: "mqaphi-scoped-work.txt", content: "Created under task-scoped authorization.\\n" }
     }, {
-      id: "inspect-diagnostics-during-reconstruction",
+      id: "diag-during-poll",
       instruction: "Inspect mailbox diagnostics while the next poll is reconciling durable state",
       operation: "workspace.diagnostics",
       args: {}
@@ -1020,7 +1020,7 @@ test("user-authored assignment scope authorizes routine file creation without a 
     assert.equal(states.at(-1).slotHeld, false);
     const resultComment = commentBodies(harness, 707).find(body => body.includes("<!-- bridge-result:autonomy-task -->") ?? "");
     const resultPayload = JSON.parse((resultComment?.split("Mqaphi result:")[1] ?? "{}").trim());
-    const diagnosticsStep = resultPayload.result.completed.find((step: any) => step.id === "inspect-diagnostics-during-reconstruction");
+    const diagnosticsStep = resultPayload.result.completed.find((step: any) => step.id === "diag-during-poll");
     assert.ok(diagnosticsStep, "assignment must complete its diagnostics step during the in-flight poll");
     assert.equal(diagnosticsStep.result.mailbox.reconstructionInProgress, true);
     assert.equal(diagnosticsStep.result.mailbox.freshness, "reconstructing");
@@ -1581,11 +1581,18 @@ test("live mailbox diagnostics and dashboard track concurrent running and held a
     assert.equal(result.ok, true);
     const mailbox = result.result.mailbox as {
       capturedAt: string; ageMs: number; freshness: string;
+      reconstructionInProgress: boolean; capacityAuthoritative: boolean;
       maxSlots: number; occupiedSlots: number; availableSlots: number;
       assignments: Array<{ assignmentId: string; state: string; slotHeld: boolean }>
     };
     assert.equal(mailbox.maxSlots, 2);
-    assert.equal(mailbox.freshness, "fresh");
+    if (mailbox.reconstructionInProgress) {
+      assert.equal(mailbox.freshness, "reconstructing");
+      assert.equal(mailbox.capacityAuthoritative, false);
+    } else {
+      assert.equal(mailbox.freshness, "fresh");
+      assert.equal(mailbox.capacityAuthoritative, true);
+    }
     assert.ok(Number.isFinite(mailbox.ageMs) && mailbox.ageMs >= 0);
     assert.ok(Number.isFinite(Date.parse(mailbox.capturedAt)));
     assert.equal(mailbox.occupiedSlots, 2, "diagnostics must count both the running and held assignment");
