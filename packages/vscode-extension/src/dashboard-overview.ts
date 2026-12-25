@@ -30,6 +30,9 @@ export interface DashboardOverviewModel {
 const STATE_COLUMNS: Readonly<Record<string, OverviewColumn>> = Object.freeze({
   queued: "queued",
   running: "running",
+  blocked: "blocked",
+  "paused-at-checkpoint": "blocked",
+  "agent-succeeded-awaiting-review": "blocked",
   "failed-awaiting-resolution": "blocked",
   "invalidated-dependency-review": "blocked",
   "lead-engineer-accepted": "completed"
