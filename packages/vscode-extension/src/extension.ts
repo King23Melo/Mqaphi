@@ -9,6 +9,7 @@ import { parseConfiguredConcurrencyLimit } from "./concurrency-config.js";
 import fs from "node:fs";
 import { MqaphiRecoveryProvider, type RecoverySnapshot } from "./recovery.js";
 import { MqaphiDashboardProvider } from "./dashboard.js";
+import { MqaphiDashboardOverviewProvider } from "./dashboard-overview.js";
 import { parseDashboardSnapshot } from "./dashboard-snapshot.js";
 
 const execFileAsync = promisify(execFile);
@@ -22,6 +23,7 @@ let stdoutBuffer = "";
 let recoveryProvider: MqaphiRecoveryProvider | undefined;
 let pendingRecoveryRequestId: string | undefined;
 let dashboardProvider: MqaphiDashboardProvider | undefined;
+let dashboardOverviewProvider: MqaphiDashboardOverviewProvider | undefined;
 
 function workspaceRoot(): string | undefined {
   // Assignment identity is ambiguous in a multi-root workspace. Fail closed
@@ -91,7 +93,10 @@ function handleAgentMessage(line: string): void {
     };
     if (message.type === "dashboard_snapshot") {
       const snapshot = parseDashboardSnapshot(message);
-      if (snapshot) dashboardProvider?.update(snapshot);
+      if (snapshot) {
+        dashboardProvider?.update(snapshot);
+        dashboardOverviewProvider?.update(snapshot);
+      }
       else output.appendLine("Ignored invalid Mqaphi dashboard snapshot.");
       return;
     }
@@ -305,6 +310,7 @@ export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("Mqaphi");
   recoveryProvider = new MqaphiRecoveryProvider();
   dashboardProvider = new MqaphiDashboardProvider();
+  dashboardOverviewProvider = new MqaphiDashboardOverviewProvider(context.extensionUri);
   const dashboardView = vscode.window.createTreeView("mqaphi.dashboard", {
     treeDataProvider: dashboardProvider,
     showCollapseAll: true
@@ -314,6 +320,10 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true
   });
   context.subscriptions.push(output, recoveryProvider, recoveryView, dashboardProvider, dashboardView);
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(
+    "mqaphi.overview", dashboardOverviewProvider,
+    { webviewOptions: { retainContextWhenHidden: true } }
+  ));
   context.subscriptions.push(
     vscode.commands.registerCommand("theBridge.showDashboard", async () => {
       await vscode.commands.executeCommand("workbench.view.explorer");
