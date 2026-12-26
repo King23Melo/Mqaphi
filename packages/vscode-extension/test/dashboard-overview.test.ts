@@ -99,13 +99,14 @@ test("isolation blockers are shown without inventing component health", () => {
 test("webview source includes a focus-indicator stylesheet rule, reduced motion, and responsive reflow", async () => {
   const cssPath = fileURLToPath(new URL("../media/dashboard-overview.css", import.meta.url));
   const jsPath = fileURLToPath(new URL("../media/dashboard-overview.js", import.meta.url));
-  const [css, js] = await Promise.all([readFile(cssPath, "utf8"), readFile(jsPath, "utf8")]);
+  const presenterPath = fileURLToPath(new URL("../src/dashboard-overview.ts", import.meta.url));
+  const [css, js, presenter] = await Promise.all([readFile(cssPath, "utf8"), readFile(jsPath, "utf8"), readFile(presenterPath, "utf8")]);
   assert.match(css, /:focus-visible/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.match(css, /@media \(max-width:\s*520px\)/);
   assert.match(js, /createElement/);
   assert.match(js, /textContent/);
-  assert.match(js, /aria-live/);
+  assert.match(presenter, /aria-live/);
   assert.match(js, /<h1|node\("h1"/);
   assert.match(js, /<h2|node\("h2"/);
   assert.match(js, /Snapshot unavailable/);
