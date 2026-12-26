@@ -59,7 +59,7 @@ test("available snapshot does not imply complete inventory or valid aggregate to
 test("allow-listed states map explicitly and unknown states remain unclassified", () => {
   const states = ["queued", "running", "blocked", "paused-at-checkpoint", "agent-succeeded-awaiting-review", "failed-awaiting-resolution", "invalidated-dependency-review", "lead-engineer-accepted", "cancelled", "reopened-ready-to-resume", "planned", "failed", "awaiting-review", "rejected", "reopened", "accepted", "future-state"];
   const model = buildDashboardOverviewModel({ ...base, assignments: states.map(state => assignment(state)) });
-  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "blocked", "blocked", "blocked", "completed", "cancelled", "queued", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified"]);
+  assert.deepEqual(model.assignments.map(item => item.column), ["queued", "running", "blocked", "blocked", "awaiting-review", "blocked", "blocked", "completed", "cancelled", "queued", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified", "unclassified"]);
   assert.equal(model.counts, undefined);
   assert.equal(model.assignments[8]?.state, "cancelled");
   assert.equal(model.assignments[8]?.column, "cancelled");
