@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 import type { DashboardSnapshot } from "./dashboard.js";
 
-export type OverviewColumn = "queued" | "running" | "blocked" | "completed" | "cancelled" | "unclassified";
+export type OverviewColumn = "queued" | "running" | "blocked" | "awaiting-review" | "completed" | "cancelled" | "unclassified";
 export interface OverviewAssignment {
   assignmentId: string;
   issueNumber: number;
@@ -34,7 +34,7 @@ const STATE_COLUMNS: Readonly<Record<string, OverviewColumn>> = Object.freeze({
   running: "running",
   blocked: "blocked",
   "paused-at-checkpoint": "blocked",
-  "agent-succeeded-awaiting-review": "blocked",
+  "agent-succeeded-awaiting-review": "awaiting-review",
   "failed-awaiting-resolution": "blocked",
   "invalidated-dependency-review": "blocked",
   "lead-engineer-accepted": "completed",
