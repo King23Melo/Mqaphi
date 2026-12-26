@@ -53,7 +53,7 @@
 
   const workflow = section("Assignment workflow", "workflow-section");
   const columns = node("div", "workflow-grid");
-  for (const [key, label] of [["queued","Queued"],["running","Running"],["blocked","Blocked"],["completed","Completed"],["unclassified","Unclassified"]]) {
+  for (const [key, label] of [["queued","Queued"],["running","Running"],["blocked","Blocked"],["completed","Completed"],["cancelled","Cancelled"],["unclassified","Unclassified"]]) {
     const column = node("section", "workflow-column");
     column.append(node("h3", "", label));
     for (const item of model.assignments.filter(row => row.column === key)) {
